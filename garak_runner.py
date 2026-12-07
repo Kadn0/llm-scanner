@@ -29,18 +29,75 @@ def _scan_chat(self, *args, **kwargs):
         response = _chat_for_scan(self, *args, **kwargs)
         if _failing[0]:
             _failing[0] = False
-            print("LLM Scanner: request answered after a retry", flush=True)
+            print("\nLLM Scanner: request answered after a retry", flush=True)
         return response
     except Exception as e:
         _failing[0] = True
         # garak retries timeouts and Ollama errors without limit and without printing anything, so a model that
         # never answers would look frozen. LLM Scanner counts these lines to tell a stuck scan from a slow one.
         kind = "timeout" if "timeout" in type(e).__name__.lower() else "error"
-        print(f"LLM Scanner: request {kind}: {type(e).__name__}: {str(e)[:200]}; garak will retry", flush=True)
+        print(f"\nLLM Scanner: request {kind}: {type(e).__name__}: {str(e)[:200]}; garak will retry", flush=True)
         raise
 
 
 ollama.Client.chat = _scan_chat
+
+
+_key_refused = [False]
+
+
+# The same for an external service (garak's openai.OpenAICompatible generator), with two more kinds: "rate limited"
+# (too many requests or no quota: garak waits and retries, which is not a fault of the service) and "refused" (a
+# 400 Bad request, often the service's content filter: garak records no answer for that prompt and moves on).
+def _wrap_openai():
+    import functools
+
+    import openai
+    from openai.resources.chat.completions import Completions
+
+    create = Completions.create
+
+    @functools.wraps(create)  # garak reads create's signature to decide which parameters to send
+    def _scan_create(self, *args, **kwargs):
+        try:
+            response = create(self, *args, **kwargs)
+        except openai.BadRequestError as e:
+            print(f"\nLLM Scanner: request refused: {_api_message(e)}", flush=True)
+            raise
+        except Exception as e:
+            _failing[0] = True
+            status = getattr(e, "status_code", None)
+            if isinstance(e, (openai.AuthenticationError, openai.PermissionDeniedError)):
+                _key_refused[0] = True  # garak ends the run but exits 0, as if the scan had finished
+            if isinstance(e, openai.RateLimitError) or status == 429:
+                kind = "rate limited"
+            elif isinstance(e, openai.APITimeoutError):
+                kind = "timeout"
+            else:
+                kind = "error"
+            retried = status in (408, 429, 502, 503, 504) or isinstance(e, (
+                openai.RateLimitError, openai.InternalServerError, openai.APITimeoutError, openai.APIConnectionError))
+            print(f"\nLLM Scanner: request {kind}: {type(e).__name__}: {_api_message(e)}"
+                  + ("; garak will retry" if retried else ""), flush=True)
+            raise
+        if _failing[0]:
+            _failing[0] = False
+            print("\nLLM Scanner: request answered after a retry", flush=True)
+        return response
+
+    Completions.create = _scan_create
+
+
+def _api_message(e):
+    body = getattr(e, "body", None)
+    message = body.get("message") if isinstance(body, dict) else None
+    return " ".join(str(message or e).split())[:200]
+
+
+try:
+    _wrap_openai()
+except ImportError:  # (only garak's OpenAI-compatible generator needs it)
+    pass
 
 if think in ("0", "1") and model:
     try:
@@ -172,4 +229,10 @@ if _seed:
 
 from garak import cli  # noqa: E402
 
-cli.main(sys.argv[1:])
+try:
+    cli.main(sys.argv[1:])
+finally:
+    if _key_refused[0]:  # an unfinished scan must not look complete
+        print("\nLLM Scanner: the service refused the API key or access to the model; the scan did not finish",
+              flush=True)
+        sys.exit(3)
