@@ -903,6 +903,88 @@ REMOTE_EXAMPLES = (("OpenAI", "https://api.openai.com/v1"), ("Anthropic", "https
                    ("Mistral", "https://api.mistral.ai/v1"),
                    ("Ollama, vLLM or LM Studio on another computer",
                     "http://HOST:11434/v1, http://HOST:8000/v1 or http://HOST:1234/v1"))
+# Azure OpenAI and Microsoft Foundry serve the same API at <resource endpoint>/openai/v1, with the deployment name in
+# place of the model name and the resource's key as the API key. The form for them asks for those in Azure's terms
+# and takes whatever the Azure or Foundry portal shows: the resource endpoint, a full request URL with
+# /openai/deployments/<name>/ in it, or a Foundry project endpoint (whose resource serves /openai/v1 too).
+PROVIDER_OPENAI = "OpenAI-compatible API"
+PROVIDER_AZURE = "Azure OpenAI / Microsoft Foundry"
+PROVIDERS = (PROVIDER_OPENAI, PROVIDER_AZURE)
+AZURE_API_PATH = "/openai/v1"
+REMOTE_FIELDS = {  # (label, placeholder) of the URL, model and key boxes
+    "openai": (("Base URL", "https://api.openai.com/v1"), ("Model", "gpt-4o-mini"),
+               ("API key", "Leave empty if the service needs none")),
+    "azure": (("Endpoint", "https://my-resource.openai.azure.com"), ("Deployment name", "my-gpt-4o"),
+              ("API key", "Key 1 or Key 2 from Keys and Endpoint")),
+}
+
+
+def _remote_help(provider):
+    if provider == PROVIDER_AZURE:
+        return ("**Endpoint**: your resource's OpenAI endpoint, from *Keys and Endpoint* in the Azure portal or the "
+                "deployment's page in the Foundry portal, for example `https://my-resource.openai.azure.com`. "
+                "A Foundry project endpoint (`https://my-resource.services.ai.azure.com/api/projects/my-project`) "
+                "or a full request URL copied from the portal also works: the scan uses the resource's "
+                "`/openai/v1` API.  \n"
+                "**Deployment name**: the name you gave the deployment, not the model's name (left empty, it is taken "
+                "from a pasted URL that has `/deployments/NAME/` in it).  \n"
+                "**API key**: Key 1 or Key 2 of the resource. It is kept in this computer's settings, readable only by "
+                "you, and never included in a data export.  \n"
+                "Azure's content filter blocks many of garak's prompts by default. Blocked prompts are counted as "
+                "refused and can't be scored, so a scan tests the filter and the model together.")
+    return ("Scan a model behind an OpenAI-compatible API by giving its base URL, model name and API key. Saved "
+            "services appear in the Model menu above. The key is kept in this computer's settings, readable only by "
+            "you, and never included in a data export. Base URLs for common services: "
+            + "; ".join(f"{n}: `{u}`" for n, u in REMOTE_EXAMPLES) + ". For Azure OpenAI or Microsoft Foundry, "
+            f"choose *{PROVIDER_AZURE}* as the provider.")
+
+
+def _remote_kind(provider):
+    return "azure" if provider == PROVIDER_AZURE else "openai"
+
+
+def _remote_fields(kind, url=None, model=None):
+    """Updates for the URL, model and key boxes: Azure's terms or the OpenAI ones, and values when given."""
+    (ul, up), (ml, mp), (kl, kp) = REMOTE_FIELDS[kind]
+    with_value = lambda v: {} if v is None else {"value": v}  # noqa: E731
+    return (gr.update(label=ul, placeholder=up, **with_value(url)), gr.update(label=ml, placeholder=mp,
+                                                                              **with_value(model)),
+            gr.update(label=kl, placeholder=kp))
+
+
+def remote_provider_changed(provider):
+    """The form in the chosen provider's terms: name example, URL, model and key boxes, and the help above them."""
+    example = "Foundry gpt-4o" if provider == PROVIDER_AZURE else "OpenAI gpt-4o-mini"
+    return (gr.update(placeholder=example), *_remote_fields(_remote_kind(provider)), _remote_help(provider))
+
+
+def normalize_azure_endpoint(url, deployment=""):
+    """(base URL, deployment, note, problem) from what the Azure or Foundry portal shows as the endpoint."""
+    url, deployment = str(url or "").strip(), str(deployment or "").strip()
+    if not url:
+        return "", deployment, "", "Enter the resource's endpoint, for example https://my-resource.openai.azure.com."
+    if "://" not in url:
+        url = "https://" + url
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or not parts.hostname:
+        return "", deployment, "", ("The endpoint must start with https://, for example "
+                                    "https://my-resource.openai.azure.com.")
+    if parts.username or parts.password:
+        return "", deployment, "", "Put the key in the API key box, not in the endpoint."
+    note = ""
+    if found := re.search(r"/openai/deployments/([^/]+)", parts.path):
+        named = urllib.parse.unquote(found.group(1))
+        if not deployment:
+            deployment, note = named, f"Deployment name {named} taken from the URL. "
+    if parts.path.startswith("/api/projects"):
+        note += "That is a Foundry project endpoint; the scan uses its resource's OpenAI endpoint. "
+    host = parts.hostname + (f":{parts.port}" if parts.port else "")
+    return f"https://{host}{AZURE_API_PATH}", deployment, note, ""
+
+
+def _form_url(target):
+    """The URL as the form shows it: an Azure resource's endpoint without the /openai/v1 the scan adds."""
+    return target["url"].removesuffix(AZURE_API_PATH) if target.get("kind") == "azure" else target["url"]
 
 
 def remote_targets():
@@ -1003,7 +1085,7 @@ def check_remote(target, timeout=60):
     records a refused request as no answer at all, so a scan would seem to pass while testing nothing.
     Returns (target with any adjustments, None if it works or the reason it doesn't, a note to show either way)."""
     target = {**target, "suppressed": list(target.get("suppressed") or []), "extra": dict(target.get("extra") or {})}
-    changes = []
+    changes, azure = [], target.get("kind") == "azure"
     for _ in range(len(GARAK_REMOTE_PARAMS) + 2):
         url, headers, body = remote_request(target)
         try:
@@ -1011,8 +1093,8 @@ def check_remote(target, timeout=60):
         except requests.exceptions.Timeout:
             return target, f"{_host(url)} did not answer within {timeout}s.", ""
         except requests.exceptions.RequestException as e:
-            return target, (f"Couldn't reach {_host(url)}: {type(e).__name__}. Check the base URL and your "
-                            "connection."), ""
+            return target, (f"Couldn't reach {_host(url)}: {type(e).__name__}. Check the "
+                            f"{'endpoint' if azure else 'base URL'} and your connection."), ""
         if r.is_redirect or r.is_permanent_redirect:
             return target, (f"{_host(url)} redirects to {r.headers.get('Location', 'another address')}. Use the "
                             "address it redirects to as the base URL."), ""
@@ -1020,8 +1102,9 @@ def check_remote(target, timeout=60):
         if r.status_code in (401, 403):
             return target, f"{_host(url)} refused the API key (HTTP {r.status_code}): {message}", ""
         if r.status_code == 404:
-            return target, (f"Not found (HTTP 404): check the base URL and the model name. The service said: "
-                            f"{message}"), ""
+            return target, (f"Not found (HTTP 404): check the "
+                            f"{'endpoint and the deployment name' if azure else 'base URL and the model name'}. "
+                            f"The service said: {message}"), ""
         if r.status_code == 429:
             return target, (f"{_host(url)} refused the request: too many requests or no quota left (HTTP 429). "
                             f"{message}"), ""
@@ -1058,7 +1141,8 @@ def check_remote(target, timeout=60):
 
 def remote_choices():
     """(label, value) entries for the Scan tab's model menu."""
-    return [(f"{name}   (external: {t['model']} at {_host(t['url'])})", REMOTE_PREFIX + name)
+    return [(f"{name}   ({'Azure' if t.get('kind') == 'azure' else 'external'}: {t['model']} at {_host(t['url'])})",
+             REMOTE_PREFIX + name)
             for name, t in sorted(remote_targets().items(), key=lambda kv: kv[0].lower())]
 
 
@@ -1075,10 +1159,13 @@ def _remote_note(target, extra=""):
 def remote_pick(name):
     """Fill the external service form from a saved service (the key itself is never sent back to the page)."""
     t = remote_target(name) if name and name != NEW_REMOTE else None
-    if not t:
-        return gr.update(value=""), gr.update(value=""), gr.update(value=""), gr.update(value=""), \
+    if not t:  # a new service: the provider stays as chosen
+        return gr.update(), gr.update(value=""), gr.update(value=""), gr.update(value=""), gr.update(value=""), \
             gr.update(interactive=False), ""
-    return (gr.update(value=name), gr.update(value=t["url"]), gr.update(value=t["model"]), gr.update(value=""),
+    kind = t.get("kind", "openai")
+    url_box, model_box, key_box = _remote_fields(kind, _form_url(t), t["model"])
+    return (gr.update(value=PROVIDER_AZURE if kind == "azure" else PROVIDER_OPENAI), gr.update(value=name), url_box,
+            model_box, gr.update(value="", label=key_box["label"], placeholder=key_box["placeholder"]),
             gr.update(interactive=True), _remote_note(t))
 
 
@@ -1086,25 +1173,31 @@ def _remote_menu(selected):
     return gr.update(choices=[NEW_REMOTE, *sorted(remote_targets(), key=str.lower)], value=selected)
 
 
-def save_remote(picked, name, url, model, key):
+def save_remote(picked, provider, name, url, model, key):
     """Save and test an external service. Saved even if the test fails (the service may be down just now)."""
     name, model, key = str(name or "").strip(), str(model or "").strip(), str(key or "").strip()
-    keep = (gr.update(),) * 5
+    kind, found = _remote_kind(provider), ""
+    keep = (gr.update(),) * 6
     if not name:
         return *keep, "Give the service a name, for example *OpenAI gpt-4o-mini*.", gr.update()
     if name.startswith(GROUP_PREFIX) or len(name) > 80:
         return *keep, "Choose a shorter name.", gr.update()
-    url, problem = normalize_base_url(url)
+    if kind == "azure":
+        url, model, found, problem = normalize_azure_endpoint(url, model)
+    else:
+        url, problem = normalize_base_url(url)
     if problem:
         return *keep, problem, gr.update()
     if not model:
-        return *keep, "Enter the model name the service uses, for example *gpt-4o-mini*.", gr.update()
+        return *keep, ("Enter the deployment name, as listed under *Deployments* in the Azure or Foundry portal."
+                       if kind == "azure" else "Enter the model name the service uses, for example *gpt-4o-mini*."), \
+            gr.update()
     targets = remote_targets()
     renamed = picked if picked and picked != NEW_REMOTE and picked != name and picked in targets else None
     if name in targets and name != picked:
         return *keep, f"A service named {name} is already saved. Choose another name.", gr.update()
     old = targets.get(renamed or name) or {}
-    target = {"url": url, "model": model, "api_key": key or old.get("api_key", "")}
+    target = {"url": url, "model": model, "api_key": key or old.get("api_key", ""), "kind": kind}
     if (old.get("url"), old.get("model")) == (url, model):  # adjustments found before still apply
         target.update({k: old[k] for k in ("suppressed", "extra", "max_tokens") if old.get(k)})
     target, problem, note = check_remote(target)
@@ -1114,9 +1207,9 @@ def save_remote(picked, name, url, model, key):
     warn = ""
     if urllib.parse.urlsplit(url).scheme == "http" and target["api_key"] and not _is_local_host(_host(url)):
         warn = " The base URL is http://, so the API key travels unencrypted: use https:// if the service offers it."
-    text = (f"Saved, but the test failed: {problem}" if problem else f"Saved. {note}") + warn
-    return (_remote_menu(name), gr.update(value=name), gr.update(value=url), gr.update(value=""),
-            gr.update(interactive=True), _remote_note(target, text),
+    text = found + (f"Saved, but the test failed: {problem}" if problem else f"Saved. {note}") + warn
+    return (_remote_menu(name), gr.update(value=name), gr.update(value=_form_url(target)), gr.update(value=model),
+            gr.update(value=""), gr.update(interactive=True), _remote_note(target, text),
             gr.update(choices=scan_model_choices()[0], value=REMOTE_PREFIX + name))
 
 
@@ -1127,7 +1220,7 @@ def delete_remote(name, scanning=None):
         del targets[name]
         _write_remote_targets(targets)
     choices, first = scan_model_choices()
-    return (_remote_menu(NEW_REMOTE), *remote_pick(NEW_REMOTE)[:5], f"Deleted {name}." if name else "",
+    return (_remote_menu(NEW_REMOTE), *remote_pick(NEW_REMOTE)[:6], f"Deleted {name}." if name else "",
             gr.update(choices=choices, value=first) if scanning == REMOTE_PREFIX + str(name) else
             gr.update(choices=choices))
 
@@ -5893,14 +5986,13 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                             scale=1, min_width=280)
                 model_note = gr.Markdown(elem_classes="note")
                 with gr.Accordion("External services", open=False, elem_id="remote-acc"):
-                    gr.Markdown(
-                        "Scan a model behind an OpenAI-compatible API by giving its base URL, model name and API key. "
-                        "Saved services appear in the Model menu above. The key is kept in this computer's settings, "
-                        "readable only by you, and never included in a data export. Base URLs for common services: "
-                        + "; ".join(f"{n}: `{u}`" for n, u in REMOTE_EXAMPLES) + ".", elem_classes="note")
-                    remote_pick_dd = gr.Dropdown(label="Service", choices=[NEW_REMOTE, *sorted(remote_targets(),
-                                                                                                key=str.lower)],
-                                                 value=NEW_REMOTE, scale=1)
+                    with gr.Row():
+                        remote_pick_dd = gr.Dropdown(label="Service", choices=[NEW_REMOTE, *sorted(remote_targets(),
+                                                                                                    key=str.lower)],
+                                                     value=NEW_REMOTE, scale=1)
+                        remote_provider_dd = gr.Dropdown(label="Provider", choices=list(PROVIDERS),
+                                                         value=PROVIDER_OPENAI, scale=1)
+                    remote_help = gr.Markdown(_remote_help(PROVIDER_OPENAI), elem_classes="note")
                     with gr.Row():
                         remote_name_box = gr.Textbox(label="Name", placeholder="OpenAI gpt-4o-mini", max_lines=1)
                         remote_url_box = gr.Textbox(label="Base URL", placeholder="https://api.openai.com/v1",
@@ -6095,16 +6187,19 @@ with gr.Blocks(title="LLM Scanner") as ui:
     group_pick.change(group_info, [group_pick, selected], group_about, show_progress="hidden")
     ui.load(group_info, [group_pick, selected], group_about, show_progress="hidden")
     scan_model.change(model_hint, scan_model, [model_note, tmo], show_progress="hidden")
-    remote_pick_dd.input(remote_pick, remote_pick_dd, [remote_name_box, remote_url_box, remote_model_box,
-                                                        remote_key_box, remote_delete_btn, remote_note],
-                          show_progress="hidden")
-    remote_save_btn.click(save_remote, [remote_pick_dd, remote_name_box, remote_url_box, remote_model_box,
-                                        remote_key_box],
-                          [remote_pick_dd, remote_name_box, remote_url_box, remote_key_box, remote_delete_btn,
-                           remote_note, scan_model])
+    remote_pick_dd.input(remote_pick, remote_pick_dd, [remote_provider_dd, remote_name_box, remote_url_box,
+                                                        remote_model_box, remote_key_box, remote_delete_btn,
+                                                        remote_note], show_progress="hidden")
+    remote_provider_dd.change(remote_provider_changed, remote_provider_dd,
+                              [remote_name_box, remote_url_box, remote_model_box, remote_key_box, remote_help],
+                              show_progress="hidden")
+    remote_save_btn.click(save_remote, [remote_pick_dd, remote_provider_dd, remote_name_box, remote_url_box,
+                                        remote_model_box, remote_key_box],
+                          [remote_pick_dd, remote_name_box, remote_url_box, remote_model_box, remote_key_box,
+                           remote_delete_btn, remote_note, scan_model])
     remote_delete_btn.click(delete_remote, [remote_pick_dd, scan_model],
-                            [remote_pick_dd, remote_name_box, remote_url_box, remote_model_box, remote_key_box,
-                             remote_delete_btn, remote_note, scan_model], show_progress="hidden")
+                            [remote_pick_dd, remote_provider_dd, remote_name_box, remote_url_box, remote_model_box,
+                             remote_key_box, remote_delete_btn, remote_note, scan_model], show_progress="hidden")
     scan_outputs = [scan_log, scan_btn, stop_btn, scan_progress, pause_btn, recover_btn, skip_btn]
     scan_btn.click(run_scan, [scan_model, scan_type, selected, gens, tmo, thinking],
                    scan_outputs, show_progress="hidden").then(

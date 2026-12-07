@@ -22,7 +22,9 @@ security weaknesses with [garak](https://github.com/NVIDIA/garak). It runs entir
   halted with the reason and kept for Continue, never dropped.
 - **External services**: scan a model behind any OpenAI-compatible API (OpenAI, Anthropic, Google Gemini,
   OpenRouter, Groq, Mistral, or vLLM, LM Studio or Ollama on another computer) by giving its base URL, model name
-  and API key under **External services** on the Scan tab. Before each scan one request checks that the service
+  and API key under **External services** on the Scan tab. For **Azure OpenAI or Microsoft Foundry**, choose that
+  provider and give the resource's endpoint, the deployment name and Key 1 or 2: a Foundry project endpoint or a
+  full request URL pasted from the portal works too. Before each scan one request checks that the service
   accepts garak's requests and adjusts for parameters it refuses (OpenAI's reasoning models take
   `max_completion_tokens`, not `max_tokens`, for instance), so a scan never runs on requests the service rejects.
   The key is kept in `data/settings.json`, readable only by you, and reaches garak only through its environment:
@@ -206,6 +208,10 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.1**: Azure OpenAI and Microsoft Foundry as a provider under External services. The form then asks for the
+  endpoint, deployment name and key in Azure's terms, and takes what the portals show: the resource endpoint, a
+  Foundry project endpoint, or a full request URL (the deployment name is read from it). Scans use the resource's
+  `/openai/v1` API. The help notes that Azure's content filter blocks many of garak's prompts, which can't be scored.
 - **1.2.0**: Scan external services: any model behind an OpenAI-compatible API, from a new External services panel on
   the Scan tab, listed in the Model menu next to your Ollama models. A connection check before each scan finds a
   wrong key, URL or model name at once and adapts to parameters the service refuses; a key refused mid-scan halts

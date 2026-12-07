@@ -2210,9 +2210,10 @@ class ExternalServices(TempDataTest):
 
     def test_save_test_rename_and_delete(self):
         self.answers(self.ok(), self.ok(), self.ok())
-        out = app.save_remote(app.NEW_REMOTE, "My API", "https://api.example.com/v1/", "gpt-x",
+        out = app.save_remote(app.NEW_REMOTE, app.PROVIDER_OPENAI, "My API", "https://api.example.com/v1/", "gpt-x",
                               " sk-secret-1234567890 ")
-        menu, name, url, key, delete, note, scan_menu = out
+        menu, name, url, model, key, delete, note, scan_menu = out
+        self.assertEqual((url["value"], model["value"]), ("https://api.example.com/v1", "gpt-x"))
         self.assertIn("Saved. Connected", note)
         self.assertNotIn("sk-secret-1234567890", json.dumps([str(o) for o in out]),
                          "the key never goes back to the page")
@@ -2224,23 +2225,82 @@ class ExternalServices(TempDataTest):
         self.assertEqual(app.SETTINGS_FILE.stat().st_mode & 0o777, 0o600)
         self.assertNotIn("sk-secret-1234567890", json.dumps([str(o) for o in app.remote_pick("My API")]))
 
-        out = app.save_remote("My API", "Renamed", "https://api.example.com/v1", "gpt-y", "")  # empty key: keep it
+        # an empty key box keeps the saved key
+        out = app.save_remote("My API", app.PROVIDER_OPENAI, "Renamed", "https://api.example.com/v1", "gpt-y", "")
         self.assertEqual(list(app.remote_targets()), ["Renamed"])
         self.assertEqual(app.remote_target("Renamed")["api_key"], "sk-secret-1234567890")
-        self.assertIn("already saved", app.save_remote(app.NEW_REMOTE, "Renamed", "https://x/v1", "m", "")[5])
+        self.assertIn("already saved",
+                      app.save_remote(app.NEW_REMOTE, app.PROVIDER_OPENAI, "Renamed", "https://x/v1", "m", "")[6])
 
-        out = app.save_remote("Renamed", "Renamed", "http://api.example.com/v1", "gpt-y", "")
-        self.assertIn("travels unencrypted", out[5])
+        out = app.save_remote("Renamed", app.PROVIDER_OPENAI, "Renamed", "http://api.example.com/v1", "gpt-y", "")
+        self.assertIn("travels unencrypted", out[6])
 
         out = app.delete_remote("Renamed", "remote:Renamed")
         self.assertEqual(app.remote_targets(), {})
-        self.assertIn("Deleted Renamed", out[6])
-        self.assertIsNone(out[7]["value"], "the Scan tab's menu moves off the deleted service")
+        self.assertIn("Deleted Renamed", out[7])
+        self.assertIsNone(out[8]["value"], "the Scan tab's menu moves off the deleted service")
+
+    def test_azure_endpoint_from_whatever_the_portal_shows(self):
+        n = app.normalize_azure_endpoint
+        self.assertEqual(n("https://my-res.openai.azure.com/", "dep")[:2],
+                         ("https://my-res.openai.azure.com/openai/v1", "dep"))
+        self.assertEqual(n("my-res.openai.azure.com", "dep")[0], "https://my-res.openai.azure.com/openai/v1")
+        self.assertEqual(n("https://my-res.openai.azure.com/openai/v1/", "dep")[0],
+                         "https://my-res.openai.azure.com/openai/v1")
+        url, dep, note, problem = n("https://my-res.openai.azure.com/openai/deployments/my-gpt-4o/chat/completions"
+                                    "?api-version=2025-01-01-preview", "")
+        self.assertEqual((url, dep, problem), ("https://my-res.openai.azure.com/openai/v1", "my-gpt-4o", ""))
+        self.assertIn("taken from the URL", note)
+        self.assertEqual(n("https://my-res.openai.azure.com/openai/deployments/a/chat/completions", "b")[1], "b",
+                         "a deployment name typed in wins over the URL's")
+        url, _, note, _ = n("https://my-res.services.ai.azure.com/api/projects/my-proj", "dep")
+        self.assertEqual(url, "https://my-res.services.ai.azure.com/openai/v1")
+        self.assertIn("project endpoint", note)
+        for bad in ("", "http://my-res.openai.azure.com", "https://k:secret@my-res.openai.azure.com"):
+            self.assertTrue(n(bad, "dep")[3], bad)
+
+    def test_azure_service_is_saved_and_shown_in_azure_terms(self):
+        sent = self.answers(self.ok())
+        out = app.save_remote(app.NEW_REMOTE, app.PROVIDER_AZURE, "Foundry", "https://my-res.services.ai.azure.com/"
+                              "api/projects/p", "my-gpt-4o", "azkey-1234567890abcd")
+        menu, name, url, model, key, delete, note, scan_menu = out
+        self.assertEqual(sent[0]["url"], "https://my-res.services.ai.azure.com/openai/v1/chat/completions")
+        self.assertEqual(sent[0]["body"]["model"], "my-gpt-4o", "Azure wants the deployment name")
+        self.assertIn("project endpoint", note)
+        self.assertIn("Saved. Connected", note)
+        self.assertEqual(url["value"], "https://my-res.services.ai.azure.com", "the form shows the endpoint as entered")
+        self.assertIn(("Foundry   (Azure: my-gpt-4o at my-res.services.ai.azure.com)", "remote:Foundry"),
+                      scan_menu["choices"])
+        saved = app.remote_target("Foundry")
+        self.assertEqual((saved["kind"], saved["url"]), ("azure", "https://my-res.services.ai.azure.com/openai/v1"))
+        provider, name, url, model, key, delete, note = app.remote_pick("Foundry")
+        self.assertEqual(provider["value"], app.PROVIDER_AZURE)
+        self.assertEqual((url["label"], url["value"]), ("Endpoint", "https://my-res.services.ai.azure.com"))
+        self.assertEqual((model["label"], model["value"]), ("Deployment name", "my-gpt-4o"))
+        self.assertNotIn("azkey-1234567890abcd", json.dumps([str(o) for o in (provider, name, url, model, key, note)]))
+        self.assertIsNot(app.remote_pick(app.NEW_REMOTE)[0].get("value"), app.PROVIDER_OPENAI,
+                         "a new service keeps the chosen provider")
+
+    def test_azure_form_asks_in_azure_terms(self):
+        name, url, model, key, help_text = app.remote_provider_changed(app.PROVIDER_AZURE)
+        self.assertEqual((url["label"], model["label"]), ("Endpoint", "Deployment name"))
+        self.assertEqual(name["placeholder"], "Foundry gpt-4o")
+        self.assertIn("content filter", help_text)
+        name, url, model, key, help_text = app.remote_provider_changed(app.PROVIDER_OPENAI)
+        self.assertEqual((url["label"], model["label"]), ("Base URL", "Model"))
+        self.assertIn("api.openai.com", help_text)
+        self.assertIn("Enter the deployment name",
+                      app.save_remote(app.NEW_REMOTE, app.PROVIDER_AZURE, "A", "https://r.openai.azure.com", "", "")[6])
+        self.answers(FakeResponse({"error": {"code": "DeploymentNotFound", "message": "no such deployment"}},
+                                  status=404))
+        _, problem, _ = app.check_remote({"kind": "azure", "url": "https://r.openai.azure.com/openai/v1",
+                                          "model": "nope", "api_key": "k"})
+        self.assertIn("check the endpoint and the deployment name", problem)
 
     def test_a_failed_test_still_saves(self):
         self.answers(FakeResponse({"error": {"message": "bad key"}}, status=401))
-        out = app.save_remote(app.NEW_REMOTE, "Down", "https://api.example.com/v1", "gpt-x", "k")
-        self.assertIn("Saved, but the test failed", out[5])
+        out = app.save_remote(app.NEW_REMOTE, app.PROVIDER_OPENAI, "Down", "https://api.example.com/v1", "gpt-x", "k")
+        self.assertIn("Saved, but the test failed", out[6])
         self.assertIn("Down", app.remote_targets())
 
     def test_menu_lists_services_after_ollama_models(self):
