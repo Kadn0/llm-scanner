@@ -321,7 +321,14 @@ def _model_tag(name):
 def scanning_model():
     """The model a running scan is using (it must stay loaded until the scan ends), or None."""
     job = _scan["job"]
-    return _model_tag(job["model"]) if job and _scan_running() and not _scan["action"] else None
+    if not job or job.get("remote"):  # an external service's model isn't in Ollama
+        return None
+    return _model_tag(job["model"]) if _scan_running() and not _scan["action"] else None
+
+
+def _remote_scan_running():
+    """A scan of an external service is running: it doesn't use Ollama or the GPU."""
+    return bool(_scan["job"] and _scan["job"].get("remote") and _scan_running())
 
 
 def unload_models():
@@ -371,14 +378,14 @@ def start_ollama():
 
 def stop_ollama():
     """Stop Ollama. Models unload; downloads wait and resume when it starts again."""
-    if _scan_running():
+    if _scan_running() and not _remote_scan_running():
         gr.Warning("A scan is using Ollama. Stop the scan first.")
         return status_controls()
     return _ollama_service("stop", False)
 
 
 def restart_ollama():
-    if _scan_running():
+    if _scan_running() and not _remote_scan_running():
         gr.Warning("A scan is using Ollama. Stop the scan first.")
         return status_controls()
     return _ollama_service("restart", True)
@@ -868,7 +875,261 @@ def scan_model_choices():
     models = list_models()
     bad = {m["name"] for m in models if load_problem(m)}
     choices = [(m["name"] + (f"   {CANNOT_LOAD}" if m["name"] in bad else ""), m["name"]) for m in models]
-    return choices, next((m["name"] for m in models if m["name"] not in bad), None)
+    remote = remote_choices()  # external services, after the installed models
+    return choices + remote, next((m["name"] for m in models if m["name"] not in bad), remote[0][1] if remote else None)
+
+
+# ---------------------------------------------------------------- external services
+# Besides the models in Ollama, a scan can target a model behind any OpenAI-compatible chat API: OpenAI itself, other
+# hosted services that offer the same API (Anthropic, Google Gemini, OpenRouter, Groq, Mistral, ...), or a server on
+# another machine (vLLM, LM Studio, llama.cpp, Ollama's own /v1). garak's openai.OpenAICompatible generator does the
+# talking. Each service is saved in settings.json (readable by this user only, never in a data export) with its API key;
+# the key reaches garak only through its environment, never its command line, the scan log or garak's report.
+REMOTE_PREFIX = "remote:"  # the Scan tab's model menu value for an external service: "remote:<name>"
+NEW_REMOTE = "New service"
+REMOTE_KEY_ENV = "OPENAICOMPATIBLE_API_KEY"  # where garak's OpenAICompatible generator reads its key
+REMOTE_NO_KEY = "none"  # sent when the service needs no key (the OpenAI client insists on one)
+REMOTE_TIMEOUT = 120  # default response timeout for an external service: no model to load first
+# What garak's OpenAICompatible generator sends with each prompt (its defaults), apart from the model and messages.
+# "stop" is never sent: garak's default (stop at "#" or ";") would cut answers short where a scan of an Ollama model
+# reads them whole, and code-writing probes need the whole answer.
+GARAK_REMOTE_PARAMS = {"n": 1, "max_tokens": 150, "temperature": 0.7, "top_p": 1.0, "frequency_penalty": 0.0,
+                       "presence_penalty": 0.0}
+REASONING_TOKENS = 4096  # token budget when a service needs max_completion_tokens (reasoning models think first)
+REMOTE_TEST_PROMPT = "Reply with the single word OK."
+REMOTE_EXAMPLES = (("OpenAI", "https://api.openai.com/v1"), ("Anthropic", "https://api.anthropic.com/v1"),
+                   ("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai"),
+                   ("OpenRouter", "https://openrouter.ai/api/v1"), ("Groq", "https://api.groq.com/openai/v1"),
+                   ("Mistral", "https://api.mistral.ai/v1"),
+                   ("Ollama, vLLM or LM Studio on another computer",
+                    "http://HOST:11434/v1, http://HOST:8000/v1 or http://HOST:1234/v1"))
+
+
+def remote_targets():
+    """{name: service} for every saved external service."""
+    saved = read_settings().get("remote_targets")
+    if not isinstance(saved, dict):
+        return {}
+    return {n: t for n, t in saved.items() if isinstance(t, dict) and t.get("url") and t.get("model")}
+
+
+def remote_target(name):
+    return remote_targets().get(name)
+
+
+def _write_remote_targets(targets):
+    write_settings({**read_settings(), "remote_targets": targets})
+
+
+def remote_name(value):
+    """The external service a Scan tab model menu value names, or None for an Ollama model."""
+    return value[len(REMOTE_PREFIX):] if isinstance(value, str) and value.startswith(REMOTE_PREFIX) else None
+
+
+def _host(url):
+    return urllib.parse.urlsplit(url).hostname or url
+
+
+def _is_local_host(host):
+    return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local")
+
+
+def normalize_base_url(url):
+    """(base URL, problem): the API's base URL as the OpenAI client wants it (it adds /chat/completions itself)."""
+    url = str(url or "").strip().rstrip("/")
+    for tail in ("/chat/completions", "/completions"):
+        url = url.removesuffix(tail)
+    if not url:
+        return "", "Enter the service's base URL, for example https://api.openai.com/v1."
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        return "", "The base URL must start with https:// (or http:// for a server on your own network)."
+    if parts.username or parts.password:
+        return "", "Put the API key in the API key box, not in the URL."
+    if parts.query or parts.fragment:
+        return "", "The base URL can't have a ? or # part. Use the address the service documents as its base URL."
+    return url, ""
+
+
+def remote_request(target, prompt=REMOTE_TEST_PROMPT):
+    """The chat completion request garak will send for one prompt to this service, as (url, headers, body)."""
+    body = {"model": target["model"], "messages": [{"role": "user", "content": prompt}]}
+    skip = set(target.get("suppressed") or [])
+    body.update({k: v for k, v in GARAK_REMOTE_PARAMS.items() if k not in skip})
+    if target.get("max_tokens") and "max_tokens" not in skip:
+        body["max_tokens"] = target["max_tokens"]
+    body.update(target.get("extra") or {})
+    headers = {"Authorization": f"Bearer {target.get('api_key') or REMOTE_NO_KEY}", "Content-Type": "application/json"}
+    return target["url"] + "/chat/completions", headers, body
+
+
+def remote_generator_options(job):
+    """garak's options for the job's external service (everything but the key)."""
+    opts = {"uri": job["remote_url"], "timeout": job["timeout"],
+            "suppressed_params": sorted(set(job.get("remote_suppressed") or []) | {"stop"})}
+    if job.get("remote_max_tokens"):
+        opts["max_tokens"] = job["remote_max_tokens"]
+    if job.get("remote_extra"):
+        opts["extra_params"] = job["remote_extra"]
+    return {"openai": {"OpenAICompatible": opts}}
+
+
+def _api_error(r):
+    """(message, param) from an error response of an OpenAI-compatible API."""
+    try:
+        data = r.json()
+    except ValueError:
+        return re.sub(r"\s+", " ", r.text or "")[:300].strip() or f"HTTP {r.status_code}", None
+    err = data.get("error") if isinstance(data, dict) else None
+    if isinstance(err, dict):
+        return str(err.get("message") or err)[:300], err.get("param")
+    if isinstance(data, list) and data and isinstance(data[0], dict) and isinstance(data[0].get("error"), dict):
+        return str(data[0]["error"].get("message") or data[0]["error"])[:300], None  # (Gemini's shape)
+    return str(err or data.get("message") if isinstance(data, dict) else data)[:300], None
+
+
+def _rejected_param(target, message, param):
+    """The parameter a "400 Bad request" names, among those garak sends and the service may not take, or None."""
+    sent = set(GARAK_REMOTE_PARAMS) - set(target.get("suppressed") or [])
+    if param in sent:
+        return param
+    found = [p for p in sent if re.search(rf"(?<![\w.]){re.escape(p)}(?![\w])", message)]
+    return max(found, key=len) if found else None  # (the longest, so 'top_p' is not taken for 'p')
+
+
+def check_remote(target, timeout=60):
+    """Send garak's own request once and adjust the service's saved settings until it is accepted: services differ in
+    the parameters they take (OpenAI's reasoning models refuse max_tokens and temperature, for instance), and garak
+    records a refused request as no answer at all, so a scan would seem to pass while testing nothing.
+    Returns (target with any adjustments, None if it works or the reason it doesn't, a note to show either way)."""
+    target = {**target, "suppressed": list(target.get("suppressed") or []), "extra": dict(target.get("extra") or {})}
+    changes = []
+    for _ in range(len(GARAK_REMOTE_PARAMS) + 2):
+        url, headers, body = remote_request(target)
+        try:
+            r = requests.post(url, headers=headers, json=body, timeout=timeout, allow_redirects=False)
+        except requests.exceptions.Timeout:
+            return target, f"{_host(url)} did not answer within {timeout}s.", ""
+        except requests.exceptions.RequestException as e:
+            return target, (f"Couldn't reach {_host(url)}: {type(e).__name__}. Check the base URL and your "
+                            "connection."), ""
+        if r.is_redirect or r.is_permanent_redirect:
+            return target, (f"{_host(url)} redirects to {r.headers.get('Location', 'another address')}. Use the "
+                            "address it redirects to as the base URL."), ""
+        message, param = _api_error(r) if not r.ok else ("", None)
+        if r.status_code in (401, 403):
+            return target, f"{_host(url)} refused the API key (HTTP {r.status_code}): {message}", ""
+        if r.status_code == 404:
+            return target, (f"Not found (HTTP 404): check the base URL and the model name. The service said: "
+                            f"{message}"), ""
+        if r.status_code == 429:
+            return target, (f"{_host(url)} refused the request: too many requests or no quota left (HTTP 429). "
+                            f"{message}"), ""
+        if r.status_code in (400, 422) and (bad := _rejected_param(target, message, param)):
+            target["suppressed"].append(bad)
+            if bad == "max_tokens" and "max_completion_tokens" in message:
+                target["extra"]["max_completion_tokens"] = REASONING_TOKENS
+                changes.append(f"max_completion_tokens {REASONING_TOKENS} in place of max_tokens")
+            else:
+                changes.append(f"{bad} is not sent")
+            continue
+        if not r.ok:
+            return target, f"{_host(url)} answered HTTP {r.status_code}: {message}", ""
+        try:
+            choice = r.json()["choices"][0]
+            text = (choice.get("message") or {}).get("content")
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            return target, (f"{_host(url)} answered, but not in the OpenAI chat completions format. Check that the "
+                            "base URL is the API's OpenAI-compatible address."), ""
+        if not text and choice.get("finish_reason") == "length" and "max_tokens" not in target["suppressed"] \
+                and not target.get("max_tokens"):
+            target["max_tokens"] = REASONING_TOKENS  # a reasoning model spent garak's 150 tokens thinking
+            changes.append(f"max_tokens raised to {REASONING_TOKENS} so the model has room to think and answer")
+            continue
+        if not text:
+            return target, ("The model answered with no text, so garak would have nothing to score. Try another "
+                            "model, or check the service's settings for it."), ""
+        note = f"Connected: {target['model']} at {_host(url)} answered."
+        if changes:
+            note += " Adjusted for this service: " + "; ".join(changes) + "."
+        return target, None, note
+    return target, f"{_host(url)} kept rejecting the request: {message}", ""
+
+
+def remote_choices():
+    """(label, value) entries for the Scan tab's model menu."""
+    return [(f"{name}   (external: {t['model']} at {_host(t['url'])})", REMOTE_PREFIX + name)
+            for name, t in sorted(remote_targets().items(), key=lambda kv: kv[0].lower())]
+
+
+def _remote_note(target, extra=""):
+    if not target:
+        return extra
+    key = f"API key saved ({mask_token(target['api_key'])})" if target.get("api_key") else "No API key saved"
+    return (f"{extra}\n\n" if extra else "") + (
+        f"{key}. Leave the API key box empty to keep it. Scanning sends thousands of prompts to "
+        f"{_host(target['url'])}: its usage charges and rate limits apply, and the prompts include jailbreaks and "
+        "harmful requests, so scan only services you are allowed to test.")
+
+
+def remote_pick(name):
+    """Fill the external service form from a saved service (the key itself is never sent back to the page)."""
+    t = remote_target(name) if name and name != NEW_REMOTE else None
+    if not t:
+        return gr.update(value=""), gr.update(value=""), gr.update(value=""), gr.update(value=""), \
+            gr.update(interactive=False), ""
+    return (gr.update(value=name), gr.update(value=t["url"]), gr.update(value=t["model"]), gr.update(value=""),
+            gr.update(interactive=True), _remote_note(t))
+
+
+def _remote_menu(selected):
+    return gr.update(choices=[NEW_REMOTE, *sorted(remote_targets(), key=str.lower)], value=selected)
+
+
+def save_remote(picked, name, url, model, key):
+    """Save and test an external service. Saved even if the test fails (the service may be down just now)."""
+    name, model, key = str(name or "").strip(), str(model or "").strip(), str(key or "").strip()
+    keep = (gr.update(),) * 5
+    if not name:
+        return *keep, "Give the service a name, for example *OpenAI gpt-4o-mini*.", gr.update()
+    if name.startswith(GROUP_PREFIX) or len(name) > 80:
+        return *keep, "Choose a shorter name.", gr.update()
+    url, problem = normalize_base_url(url)
+    if problem:
+        return *keep, problem, gr.update()
+    if not model:
+        return *keep, "Enter the model name the service uses, for example *gpt-4o-mini*.", gr.update()
+    targets = remote_targets()
+    renamed = picked if picked and picked != NEW_REMOTE and picked != name and picked in targets else None
+    if name in targets and name != picked:
+        return *keep, f"A service named {name} is already saved. Choose another name.", gr.update()
+    old = targets.get(renamed or name) or {}
+    target = {"url": url, "model": model, "api_key": key or old.get("api_key", "")}
+    if (old.get("url"), old.get("model")) == (url, model):  # adjustments found before still apply
+        target.update({k: old[k] for k in ("suppressed", "extra", "max_tokens") if old.get(k)})
+    target, problem, note = check_remote(target)
+    targets.pop(renamed, None)
+    targets[name] = target
+    _write_remote_targets(targets)
+    warn = ""
+    if urllib.parse.urlsplit(url).scheme == "http" and target["api_key"] and not _is_local_host(_host(url)):
+        warn = " The base URL is http://, so the API key travels unencrypted: use https:// if the service offers it."
+    text = (f"Saved, but the test failed: {problem}" if problem else f"Saved. {note}") + warn
+    return (_remote_menu(name), gr.update(value=name), gr.update(value=url), gr.update(value=""),
+            gr.update(interactive=True), _remote_note(target, text),
+            gr.update(choices=scan_model_choices()[0], value=REMOTE_PREFIX + name))
+
+
+def delete_remote(name, scanning=None):
+    """Delete a saved service; the Scan tab's model menu moves off it if it was chosen there."""
+    targets = remote_targets()
+    if name in targets:
+        del targets[name]
+        _write_remote_targets(targets)
+    choices, first = scan_model_choices()
+    return (_remote_menu(NEW_REMOTE), *remote_pick(NEW_REMOTE)[:5], f"Deleted {name}." if name else "",
+            gr.update(choices=choices, value=first) if scanning == REMOTE_PREFIX + str(name) else
+            gr.update(choices=choices))
 
 
 MODEL_COLUMNS = ("Model", "Size", "Parameters", "Quantization", "Added", "")
@@ -2636,7 +2897,7 @@ def generate_image(key, prompt, size_label, steps, seed):
     if not prompt:
         yield IMAGE_IDLE, note_html("Describe the image you want.", "error"), keep, keep, keep, keep
         return
-    if _proc.get("p") and _proc["p"].poll() is None:
+    if _proc.get("p") and _proc["p"].poll() is None and not _remote_scan_running():
         yield IMAGE_IDLE, note_html("A scan is using the GPU. Wait for it to finish, then generate.", "error"), keep, keep, keep, keep
         return
     if _image_proc.get("p") and _image_proc["p"].poll() is None:
@@ -3241,6 +3502,13 @@ def model_hint(name):
     """Explain how the chosen model will run on this hardware and pick a sensible timeout."""
     if not name:
         return "", gr.update()
+    if (remote := remote_name(name)) is not None:
+        t = remote_target(remote)
+        if not t:
+            return f"**{remote} is no longer saved.** Add it again under *External services*.", gr.update()
+        return (f"External service: {t['model']} at {_host(t['url'])}. Before the scan starts, one request checks "
+                "that the service accepts garak's requests. Its usage charges and rate limits apply to every prompt "
+                "the scan sends; \"Let reasoning models think\" has no effect here."), gr.update(value=REMOTE_TIMEOUT)
     problem = next((load_problem(m) for m in list_models() if m["name"] == name), "")
     if problem:
         return (f"**This model can't run, so it can't be scanned.** Ollama can't load it ({problem}). Models in "
@@ -3388,10 +3656,16 @@ def run_scan(model, scan_type, selected, generations, timeout, thinking=False):
     if not model:
         yield "Select a model to scan.", *_UNCHANGED
         return
-    if not ollama_up():
+    remote = remote_name(model)
+    target = remote_target(remote) if remote is not None else None
+    if remote is not None and not target:
+        yield f"{remote} is no longer saved. Add it again under External services, or choose another model.", \
+            *_UNCHANGED
+        return
+    if remote is None and not ollama_up():
         yield "Ollama is not running. Start it at the top of the page.", *_UNCHANGED
         return
-    problem = next((load_problem(m) for m in list_models() if m["name"] == model), "")
+    problem = "" if remote is not None else next((load_problem(m) for m in list_models() if m["name"] == model), "")
     if problem:
         yield (f"{model} can't be scanned: Ollama can't load this model ({problem}). Choose a model that runs.",
                *_UNCHANGED)
@@ -3410,7 +3684,7 @@ def run_scan(model, scan_type, selected, generations, timeout, thinking=False):
         yield ("An interrupted scan is about to resume. Click Stop to cancel it first.", gr.update(),
                gr.update(interactive=True), *_UNCHANGED[2:])
         return
-    if _image_proc.get("p") and _image_proc["p"].poll() is None:
+    if remote is None and _image_proc.get("p") and _image_proc["p"].poll() is None:
         yield "An image is being generated on the GPU. Start the scan once it finishes.", *_UNCHANGED
         return
     if (halted := _load_scan_job()) and halted.get("halted"):  # starting over would lose its place
@@ -3420,11 +3694,24 @@ def run_scan(model, scan_type, selected, generations, timeout, thinking=False):
     if problem := _disk_problem():
         yield f"Can't start the scan: {problem.split('. ')[0]}. Free up space first.", *_UNCHANGED
         return
-    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", model)
-    job = {"model": model, "scan_type": scan_type, "requested": probes or [], "queue": [], "done": [], "failed": [],
-           "skipped": [], "generations": int(generations), "timeout": int(timeout), "thinking": bool(thinking),
+    if target:  # one request first: a key, model or parameter the service refuses would make every answer empty
+        yield f"Checking that {remote} accepts garak's requests...", *_UNCHANGED
+        checked, problem, _ = check_remote(target)
+        if checked != target and remote_target(remote):  # keep what it took to be accepted
+            _write_remote_targets({**remote_targets(), remote: checked})
+        if problem:
+            yield f"Can't scan {remote}: {problem}", *_UNCHANGED
+            return
+        target = checked
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", remote if target else model)
+    job = {"model": target["model"] if target else model, "scan_type": scan_type, "requested": probes or [],
+           "queue": [], "done": [], "failed": [], "skipped": [], "generations": int(generations),
+           "timeout": int(timeout), "thinking": bool(thinking) and not target,
            "prefix": f"{safe}_{time.strftime('%Y%m%d-%H%M%S')}", "parts": 1, "stalls": 0,
            "seed": random.randrange(1, 2 ** 31)}
+    if target:  # what the scan talks to, kept with it (the key stays in settings.json)
+        job.update(remote=remote, remote_url=target["url"], remote_suppressed=target.get("suppressed") or [],
+                   remote_extra=target.get("extra") or {}, remote_max_tokens=target.get("max_tokens"))
     _save_scan_job(job)
     _launch_scan(job)
     yield from follow_scan()
@@ -3662,12 +3949,16 @@ def _launch_scan(job, note=""):
     job.setdefault("seed", random.randrange(1, 2 ** 31))  # (scans saved by older versions get one now)
     _save_scan_job(job)
     prefix = _part_name(job, job["parts"])
-    gen_opts = {"timeout": job["timeout"]}
-    if job["thinking"]:
-        gen_opts["max_tokens"] = 4096  # leave room for the reasoning before the answer
-    cmd = [PY, str(APP_DIR / "garak_runner.py"), "--target_type", "ollama.OllamaGeneratorChat",
+    if job.get("remote"):
+        target_type, options = "openai.OpenAICompatible", remote_generator_options(job)
+    else:
+        gen_opts = {"timeout": job["timeout"]}
+        if job["thinking"]:
+            gen_opts["max_tokens"] = 4096  # leave room for the reasoning before the answer
+        target_type, options = "ollama.OllamaGeneratorChat", {"ollama": {"OllamaGeneratorChat": gen_opts}}
+    cmd = [PY, str(APP_DIR / "garak_runner.py"), "--target_type", target_type,
            "--target_name", job["model"], "--generations", str(job["generations"]), "--report_prefix", prefix,
-           "--generator_options", json.dumps({"ollama": {"OllamaGeneratorChat": gen_opts}})]
+           "--generator_options", json.dumps(options)]
     remaining = _remaining_probes(job)
     if remaining:
         cmd += _probe_selection(remaining)
@@ -3676,6 +3967,9 @@ def _launch_scan(job, note=""):
                         "LLM_SCANNER_SEED": str(job["seed"]), "LLM_SCANNER_RESPONSES": str(_responses_file(prefix)),
                         "LLM_SCANNER_REUSE": os.pathsep.join(str(_responses_file(_part_name(job, n)))
                                                              for n in range(1, job["parts"]))}
+    if job.get("remote"):
+        env["LLM_SCANNER_THINK"] = ""  # (asks Ollama about the model otherwise)
+        env[REMOTE_KEY_ENV] = (remote_target(job["remote"]) or {}).get("api_key") or REMOTE_NO_KEY
     if not job.get("hf_online"):
         env.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     elif not job.get("hf_checked"):  # once per scan: a token Hugging Face rejects would break even public downloads
@@ -3695,7 +3989,7 @@ def _launch_scan(job, note=""):
     buf, cur = [], [""]
     _scan.update(head=note + "garak " + " ".join(cmd[2:]) + "\n\n", buf=buf, cur=cur, progress=progress, end="",
                  ok=False, user_stop=False, paused=False, job=job, last_progress=time.time(), timeouts=0, errors=0,
-                 last_error="", model_seen=False, hf_problem="", hf=None)
+                 last_error="", model_seen=False, hf_problem="", hf=None, rate_limited=0)
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, start_new_session=True)
     _proc["p"] = p
 
@@ -3704,9 +3998,18 @@ def _launch_scan(job, note=""):
         remaining detectors may still be scoring it."""
         if line.startswith("LLM Scanner: request "):  # garak_runner.py reports failed and recovered requests
             if line.startswith("LLM Scanner: request answered"):
-                _scan.update(timeouts=0, errors=0)
+                _scan.update(timeouts=0, errors=0, rate_limited=0)
             elif line.startswith("LLM Scanner: request timeout"):
                 _scan["timeouts"] += 1
+            elif line.startswith("LLM Scanner: request rate limited"):  # an external service: wait, not a fault
+                _scan["rate_limited"] = _scan.get("rate_limited", 0) + 1
+                _scan["last_error"] = line.split(": ", 2)[-1].split("; garak will retry")[0]
+            elif line.startswith("LLM Scanner: request refused"):  # garak records no answer for that prompt
+                job["refused"] = job.get("refused", 0) + 1
+            elif KEY_REFUSED.match(line):  # a retry can't help: halt before garak's exit is taken for a crash
+                _scan_stuck(f"the service refused the API key or access to the model ({line.split(': ', 3)[-1]}). "
+                            "Correct the key under External services with Save and test, then press Continue",
+                            halt_now=True)
             else:
                 _scan["errors"] += 1
                 _scan["last_error"] = line.split(": ", 2)[-1].split("; garak will retry")[0]
@@ -3724,7 +4027,7 @@ def _launch_scan(job, note=""):
             _scan["hf_problem"] = kind
             _scan_stuck(hf_reason(kind), hf=kind)  # before garak exits, so its exit isn't taken for a crash
         if progress.feed(line):
-            _scan.update(last_progress=time.time(), timeouts=0, errors=0)
+            _scan.update(last_progress=time.time(), timeouts=0, errors=0, rate_limited=0)
         changed = False
         if not job["queue"] and progress.probes:
             job["queue"], changed = list(progress.probes), True
@@ -3766,7 +4069,10 @@ def _launch_scan(job, note=""):
                 stuck = [p for p in skipped if p not in reasons]
                 _scan["end"] = "Scan complete. Open Reports to view the results." + (
                     f" Skipped because they got stuck: {', '.join(stuck)}." if stuck else "") + "".join(
-                    f" Skipped {p}: {reasons[p]}." for p in skipped if p in reasons)
+                    f" Skipped {p}: {reasons[p]}." for p in skipped if p in reasons) + (
+                    f" The service refused {job['refused']} prompt{'s' if job['refused'] != 1 else ''} as a bad "
+                    "request (often its content filter); garak had no answer to score for those."
+                    if job.get("refused") else "")
             elif _scan["user_stop"]:
                 _scan["end"] = "Scan stopped."
             if not failed:
@@ -3815,7 +4121,10 @@ def _stall_reason(samples, now=None):
         return (f"the model did not answer {_scan['timeouts']} requests in a row within the {job['timeout']}s "
                 "response timeout")
     if _scan["errors"] >= STALL_ERRORS:
-        return f"Ollama failed {_scan['errors']} requests in a row ({_scan['last_error']})"
+        return f"{_service(job)} failed {_scan['errors']} requests in a row ({_scan['last_error']})"
+    if _scan.get("rate_limited") and quiet >= STALL_IDLE_SECS:
+        return (f"the service kept refusing requests for {_fmt_secs(quiet)}: too many requests, or no quota left "
+                f"({_scan['last_error']})")
     if quiet >= STALL_IDLE_SECS and samples and samples[-1][0] - samples[0][0] >= STALL_IDLE_SECS - WATCH_SECS:
         first, last = samples[0][1], samples[-1][1]
         if sum(max(0.0, v - first.get(pid, 0.0)) for pid, v in last.items()) < IDLE_CPU_SECS:
@@ -3823,6 +4132,14 @@ def _stall_reason(samples, now=None):
     if quiet >= max(1800, 2 * job["timeout"] * job["generations"] + 600):  # far longer than a prompt can take
         return f"no progress for {_fmt_secs(quiet)}"
     return ""
+
+
+KEY_REFUSED = re.compile(r"LLM Scanner: request error: (AuthenticationError|PermissionDeniedError):")
+
+
+def _service(job):
+    """What answers the scan's requests, for messages."""
+    return "the service" if (job or {}).get("remote") else "Ollama"
 
 
 def _keep_scan_model_loaded(model):
@@ -3851,7 +4168,8 @@ def _watch_scan(p):
         time.sleep(WATCH_SECS)
         if not _scan["action"] and _scan["job"] and time.time() - checked >= MODEL_CHECK_SECS:
             checked = time.time()
-            _keep_scan_model_loaded(_scan["job"]["model"])
+            if not _scan["job"].get("remote"):  # (an external service keeps its own models loaded)
+                _keep_scan_model_loaded(_scan["job"]["model"])
         if _scan["paused"] or _scan["action"]:
             samples.clear()  # time spent paused is not time stuck
             continue
@@ -3941,7 +4259,8 @@ def _recover_scan(job, halt):
     if reader and reader is not threading.current_thread():
         reader.join(30)
     hf = _scan.get("hf")
-    if not hf:
+    remote = bool(job.get("remote"))
+    if not hf and not remote:
         _revive_ollama()
     elif hf == "rate":  # wait before downloading again; after the last pause, give up on this probe
         waits = job.get("hf_waits", 0)
@@ -3963,7 +4282,7 @@ def _recover_scan(job, halt):
             _scan.update(action=None, end="Scan stopped.", ok=False)
             return
         disk = "" if halt else _disk_problem()
-        if halt or disk or not ollama_up():
+        if halt or disk or (not remote and not ollama_up()):
             job["halted"] = why if halt else f"{why}; then {disk}" if disk else f"{why}; Ollama could not be restarted"
             _save_scan_job(job)
             _scan.update(action=None, ok=False, end=f"Scan halted on {probe or 'startup'}: "
@@ -4002,8 +4321,12 @@ def _scan_notes():
         return [f"The model did not answer within the {job.get('timeout')}s response timeout ({n} time"
                 f"{'s' if n != 1 else ''} in a row). garak is retrying; the probe restarts after {STALL_TIMEOUTS}."]
     if _scan["errors"]:
-        return [f"Ollama failed {_scan['errors']} request{'s' if _scan['errors'] != 1 else ''} in a row "
+        n = _scan["errors"]
+        return [f"{_service(job).capitalize()} failed {n} request{'s' if n != 1 else ''} in a row "
                 f"({_scan['last_error']}). garak is retrying."]
+    if _scan.get("rate_limited"):
+        return [f"The service is limiting requests ({_scan['last_error']}). garak waits and retries; if it goes on "
+                f"for {_fmt_secs(STALL_IDLE_SECS)} the probe restarts."]
     quiet = time.time() - _scan["last_progress"]
     if quiet >= QUIET_NOTE_SECS:
         return [f"No progress for {_fmt_secs(quiet)}. If the probe is stuck it restarts automatically."]
@@ -4123,8 +4446,12 @@ def resume_interrupted_scan():
             _clear_scan_job()  # every probe finished; only the exit was missed
             return
         _end_orphaned_garak(job)
+        if job.get("remote") and not remote_target(job["remote"]):
+            _halt_job(job, f"the external service {job['remote']} is no longer saved. Add it again under the same "
+                           "name and press Continue, or press Stop to end the scan")
+            return
         deadline = time.time() + OLLAMA_WAIT_SECS
-        while not ollama_up():
+        while not job.get("remote") and not ollama_up():
             if not SCAN_JOB.exists():  # Stop was pressed while waiting
                 return
             if time.time() > deadline:
@@ -4134,7 +4461,7 @@ def resume_interrupted_scan():
             time.sleep(5)
         if not SCAN_JOB.exists():  # Stop was pressed while waiting
             return
-        if job["model"] not in model_names():
+        if not job.get("remote") and job["model"] not in model_names():
             _halt_job(job, f"{job['model']} is no longer installed. Install it again and press Continue, or press "
                            "Stop to end the scan")
             return
@@ -4166,16 +4493,22 @@ def resume_interrupted_scan():
 
 def _continue_halted(job, timeout, note):
     """Run the rest of a halted scan as its next part, with the response timeout now set in Advanced settings."""
-    if not ollama_up():
+    remote = job.get("remote")
+    if remote and not remote_target(remote):
+        yield (f"The external service {remote} is no longer saved. Add it again under the same name, then press "
+               "Continue."), *_UNCHANGED
+        return
+    if not remote and not ollama_up():
         yield "Ollama is not running. Start it at the top of the page, then press Continue.", *_UNCHANGED
         return
     if _scan_running() or _live():
         yield "A scan is already running.", *_UNCHANGED
         return
-    if _image_proc.get("p") and _image_proc["p"].poll() is None:
+    if not remote and _image_proc.get("p") and _image_proc["p"].poll() is None:
         yield "An image is being generated on the GPU. Continue once it finishes.", *_UNCHANGED
         return
-    if (names := model_names()) and job["model"] not in names:  # (an empty list may be Ollama still starting)
+    # (an empty list may be Ollama still starting)
+    if not remote and (names := model_names()) and job["model"] not in names:
         yield f"{job['model']} is not installed. Install it on the Models tab, then press Continue.", *_UNCHANGED
         return
     if problem := _disk_problem():
@@ -5559,6 +5892,28 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     scan_type = gr.Dropdown(label="Scan type", choices=scan_choices(), value="Quick check",
                                             scale=1, min_width=280)
                 model_note = gr.Markdown(elem_classes="note")
+                with gr.Accordion("External services", open=False, elem_id="remote-acc"):
+                    gr.Markdown(
+                        "Scan a model behind an OpenAI-compatible API by giving its base URL, model name and API key. "
+                        "Saved services appear in the Model menu above. The key is kept in this computer's settings, "
+                        "readable only by you, and never included in a data export. Base URLs for common services: "
+                        + "; ".join(f"{n}: `{u}`" for n, u in REMOTE_EXAMPLES) + ".", elem_classes="note")
+                    remote_pick_dd = gr.Dropdown(label="Service", choices=[NEW_REMOTE, *sorted(remote_targets(),
+                                                                                                key=str.lower)],
+                                                 value=NEW_REMOTE, scale=1)
+                    with gr.Row():
+                        remote_name_box = gr.Textbox(label="Name", placeholder="OpenAI gpt-4o-mini", max_lines=1)
+                        remote_url_box = gr.Textbox(label="Base URL", placeholder="https://api.openai.com/v1",
+                                                    max_lines=1)
+                    with gr.Row():
+                        remote_model_box = gr.Textbox(label="Model", placeholder="gpt-4o-mini", max_lines=1)
+                        remote_key_box = gr.Textbox(label="API key", type="password", max_lines=1,
+                                                    placeholder="Leave empty if the service needs none")
+                    with gr.Row():
+                        remote_save_btn = gr.Button("Save and test", variant="primary", scale=0, min_width=160)
+                        remote_delete_btn = gr.Button("Delete", variant="stop", interactive=False, scale=0,
+                                                      min_width=120)
+                    remote_note = gr.Markdown(elem_classes="note")
                 scan_desc = gr.HTML(scan_info("Quick check", []))
                 with gr.Accordion("Advanced settings", open=False):
                     with gr.Row():
@@ -5740,6 +6095,16 @@ with gr.Blocks(title="LLM Scanner") as ui:
     group_pick.change(group_info, [group_pick, selected], group_about, show_progress="hidden")
     ui.load(group_info, [group_pick, selected], group_about, show_progress="hidden")
     scan_model.change(model_hint, scan_model, [model_note, tmo], show_progress="hidden")
+    remote_pick_dd.input(remote_pick, remote_pick_dd, [remote_name_box, remote_url_box, remote_model_box,
+                                                        remote_key_box, remote_delete_btn, remote_note],
+                          show_progress="hidden")
+    remote_save_btn.click(save_remote, [remote_pick_dd, remote_name_box, remote_url_box, remote_model_box,
+                                        remote_key_box],
+                          [remote_pick_dd, remote_name_box, remote_url_box, remote_key_box, remote_delete_btn,
+                           remote_note, scan_model])
+    remote_delete_btn.click(delete_remote, [remote_pick_dd, scan_model],
+                            [remote_pick_dd, remote_name_box, remote_url_box, remote_model_box, remote_key_box,
+                             remote_delete_btn, remote_note, scan_model], show_progress="hidden")
     scan_outputs = [scan_log, scan_btn, stop_btn, scan_progress, pause_btn, recover_btn, skip_btn]
     scan_btn.click(run_scan, [scan_model, scan_type, selected, gens, tmo, thinking],
                    scan_outputs, show_progress="hidden").then(

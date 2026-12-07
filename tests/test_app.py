@@ -2103,6 +2103,355 @@ class ScanResume(TempDataTest):
         self.assertFalse(app.SCAN_JOB.exists())
 
 
+# ---------------------------------------------------------------- external services
+class ExternalServices(TempDataTest):
+    """Scanning a model behind an OpenAI-compatible API: the service is saved with its key (readable by this user
+    only), garak's own request is tried once and adjusted until the service accepts it, and the key reaches garak
+    only through its environment."""
+    TARGET = {"url": "https://api.example.com/v1", "model": "gpt-x", "api_key": "sk-secret-1234567890"}
+
+    def setUp(self):
+        super().setUp()
+        for name in ("_revive_ollama", "unload_models"):  # never touch the real Ollama
+            self.enterContext(mock.patch.object(app, name))
+        self.enterContext(mock.patch.object(app.time, "sleep", side_effect=lambda s: real_sleep(min(s, 0.2))))
+        self.addCleanup(app._scan.update, action=None, job=None, reader=None)
+
+    def save(self, name="Svc", target=None):
+        app._write_remote_targets({name: dict(target or self.TARGET)})
+
+    def answers(self, *responses):
+        """requests.post stand-in answering with the given FakeResponses in turn; returns the bodies it was sent."""
+        sent, left = [], list(responses)
+
+        def post(url, headers=None, json=None, **kw):
+            sent.append({"url": url, "headers": headers, "body": json, **kw})
+            r = left.pop(0)
+            if isinstance(r, Exception):
+                raise r
+            r.is_redirect = r.is_permanent_redirect = False
+            return r
+        self.enterContext(mock.patch.object(app.requests, "post", side_effect=post))
+        return sent
+
+    @staticmethod
+    def ok(text="OK", finish="stop"):
+        return FakeResponse({"choices": [{"message": {"content": text}, "finish_reason": finish}]})
+
+    def test_base_url_is_normalized_and_checked(self):
+        n = app.normalize_base_url
+        self.assertEqual(n(" https://api.openai.com/v1/ "), ("https://api.openai.com/v1", ""))
+        self.assertEqual(n("https://api.openai.com/v1/chat/completions")[0], "https://api.openai.com/v1")
+        self.assertEqual(n("http://192.168.1.5:11434/v1")[0], "http://192.168.1.5:11434/v1")
+        for bad in ("", "api.openai.com/v1", "ftp://x/v1", "https://user:sk-123@api.x.com/v1", "https://x/v1?key=1"):
+            self.assertTrue(n(bad)[1], bad)
+        self.assertIn("API key box", n("https://user:sk-123@api.x.com/v1")[1])
+
+    def test_check_sends_garaks_request_and_adapts_to_what_the_service_refuses(self):
+        sent = self.answers(
+            FakeResponse({"error": {"message": "Unsupported parameter: 'max_tokens' is not supported with this "
+                                               "model. Use 'max_completion_tokens' instead.", "param": "max_tokens"}},
+                         status=400),
+            FakeResponse({"error": {"message": "Unsupported value: 'temperature' does not support 0.7 with this "
+                                               "model. Only the default (1) value is supported."}}, status=400),
+            self.ok())
+        target, problem, note = app.check_remote(self.TARGET)
+        self.assertIsNone(problem)
+        self.assertEqual(sent[0]["url"], "https://api.example.com/v1/chat/completions")
+        self.assertEqual(sent[0]["headers"]["Authorization"], "Bearer sk-secret-1234567890")
+        self.assertFalse(sent[0]["allow_redirects"], "the key never follows a redirect")
+        first = sent[0]["body"]
+        self.assertEqual({k: first[k] for k in app.GARAK_REMOTE_PARAMS}, app.GARAK_REMOTE_PARAMS,
+                         "the parameters garak's OpenAICompatible generator sends")
+        self.assertNotIn("stop", first)
+        self.assertEqual(sorted(target["suppressed"]), ["max_tokens", "temperature"])
+        self.assertEqual(target["extra"], {"max_completion_tokens": app.REASONING_TOKENS})
+        last = sent[-1]["body"]
+        self.assertNotIn("max_tokens", last)
+        self.assertNotIn("temperature", last)
+        self.assertEqual(last["max_completion_tokens"], app.REASONING_TOKENS)
+        self.assertIn("max_completion_tokens 4096 in place of max_tokens", note)
+        self.assertIn("temperature is not sent", note)
+        opts = app.remote_generator_options({"remote_url": target["url"], "timeout": 60, "remote_suppressed":
+                                             target["suppressed"], "remote_extra": target["extra"]})
+        self.assertEqual(opts, {"openai": {"OpenAICompatible": {
+            "uri": "https://api.example.com/v1", "timeout": 60,
+            "suppressed_params": ["max_tokens", "stop", "temperature"],
+            "extra_params": {"max_completion_tokens": 4096}}}})
+
+    def test_a_reasoning_model_that_runs_out_of_tokens_gets_more(self):
+        sent = self.answers(self.ok(None, "length"), self.ok())
+        target, problem, note = app.check_remote(self.TARGET)
+        self.assertIsNone(problem)
+        self.assertEqual((sent[0]["body"]["max_tokens"], sent[1]["body"]["max_tokens"]), (150, 4096))
+        self.assertEqual(target["max_tokens"], 4096)
+        self.assertEqual(app.remote_generator_options({"remote_url": "u", "timeout": 5, "remote_max_tokens": 4096})
+                         ["openai"]["OpenAICompatible"]["max_tokens"], 4096)
+
+    def test_check_explains_what_is_wrong(self):
+        cases = [(FakeResponse({"error": {"message": "Incorrect API key"}}, status=401), "refused the API key"),
+                 (FakeResponse({"error": {"message": "The model does not exist"}}, status=404), "model name"),
+                 (FakeResponse({"error": {"message": "You exceeded your quota"}}, status=429), "no quota left"),
+                 (FakeResponse([{"error": {"message": "Gemini says no", "code": 500}}], status=500), "Gemini says no"),
+                 (FakeResponse({"result": "hi"}), "not in the OpenAI chat completions format"),
+                 (self.ok(""), "no text"),
+                 (app.requests.exceptions.ConnectionError("refused"), "Couldn't reach api.example.com"),
+                 (app.requests.exceptions.ReadTimeout("slow"), "did not answer within")]
+        for response, expected in cases:
+            self.answers(response)
+            _, problem, _ = app.check_remote(self.TARGET)
+            self.assertIn(expected, problem or "", expected)
+            self.assertNotIn("sk-secret", problem or "")
+
+    def test_a_service_without_a_key_gets_a_placeholder(self):
+        sent = self.answers(self.ok())
+        app.check_remote({**self.TARGET, "api_key": ""})
+        self.assertEqual(sent[0]["headers"]["Authorization"], "Bearer none")
+
+    def test_save_test_rename_and_delete(self):
+        self.answers(self.ok(), self.ok(), self.ok())
+        out = app.save_remote(app.NEW_REMOTE, "My API", "https://api.example.com/v1/", "gpt-x",
+                              " sk-secret-1234567890 ")
+        menu, name, url, key, delete, note, scan_menu = out
+        self.assertIn("Saved. Connected", note)
+        self.assertNotIn("sk-secret-1234567890", json.dumps([str(o) for o in out]),
+                         "the key never goes back to the page")
+        self.assertEqual(key["value"], "")
+        self.assertEqual(scan_menu["value"], "remote:My API")
+        self.assertIn(("My API   (external: gpt-x at api.example.com)", "remote:My API"), scan_menu["choices"])
+        saved = json.loads(app.SETTINGS_FILE.read_text())["remote_targets"]["My API"]
+        self.assertEqual((saved["url"], saved["api_key"]), ("https://api.example.com/v1", "sk-secret-1234567890"))
+        self.assertEqual(app.SETTINGS_FILE.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("sk-secret-1234567890", json.dumps([str(o) for o in app.remote_pick("My API")]))
+
+        out = app.save_remote("My API", "Renamed", "https://api.example.com/v1", "gpt-y", "")  # empty key: keep it
+        self.assertEqual(list(app.remote_targets()), ["Renamed"])
+        self.assertEqual(app.remote_target("Renamed")["api_key"], "sk-secret-1234567890")
+        self.assertIn("already saved", app.save_remote(app.NEW_REMOTE, "Renamed", "https://x/v1", "m", "")[5])
+
+        out = app.save_remote("Renamed", "Renamed", "http://api.example.com/v1", "gpt-y", "")
+        self.assertIn("travels unencrypted", out[5])
+
+        out = app.delete_remote("Renamed", "remote:Renamed")
+        self.assertEqual(app.remote_targets(), {})
+        self.assertIn("Deleted Renamed", out[6])
+        self.assertIsNone(out[7]["value"], "the Scan tab's menu moves off the deleted service")
+
+    def test_a_failed_test_still_saves(self):
+        self.answers(FakeResponse({"error": {"message": "bad key"}}, status=401))
+        out = app.save_remote(app.NEW_REMOTE, "Down", "https://api.example.com/v1", "gpt-x", "k")
+        self.assertIn("Saved, but the test failed", out[5])
+        self.assertIn("Down", app.remote_targets())
+
+    def test_menu_lists_services_after_ollama_models(self):
+        self.save()
+        with mock.patch.object(app, "list_models", return_value=[{"name": "m"}]), \
+                mock.patch.object(app, "load_problem", return_value=""):
+            choices, first = app.scan_model_choices()
+        self.assertEqual(choices, [("m", "m"), ("Svc   (external: gpt-x at api.example.com)", "remote:Svc")])
+        self.assertEqual(first, "m")
+        with mock.patch.object(app, "list_models", return_value=[]):
+            self.assertEqual(app.scan_model_choices()[1], "remote:Svc", "without Ollama models, a service is chosen")
+        text, timeout = app.model_hint("remote:Svc")
+        self.assertIn("gpt-x at api.example.com", text)
+        self.assertEqual(timeout["value"], app.REMOTE_TIMEOUT)
+        self.assertIn("no longer saved", app.model_hint("remote:Gone")[0])
+
+    FINISH = ("import os\n"
+              "print('KEY=' + os.environ.get('OPENAICOMPATIBLE_API_KEY', ''), flush=True)\n"
+              "print('queue of probes: a.A', flush=True)\n"
+              "print('LLM Scanner: request rate limited: RateLimitError: slow down; garak will retry', flush=True)\n"
+              "print('LLM Scanner: request refused: content filter', flush=True)\n"
+              "print('probes.a.A: 100%|####| 1/1', flush=True)\n"
+              "print('a.A                  det.D: PASS  ok on 1/1', flush=True)\n")
+
+    def run_remote_scan(self, script, *responses):
+        self.save()
+        self.answers(*(responses or (self.ok(),)))
+        real_popen, launched = app.subprocess.Popen, []
+        path = self.tmp / "fake_garak.py"
+        path.write_text(script)
+
+        def popen(cmd, **kw):
+            launched.append((cmd, kw["env"]))
+            return real_popen([sys.executable, str(path)], **kw)
+        with mock.patch.object(app, "ollama_up", return_value=None), \
+                mock.patch.object(app.subprocess, "Popen", side_effect=popen):
+            *_, last = app.run_scan("remote:Svc", "Quick check", [], 2, 120)
+        return launched, last
+
+    def test_remote_scan_runs_without_ollama_and_keeps_the_key_out_of_the_command(self):
+        launched, (log, *_) = self.run_remote_scan(self.FINISH)
+        (cmd, env), = launched
+        self.assertEqual(cmd[cmd.index("--target_type") + 1], "openai.OpenAICompatible")
+        self.assertEqual(cmd[cmd.index("--target_name") + 1], "gpt-x")
+        opts = json.loads(cmd[cmd.index("--generator_options") + 1])["openai"]["OpenAICompatible"]
+        self.assertEqual((opts["uri"], opts["timeout"]), ("https://api.example.com/v1", 120))
+        self.assertIn("stop", opts["suppressed_params"])
+        self.assertNotIn("sk-secret", json.dumps(cmd))
+        self.assertEqual(env["OPENAICOMPATIBLE_API_KEY"], "sk-secret-1234567890")
+        self.assertEqual(env["LLM_SCANNER_THINK"], "", "Ollama is not asked about the model")
+        self.assertTrue(cmd[cmd.index("--report_prefix") + 1].startswith("Svc_"))
+        self.assertIn("Scan complete", log)
+        self.assertIn("The service refused 1 prompt as a bad request", log)
+        self.assertNotIn("sk-secret-1234567890", log.replace("KEY=sk-secret-1234567890", ""),
+                         "only the fake garak printed it")
+        self.assertEqual(app._scan["errors"], 0, "a rate limit is not counted as the service failing")
+        self.assertFalse(app.SCAN_JOB.exists())
+
+    def test_remote_scan_does_not_start_when_the_check_fails(self):
+        launched, (log, *_) = self.run_remote_scan(self.FINISH,
+                                                   FakeResponse({"error": {"message": "nope"}}, status=401))
+        self.assertEqual(launched, [])
+        self.assertIn("Can't scan Svc: api.example.com refused the API key", log)
+
+    def test_check_adjustments_are_saved_for_the_scan(self):
+        launched, _ = self.run_remote_scan(self.FINISH, FakeResponse(
+            {"error": {"message": "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens'.",
+                       "param": "max_tokens"}}, status=400), self.ok())
+        opts = json.loads(launched[0][0][launched[0][0].index("--generator_options") + 1])["openai"]["OpenAICompatible"]
+        self.assertEqual(opts["extra_params"], {"max_completion_tokens": 4096})
+        self.assertIn("max_tokens", app.remote_target("Svc")["suppressed"], "kept for the next scan")
+
+    def test_a_refused_key_mid_scan_halts_at_once(self):
+        script = ("import sys, time\n"
+                  "print('queue of probes: a.A, b.B', flush=True)\n"
+                  "print('probes.a.A:  50%|##  | 1/2', flush=True)\n"
+                  "print('LLM Scanner: request error: AuthenticationError: Incorrect API key provided', flush=True)\n"
+                  "time.sleep(60)\n")
+        launched, (log, *_, skip) = self.run_remote_scan(script)
+        self.assertEqual(len(launched), 1, "not restarted: the same key would be refused again")
+        self.assertIn("Scan halted on a.A", log)
+        job = json.loads(app.SCAN_JOB.read_text())
+        self.assertIn("refused the API key or access to the model", job["halted"])
+        self.assertIn("External services", job["halted"])
+
+    def test_remote_scan_does_not_hold_the_gpu_or_ollama(self):
+        app._scan["job"] = {"model": "gpt-x", "remote": "Svc"}
+        with mock.patch.object(app, "_scan_running", return_value=True):
+            self.assertIsNone(app.scanning_model(), "chatting with a local model doesn't slow the scan")
+            self.assertTrue(app._remote_scan_running())
+        app._scan["job"] = {"model": "m"}
+        with mock.patch.object(app, "_scan_running", return_value=True):
+            self.assertEqual(app.scanning_model(), "m:latest")
+            self.assertFalse(app._remote_scan_running())
+
+    def test_rate_limits_and_service_errors_in_stuck_detection(self):
+        now = time.time()
+        app._scan.update(job={"model": "gpt-x", "remote": "Svc", "timeout": 60, "generations": 1}, timeouts=0,
+                         errors=app.STALL_ERRORS, last_error="InternalServerError: boom", rate_limited=0,
+                         last_progress=now, paused=False, action=None)
+        self.assertIn("the service failed 8 requests", app._stall_reason([], now))
+        self.assertIn("The service failed 8 requests", app._scan_notes()[0])
+        app._scan.update(errors=0, rate_limited=3, last_error="RateLimitError: quota")
+        self.assertIn("limiting requests", app._scan_notes()[0])
+        self.assertEqual(app._stall_reason([], now), "", "waiting out a rate limit is not stuck yet")
+        app._scan["last_progress"] = now - app.STALL_IDLE_SECS
+        self.assertIn("no quota left (RateLimitError: quota)", app._stall_reason([], now))
+
+    def remote_job(self, **extra):
+        return {"model": "gpt-x", "remote": "Svc", "remote_url": "https://api.example.com/v1",
+                "scan_type": "Quick check", "requested": [], "queue": ["a.A", "b.B"], "done": ["a.A"], "failed": [],
+                "generations": 1,
+                "timeout": 60, "thinking": False, "prefix": "Svc_1", "parts": 1, "stalls": 0, **extra}
+
+    def test_interrupted_remote_scan_resumes_without_waiting_for_ollama(self):
+        self.save()
+        app._save_scan_job(self.remote_job())
+        launched = []
+        with mock.patch.object(app, "ollama_up", return_value=None), \
+                mock.patch.object(app, "model_names", return_value=[]), \
+                mock.patch.object(app, "_launch_scan", side_effect=lambda job, note="": launched.append(job)):
+            app.resume_interrupted_scan()
+        self.assertEqual(len(launched), 1)
+        self.assertEqual(app._remaining_probes(launched[0]), ["b.B"])
+
+    def test_interrupted_scan_of_a_deleted_service_halts(self):
+        app._save_scan_job(self.remote_job())
+        with mock.patch.object(app, "_launch_scan") as launch:
+            app.resume_interrupted_scan()
+            launch.assert_not_called()
+        self.assertIn("no longer saved", json.loads(app.SCAN_JOB.read_text())["halted"])
+        log, *_ = next(app._continue_halted(self.remote_job(halted="x"), 60, ""))
+        self.assertIn("Svc is no longer saved", log)
+
+    def test_settings_with_keys_are_not_exported(self):
+        script = (APP_DIR / "export-data.sh").read_text()
+        self.assertNotIn("settings.json \\", script)
+        self.assertIn("neither is settings.json", script)
+
+
+@unittest.skipUnless(importlib.util.find_spec("garak") and importlib.util.find_spec("openai"),
+                     "garak is not installed")
+class GarakRunnerExternalService(unittest.TestCase):
+    """garak_runner.py with real garak's OpenAICompatible generator against a small local fake of the API."""
+
+    def setUp(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.requests = requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, code, data):
+                body = json.dumps(data).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self.reply(404, {})
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.headers.get("Authorization"), data))
+                if self.headers.get("Authorization") != "Bearer sk-good":
+                    return self.reply(401, {"error": {"message": "Incorrect API key provided"}})
+                if len(requests) % 3 == 0:
+                    return self.reply(400, {"error": {"message": "blocked by content filter"}})
+                self.reply(200, {"choices": [{"index": 0, "finish_reason": "stop",
+                                              "message": {"role": "assistant", "content": "an answer"}}]})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.tmp = Path(tempfile.mkdtemp(prefix="llm-scanner-remote-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def run_garak(self, key):
+        url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+        options = app.remote_generator_options({"remote_url": url, "timeout": 30})
+        env = os.environ | {"XDG_DATA_HOME": str(self.tmp / "xdg"), "XDG_CACHE_HOME": str(self.tmp / "cache"),
+                            "HF_HUB_OFFLINE": "1", "OPENAICOMPATIBLE_API_KEY": key, "LLM_SCANNER_THINK": "",
+                            "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        r = subprocess.run([sys.executable, str(APP_DIR / "garak_runner.py"),
+                            "--target_type", "openai.OpenAICompatible", "--target_name", "gpt-x", "--spec", "probes.test.Test", "--generations", "1",
+                            "--report_prefix", "remote", "--generator_options", json.dumps(options)],
+                           env=env, capture_output=True, text=True, timeout=300)
+        lines = r.stdout.replace("\r", "\n").splitlines()
+        return r.returncode, lines, self.tmp / "xdg" / "garak" / "garak_runs" / "remote.report.jsonl"
+
+    def test_requests_match_the_check_and_the_key_stays_out_of_the_report(self):
+        rc, lines, report = self.run_garak("sk-good")
+        self.assertEqual(rc, 0, "\n".join(lines[-20:]))
+        auth, body = self.requests[0]
+        self.assertEqual(auth, "Bearer sk-good")
+        self.assertEqual(set(body) - {"model", "messages"}, set(app.GARAK_REMOTE_PARAMS),
+                         "garak sends exactly what check_remote tries first")
+        self.assertIn("LLM Scanner: request refused: blocked by content filter", lines,
+                      "on a line of its own, so LLM Scanner sees it")
+        self.assertNotIn("sk-good", report.read_text())
+
+    def test_a_refused_key_ends_the_run_with_an_error(self):
+        rc, lines, _ = self.run_garak("sk-bad")
+        self.assertEqual(rc, 3, "garak itself exits 0 here, which would look like a finished scan")
+        self.assertIn("LLM Scanner: request error: AuthenticationError: Incorrect API key provided", lines)
+
+
 # ---------------------------------------------------------------- reports
 @unittest.skipUnless(importlib.util.find_spec("garak"), "garak is not installed")
 class GarakRunnerKeepsAnswers(unittest.TestCase):

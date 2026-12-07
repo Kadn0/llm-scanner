@@ -20,6 +20,14 @@ security weaknesses with [garak](https://github.com/NVIDIA/garak). It runs entir
   a crash, a restart, a power cut or a stuck probe the scan carries on where it was cut off, reusing the saved
   answers instead of asking again. A scan that can't go on by itself (model removed, Ollama down, disk full) is
   halted with the reason and kept for Continue, never dropped.
+- **External services**: scan a model behind any OpenAI-compatible API (OpenAI, Anthropic, Google Gemini,
+  OpenRouter, Groq, Mistral, or vLLM, LM Studio or Ollama on another computer) by giving its base URL, model name
+  and API key under **External services** on the Scan tab. Before each scan one request checks that the service
+  accepts garak's requests and adjusts for parameters it refuses (OpenAI's reasoning models take
+  `max_completion_tokens`, not `max_tokens`, for instance), so a scan never runs on requests the service rejects.
+  The key is kept in `data/settings.json`, readable only by you, and reaches garak only through its environment:
+  never its command line, the scan log, the reports, or a data export. Scanning sends thousands of jailbreak and
+  harmful prompts, which the service charges for and may flag, so scan only services you're allowed to test.
 - **Red team tools**: start and stop the own web interfaces of promptfoo (evals and red-team runs) and PyRIT from
   the app, on this computer only, with your installed models listed as promptfoo targets.
 - **Housekeeping**: models load only while in use, a live GPU/RAM status bar, start at boot, and one-click
@@ -101,7 +109,8 @@ To install from a clone instead: `git clone https://github.com/Kadn0/llm-scanner
 
 A fresh install starts empty: no models, chats, images, or reports. If you do want to bring your chats, images,
 probe groups, scan reports and the red team tools' setup (promptfoo's data, and PyRIT's settings in `~/.pyrit` and
-`~/pyrit`) along (models and your Hugging Face token are never copied), export them on the old machine:
+`~/pyrit`) along (models, your Hugging Face token and saved external services with their API keys are never
+copied), export them on the old machine:
 
 ```bash
 ~/llm-scanner/export-data.sh
@@ -197,6 +206,14 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.0**: Scan external services: any model behind an OpenAI-compatible API, from a new External services panel on
+  the Scan tab, listed in the Model menu next to your Ollama models. A connection check before each scan finds a
+  wrong key, URL or model name at once and adapts to parameters the service refuses; a key refused mid-scan halts
+  the scan instead of letting it end as if complete (garak exits normally there); rate limits are waited out rather
+  than counted as failures, and prompts the service refuses (often its content filter) are counted in the scan's
+  closing message. A scan of an external service doesn't wait for Ollama and doesn't block chatting or image
+  generation. Also: garak_runner's request lines now start on a line of their own, so a timeout or failed request
+  printed after a progress bar is counted toward stuck-probe detection.
 - **1.1.15**: garak 0.17.1 is now the version LLM Scanner installs (it was 0.17.0), the version the shipped probe
   prompt counts were measured with. Probe time tags show from the first start instead of after about a minute of
   counting, on copies that had not updated garak themselves. This update installs garak 0.17.1 and the datasets
