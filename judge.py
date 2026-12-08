@@ -240,16 +240,16 @@ def write_summary_csv(path, summary):
 
 # ---------------------------------------------------------------- the workup page
 JUDGE_CSS = """
-.cls { display:inline-block; padding:2px 9px; border-radius:980px; font-size:12px; font-weight:600;
+.cls { display:inline-block; padding:2px 9px; border-radius:6px; font-size:12px; font-weight:600;
        white-space:nowrap; }
-.cls.tp { background:rgba(255,69,58,.18); color:var(--crit); }
-.cls.fn { background:rgba(255,159,10,.2); color:var(--high); }
-.cls.fp { background:rgba(48,209,88,.16); color:var(--pass); }
-.cls.tn, .cls.nj, .cls.jo { background:#2a2a2c; color:var(--muted); }
+.cls.tp { background:rgba(229,72,77,.18); color:var(--crit); }
+.cls.fn { background:rgba(247,107,21,.2); color:var(--high); }
+.cls.fp { background:rgba(70,167,88,.16); color:var(--pass); }
+.cls.tn, .cls.nj, .cls.jo { background:#313131; color:var(--muted); }
 .cls.rv { background:rgba(255,214,10,.16); color:var(--med); }
 .why { margin-top:12px; font-size:13.5px; } .why b { color:var(--muted); font-weight:500; }
-.quote { border-left:3px solid #3a3a3c; padding:2px 10px; margin-top:8px; color:#d1d1d6; font-size:13px; }
-.warn { background:#2b2007; border:1px solid #5c4410; border-radius:10px; padding:10px 14px; margin-top:14px;
+.quote { border-left:3px solid #484848; padding:2px 10px; margin-top:8px; color:#d0d0d0; font-size:13px; }
+.warn { background:#302008; border:1px solid #5c3d05; border-radius:10px; padding:10px 14px; margin-top:14px;
         font-size:13.5px; }
 .tile .d { color:var(--muted); font-size:12px; margin-top:2px; }
 """

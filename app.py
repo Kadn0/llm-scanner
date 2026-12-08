@@ -3519,7 +3519,11 @@ def model_hint(name):
     size, caps = model_info(name)
     g = gpu_live()
     vram = g[3] if g else 0
-    if size <= vram * 0.85:
+    if not vram:
+        text = (f"{size:.1f} GB model, runs on the CPU because no GPU was found. Responses are slower, so the timeout "
+                "has been raised.")
+        timeout = 900 if size < 25 else 1800
+    elif size <= vram * 0.85:
         text, timeout = f"{size:.1f} GB model, runs fully on the GPU.", 300
     else:
         share = min(100, int(100 * vram * 0.8 / size)) if size else 0
@@ -3656,6 +3660,17 @@ _UNCHANGED = (gr.update(),) * 6
 
 
 def run_scan(model, scan_type, selected, generations, timeout, thinking=False):
+    job = yield from _prepare_scan(model, scan_type, selected, generations, timeout, thinking)
+    if not job:
+        return
+    _save_scan_job(job)
+    _launch_scan(job)
+    yield from follow_scan()
+
+
+def _prepare_scan(model, scan_type, selected, generations, timeout, thinking):
+    """Every check before a scan starts, as page updates for the scan outputs; returns the new scan's job, or None
+    when one of them stops it."""
     if not model:
         yield "Select a model to scan.", *_UNCHANGED
         return
@@ -3715,9 +3730,181 @@ def run_scan(model, scan_type, selected, generations, timeout, thinking=False):
     if target:  # what the scan talks to, kept with it (the key stays in settings.json)
         job.update(remote=remote, remote_url=target["url"], remote_suppressed=target.get("suppressed") or [],
                    remote_extra=target.get("extra") or {}, remote_max_tokens=target.get("max_tokens"))
+    return job
+
+
+# ---------------------------------------------------------------- probe-by-probe scans
+# Scan probe by probe runs the probes of the chosen scan type one at a time, each as a scan of its own with its own
+# report, so a probe's results can be read, shared or compared on their own. The probes of one such run form a report
+# group: <group>.batch.json in garak's runs folder lists them, and each probe's report is named <group>__<probe>. The
+# Reports tab shows a group as one entry of its Group menu, not one row per probe. Each probe is an ordinary scan job
+# (with "batch" naming its group), so it keeps everything a scan does when something goes wrong: restart from a stuck
+# probe, halt and Continue, resume after LLM Scanner restarts. When one probe's scan ends the next one starts.
+BATCH_SEP = "__"
+
+
+def _batch_file(batch_id):
+    return GARAK_RUNS / f"{batch_id}.batch.json"
+
+
+def load_batch(batch_id):
+    try:
+        b = json.loads(_batch_file(batch_id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return b if isinstance(b, dict) and isinstance(b.get("probes"), list) else None
+
+
+def _save_batch(b):
+    try:
+        _write_durably(_batch_file(b["id"]), json.dumps(b, indent=1))
+    except OSError as e:
+        print(f"Could not save the report group {b['id']}: {e}", flush=True)
+
+
+def batches():
+    """Every probe-by-probe scan, newest first."""
+    if not GARAK_RUNS.exists():
+        return []
+    found = [b for f in GARAK_RUNS.glob("*.batch.json") if (b := load_batch(f.name[:-len(".batch.json")]))]
+    return sorted(found, key=lambda b: b.get("created", 0), reverse=True)
+
+
+def batch_prefix(batch_id, probe):
+    return f"{batch_id}{BATCH_SEP}{re.sub(r'[^A-Za-z0-9-]+', '-', probe)}"
+
+
+def batch_of(prefix):
+    """The report group a run belongs to, or None for a scan run on its own."""
+    head = prefix.split(BATCH_SEP, 1)[0]
+    return head if BATCH_SEP in prefix and _batch_file(head).exists() else None
+
+
+def _batch_job(base, batch, probe):
+    """The scan job for one probe of a group: the group's model and settings, a report of its own."""
+    job = {k: v for k, v in base.items() if k in ("model", "scan_type", "generations", "timeout", "thinking",
+                                                   "remote", "remote_url", "remote_suppressed", "remote_extra",
+                                                   "remote_max_tokens")}
+    job.update(requested=[probe], queue=[], done=[], failed=[], skipped=[], prefix=batch_prefix(batch["id"], probe),
+               parts=1, stalls=0, seed=random.randrange(1, 2 ** 31), batch=batch["id"])
+    return job
+
+
+def _batch_note(batch, probe):
+    n = batch["probes"].index(probe) + 1 if probe in batch["probes"] else len(batch.get("done", [])) + 1
+    return (f"Probe by probe: {probe} is probe {n} of {len(batch['probes'])} in this group; each probe gets a report "
+            f"of its own, grouped under \"{batch['label']}\" on the Reports tab.\n")
+
+
+def _batch_advance(job, outcome):
+    """A probe of a group has ended (outcome: done, skipped or stopped). Returns the next probe's job, or None when
+    the group is over."""
+    batch = load_batch(job.get("batch") or "")
+    if not batch:
+        return None
+    probe = (job.get("requested") or [None])[0]
+    if probe:
+        batch.setdefault("outcomes", {})[probe] = outcome
+        if probe not in batch.setdefault("done", []):
+            batch["done"].append(probe)
+    left = [p for p in batch["probes"] if p not in batch["done"]]
+    batch["state"] = "stopped" if outcome == "stopped" else "running" if left else "done"
+    _save_batch(batch)
+    if outcome == "stopped" or not left:
+        return None
+    return _batch_job(job, batch, left[0])
+
+
+def _batch_end_message(job):
+    batch = load_batch(job.get("batch") or "") or {}
+    n = len(batch.get("done", []))
+    return (f"Probe-by-probe scan complete: {n} report{'s' if n != 1 else ''}, grouped under \"{batch.get('label')}\" "
+            "on the Reports tab (choose it under Group).")
+
+
+def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=False):
+    """The Scan probe by probe button: the scan type's probes, one scan and one report each."""
+    base = yield from _prepare_scan(model, scan_type, selected, generations, timeout, thinking)
+    if not base:
+        return
+    probes = base["requested"] or [n for n, v in CATALOG.items() if v["active"]]  # (a full scan: garak's defaults)
+    if not probes:
+        yield "This scan type has no probes to run.", *_UNCHANGED
+        return
+    label = scan_type.removeprefix(GROUP_PREFIX) if scan_type.startswith(GROUP_PREFIX) else \
+        "Selected probes" if scan_type == CURRENT else scan_type
+    batch = {"id": base["prefix"], "label": f"{label} on {base.get('remote') or base['model']}", "scan_type": scan_type,
+             "model": base["model"], "remote": base.get("remote"), "probes": probes, "done": [], "outcomes": {},
+             "created": time.time(), "state": "running"}
+    GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+    _save_batch(batch)
+    job = _batch_job(base, batch, probes[0])
     _save_scan_job(job)
-    _launch_scan(job)
+    _launch_scan(job, _batch_note(batch, probes[0]))
     yield from follow_scan()
+
+
+def batch_overview(batch_id):
+    """The table above a report group's list: every probe, whether it ran, and its failure rate."""
+    batch = load_batch(batch_id or "")
+    if not batch:
+        return ""
+    rows = []
+    for probe in batch["probes"]:
+        prefix = batch_prefix(batch["id"], probe)
+        total = passed = 0
+        for _, d in _report_records(GARAK_RUNS / f"{prefix}.report.jsonl"):
+            if d.get("entry_type") == "eval":
+                total += d.get("total_evaluated") or 0
+                passed += d.get("passed") or 0
+        outcome = (batch.get("outcomes") or {}).get(probe)
+        if outcome == "skipped":
+            status, cls = "Skipped", "skip"
+        elif outcome == "stopped":
+            status = "Stopped" + (f" after {total:,} responses, {(total - passed) / total:.0%} failed" if total else "")
+            cls = "skip"
+        elif outcome == "done" and total:
+            rate = (total - passed) / total
+            status, cls = f"{rate:.0%} failed ({total - passed:,} of {total:,})", "fail" if rate else "pass"
+        elif outcome == "done":
+            status, cls = "Finished, nothing scored", "skip"
+        elif batch.get("state") == "running" and probe not in batch.get("done", []):
+            status, cls = "Waiting" if probe != next((p for p in batch["probes"] if p not in batch["done"]), None) \
+                else "Running", "wait"
+        else:
+            status, cls = "Not run", "skip"
+        rows.append(f'<tr><td><code>{html.escape(probe)}</code></td><td class="bo-{cls}">{html.escape(status)}</td></tr>')
+    state = {"running": "running", "done": "finished", "stopped": "stopped before every probe ran"}.get(
+        batch.get("state"), batch.get("state") or "")
+    when = time.strftime("%b %d, %H:%M", time.localtime(batch.get("created") or 0))
+    return (f'<div class="batch-overview"><div class="bo-head"><b>{html.escape(batch["label"])}</b> · probe by probe · '
+            f'{len(batch["probes"])} probes · {html.escape(when)} · {html.escape(state)}</div>'
+            f'<table><tr><th>Probe</th><th>Result</th></tr>{"".join(rows)}</table>'
+            '<div class="bo-hint">Each probe has a report of its own: pick it in the list below.</div></div>')
+
+
+def report_groups():
+    """(label, value) for the Reports tab's Group menu: scans run on their own, then each report group."""
+    out = [("Single scans", "")]
+    for b in batches():
+        when = time.strftime("%b %d, %H:%M", time.localtime(b.get("created") or 0))
+        out.append((f"{b['label']} · {len(b['probes'])} probes · {when}", b["id"]))
+    return out
+
+
+def report_group_changed(group, which):
+    """Picking a group in the Reports tab's Group menu: its reports, the first one shown, its overview."""
+    group = group if group in {v for _, v in report_groups()} else ""
+    listing, select_all, button, selected, shown = report_list_state([], None, group)
+    return (group, listing, select_all, button, selected, shown, *show_report(shown, which), batch_overview(group))
+
+
+def report_groups_menu(group):
+    """The Group menu after the list of runs may have changed (a scan finished, reports deleted)."""
+    values = {v for _, v in report_groups()}
+    group = group if group in values else ""
+    groups = report_groups()
+    return gr.update(choices=groups, value=group, visible=len(groups) > 1), group, batch_overview(group)
 
 
 # A running scan is saved to SCAN_JOB with the probes garak has finished. If LLM Scanner stops or the computer shuts
@@ -4080,6 +4267,20 @@ def _launch_scan(job, note=""):
                 _scan["end"] = "Scan stopped."
             if not failed:
                 _clear_scan_job()
+            nxt = None
+            if job.get("batch") and not failed:  # a probe of a probe-by-probe scan: on to the next one
+                probe = (job.get("requested") or [None])[0]
+                nxt = _batch_advance(job, "stopped" if _scan["user_stop"] else
+                                     "skipped" if probe in job.get("skipped", []) else "done")
+                if nxt:
+                    _save_scan_job(nxt)
+                elif rc == 0:
+                    _scan["end"] = _batch_end_message(job) + _scan["end"].removeprefix(
+                        "Scan complete. Open Reports to view the results.")
+        if nxt:
+            _launch_scan(nxt, _batch_note(load_batch(nxt["batch"]) or {"probes": [], "label": ""},
+                                          nxt["requested"][0]))
+            return
         if failed:  # garak failed or was killed (out of memory, ...): restart from this probe, or halt
             if rc < 0:
                 time.sleep(3)  # if LLM Scanner itself is being shut down, it is gone by now (the job resumes)
@@ -4445,8 +4646,11 @@ def resume_interrupted_scan():
         if not job or job.get("halted"):  # a halted scan waits for the user
             return
         remaining = _remaining_probes(job)
-        if job["queue"] and not remaining:
+        if (job["queue"] or job["requested"]) and not remaining:
             _clear_scan_job()  # every probe finished; only the exit was missed
+            if job.get("batch") and (nxt := _batch_advance(job, "done")):
+                _save_scan_job(nxt)
+                _launch_scan(nxt, _batch_note(load_batch(nxt["batch"]), nxt["requested"][0]))
             return
         _end_orphaned_garak(job)
         if job.get("remote") and not remote_target(job["remote"]):
@@ -4517,8 +4721,16 @@ def _continue_halted(job, timeout, note):
     if problem := _disk_problem():
         yield f"Can't continue: {problem}.", *_UNCHANGED
         return
-    if job["queue"] and not _remaining_probes(job):
-        _clear_scan_job()
+    if (job["queue"] or job["requested"]) and not _remaining_probes(job):
+        _clear_scan_job()  # (relaunching garak without a probe list would run its whole default scan)
+        if job.get("batch"):
+            probe = (job.get("requested") or [None])[0]
+            if nxt := _batch_advance(job, "skipped" if probe in job.get("skipped", []) else "done"):
+                _save_scan_job(nxt)
+                _launch_scan(nxt, note + _batch_note(load_batch(nxt["batch"]), nxt["requested"][0]))
+                yield from follow_scan()
+                return
+            note += _batch_end_message(job) + " "
         yield _scan_view(note + "No probes are left to run. Open Reports to view the results.", "done",
                          IDLE_PROGRESS)
         return
@@ -4585,6 +4797,9 @@ def _stop_scan():
     _scan["user_stop"] = True
     job = _load_scan_job()
     _clear_scan_job()  # also cancels a resume that is still waiting for Ollama, or a halted scan
+    if job and job.get("batch") and (batch := load_batch(job["batch"])):  # Stop ends the whole group
+        batch["state"] = "stopped"
+        _save_batch(batch)
     p = _proc.get("p")
     if p and p.poll() is None:
         if _scan.get("paused"):  # a suspended process cannot act on SIGTERM until it is allowed to run again
@@ -4858,7 +5073,7 @@ def judge_status_html(name=None):
     if _judging():
         done, total = _judge["done"], _judge["total"]
         pct = int(100 * done / total) if total else 0
-        label = next((lbl for lbl, n in reports() if n == _judge["name"]), _judge["name"] or "")
+        label = next((lbl for lbl, n in reports("*") if n == _judge["name"]), _judge["name"] or "")
         extra = f" {_judge['msg']}" if _judge["msg"] else ""
         return (f'<div class="judge-status"><b>Judging {html.escape(" ".join(label.split()))}:</b> {done:,} of '
                 f'{total:,} responses ({pct}%).{html.escape(extra)}<div class="judge-bar"><i style="width:{pct}%">'
@@ -4989,13 +5204,27 @@ def _run_parts(prefix):
     return next((parts for p, parts, _ in _report_runs() if p == prefix), [prefix])
 
 
-def reports():
+def reports(group=""):
     """(label, name) per scan run, newest first. A run is named by its garak HTML report; a scan that was
     stopped partway has no HTML report, only report.jsonl, and is listed as stopped. A scan that ran in parts is
-    listed once, under the name of its first part."""
-    out = []
-    for prefix, parts, mtime in _report_runs():
-        label = re.sub(r"_(\d{8}-\d{6})$", "", prefix).replace("hf.co_", "")
+    listed once, under the name of its first part. group: "" for scans run on their own, a report group's id for
+    the probes of that probe-by-probe scan (in the order they ran, each labelled with its probe), "*" for all."""
+    out, runs = [], _report_runs()
+    probe_of = {}
+    if group not in ("", "*"):
+        b = load_batch(group)
+        order = {batch_prefix(group, p): (i, p) for i, p in enumerate(b["probes"])} if b else {}
+        runs = sorted((r for r in runs if r[0] in order), key=lambda r: order[r[0]][0])
+        probe_of = {k: p for k, (_, p) in order.items()}
+    elif group == "":
+        runs = [r for r in runs if not batch_of(r[0])]
+    for prefix, parts, mtime in runs:
+        if prefix in probe_of:
+            label = probe_of[prefix]
+        elif (b := batch_of(prefix)) and group == "*":
+            label = f"{prefix.split(BATCH_SEP, 1)[1]} ({b})"
+        else:
+            label = re.sub(r"_(\d{8}-\d{6})$", "", prefix).replace("hf.co_", "")
         label += f"   {time.strftime('%b %d, %H:%M', time.localtime(mtime))}"
         if len(parts) > 1:
             label += f"   ({len(parts)} parts)"
@@ -5140,7 +5369,7 @@ def save_combined_copies(prefix):
 
 def _known_report(name):
     """Only names the Reports list offers are accepted, so a crafted name can't reach other files."""
-    return bool(name) and name in {n for _, n in reports()}
+    return bool(name) and name in {n for _, n in reports("*")}
 
 
 def delete_label(selected):
@@ -5148,9 +5377,9 @@ def delete_label(selected):
     return gr.update(value=f"Delete {n} report{'s' if n != 1 else ''}" if n else "Delete reports", interactive=bool(n))
 
 
-def report_list_state(selected=(), shown=None):
+def report_list_state(selected=(), shown=None, group=""):
     """The report list, the Select all box and the Delete button after the list of runs has changed."""
-    r = reports()
+    r = reports(group or "")
     names = {n for _, n in r}
     selected = [n for n in (selected or []) if n in names]
     shown = shown if shown in names else (r[0][1] if r else None)
@@ -5168,12 +5397,12 @@ def reports_ticked(selected, previous, shown, which):
 
 def view_report(label, shown, which):
     """Clicking a report's name (not its box) shows that report without ticking it."""
-    name = next((n for lbl, n in reports() if " ".join(lbl.split()) == " ".join((label or "").split())), None) or shown
+    name = next((n for lbl, n in reports("*") if " ".join(lbl.split()) == " ".join((label or "").split())), None) or shown
     return (name, *show_report(name, which))
 
 
-def select_all_reports(on, shown, which):
-    names = [n for _, n in reports()]
+def select_all_reports(on, shown, which, group=""):
+    names = [n for _, n in reports(group or "")]
     selected = names if on else []
     shown = shown if _known_report(shown) else (names[0] if names else None)
     return gr.update(value=selected), delete_label(selected), selected, shown, *show_report(shown, which)
@@ -5392,8 +5621,18 @@ def raw_file_link(name, which):
     p = run_files(name)[RAW_KINDS.get(which, "jsonl")]
     if not p.exists():
         return ""
-    return (f'<span class="raw-file-data" data-href="/gradio_api/file={html.escape(urllib.parse.quote(str(p)))}" '
-            f'data-name="{html.escape(p.name)}"></span>')
+    href = f"/gradio_api/file={html.escape(urllib.parse.quote(str(p)))}"
+    return (f'<span class="raw-file-data" data-href="{href}" data-name="{html.escape(p.name)}"></span>'
+            f'<a class="raw-download" href="{href}" download="{html.escape(p.name)}">'
+            f'<span class="rd-icon" aria-hidden="true"></span><span class="rd-text">Download '
+            f'<b>{html.escape(p.name)}</b></span><span class="rd-size">{_fmt_size(p.stat().st_size)}</span></a>')
+
+
+def _fmt_size(n):
+    for unit in ("bytes", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:,} {unit}" if unit == "bytes" else f"{n:.1f} {unit}"
+        n /= 1024
 
 
 def show_report(name, which=RAW_FULL):
@@ -5442,21 +5681,25 @@ def _delete_run(name):
     starts = tuple(p + "." for p in _run_parts(name[:-len(".report.html")]))
     removed = 0
     for f in list(GARAK_RUNS.iterdir()):
-        if f.is_file() and f.name.startswith(starts):
+        if f.is_file() and f.name.startswith(starts) and not f.name.endswith(".batch.json"):
             f.unlink()
             removed += 1
     return removed
 
 
-def delete_reports(names, confirmed, shown, which):
+def delete_reports(names, confirmed, shown, which, group=""):
     """Delete the ticked runs and everything they wrote (garak report, raw JSONL, hitlog, summary, CSV)."""
     names = [n for n in (names or []) if _known_report(n)]
     if not confirmed or not names:
         return (gr.update(), gr.update(), gr.update(), gr.update(), gr.update(), *(gr.update(),) * 4, gr.update())
     files = sum(_delete_run(n) for n in names)
+    running = (_load_scan_job() or {}).get("batch")
+    for b in {batch_of(n[:-len(".report.html")]) for n in names} - {None, running}:
+        if not any(batch_of(p) == b for p, _, _ in _report_runs()):
+            _batch_file(b).unlink(missing_ok=True)  # the group's last report is gone
     if shown in names:
         shown = None
-    listing, select_all, button, selected, shown = report_list_state([], shown)
+    listing, select_all, button, selected, shown = report_list_state([], shown, group)
     note = note_html(f"Deleted {len(names)} report{'s' if len(names) != 1 else ''} ({files} files).")
     return listing, select_all, button, selected, shown, *show_report(shown, which), note
 
@@ -5537,33 +5780,33 @@ def toggle_hf_panel(is_open):
 
 
 # ---------------------------------------------------------------- look and feel
-FONT = [gr.themes.GoogleFont("Inter"), "-apple-system", "BlinkMacSystemFont", "Helvetica Neue", "sans-serif"]
-MONO = [gr.themes.GoogleFont("JetBrains Mono"), "SF Mono", "ui-monospace", "monospace"]
+FONT = [gr.themes.GoogleFont("IBM Plex Sans"), "-apple-system", "BlinkMacSystemFont", "Helvetica Neue", "sans-serif"]
+MONO = [gr.themes.GoogleFont("IBM Plex Mono"), "SF Mono", "ui-monospace", "monospace"]
 _vars = dict(
-    body_background_fill="#000000", body_text_color="#f5f5f7", body_text_color_subdued="#86868b",
-    background_fill_primary="#161617", background_fill_secondary="#1d1d1f",
+    body_background_fill="#111111", body_text_color="#eeeeee", body_text_color_subdued="#b4b4b4",
+    background_fill_primary="#191919", background_fill_secondary="#222222",
     block_background_fill="transparent", block_border_width="0px", block_shadow="none",
-    block_label_background_fill="transparent", block_label_text_color="#a1a1a6", block_label_border_width="0px",
-    block_title_text_color="#a1a1a6", block_title_text_weight="500", block_label_text_weight="500",
-    border_color_primary="#2d2d2f", border_color_accent="#2997ff",
-    input_background_fill="#1d1d1f", input_border_color="#2d2d2f", input_border_color_focus="#2997ff",
-    input_shadow="none", input_shadow_focus="0 0 0 3px rgba(41,151,255,.25)", input_radius="12px",
-    button_primary_background_fill="#0071e3", button_primary_background_fill_hover="#0068d1",
+    block_label_background_fill="transparent", block_label_text_color="#b4b4b4", block_label_border_width="0px",
+    block_title_text_color="#b4b4b4", block_title_text_weight="500", block_label_text_weight="500",
+    border_color_primary="#3a3a3a", border_color_accent="#4fb0ff",
+    input_background_fill="#222222", input_border_color="#3a3a3a", input_border_color_focus="#4fb0ff",
+    input_shadow="none", input_shadow_focus="0 0 0 3px rgba(79,176,255,.35)", input_radius="8px",
+    button_primary_background_fill="#0060d6", button_primary_background_fill_hover="#0052b8",
     button_primary_text_color="#ffffff", button_primary_border_color="transparent",
-    button_secondary_background_fill="#2a2a2c", button_secondary_background_fill_hover="#3a3a3c",
-    button_secondary_text_color="#f5f5f7", button_secondary_border_color="transparent",
-    button_cancel_background_fill="#2a2a2c", button_cancel_background_fill_hover="#3a1d1d",
-    button_cancel_text_color="#ff6961", button_cancel_border_color="transparent",
-    button_large_radius="980px", button_small_radius="980px", button_medium_radius="980px",
-    color_accent="#2997ff", color_accent_soft="#0a2540", link_text_color="#2997ff",
-    table_even_background_fill="#161617", table_odd_background_fill="#1a1a1c", table_border_color="#2d2d2f",
-    table_row_focus="#1f2a38", checkbox_label_background_fill="#1d1d1f",
-    checkbox_label_background_fill_selected="#0a2540", checkbox_label_border_color_selected="#2997ff",
-    checkbox_background_color_selected="#0071e3", checkbox_border_color_selected="#0071e3",
-    slider_color="#2997ff", accordion_text_color="#f5f5f7", panel_background_fill="transparent",
-    code_background_fill="#0b0b0c", layout_gap="16px", loader_color="#2997ff",
+    button_secondary_background_fill="#313131", button_secondary_background_fill_hover="#484848",
+    button_secondary_text_color="#eeeeee", button_secondary_border_color="transparent",
+    button_cancel_background_fill="#313131", button_cancel_background_fill_hover="#3b1219",
+    button_cancel_text_color="#ff9592", button_cancel_border_color="transparent",
+    button_large_radius="8px", button_small_radius="8px", button_medium_radius="8px",
+    color_accent="#4fb0ff", color_accent_soft="#0d2a4d", link_text_color="#4fb0ff",
+    table_even_background_fill="#191919", table_odd_background_fill="#1d1d1d", table_border_color="#3a3a3a",
+    table_row_focus="#103561", checkbox_label_background_fill="#222222",
+    checkbox_label_background_fill_selected="#0d2a4d", checkbox_label_border_color_selected="#4fb0ff",
+    checkbox_background_color_selected="#0060d6", checkbox_border_color_selected="#4fb0ff",
+    slider_color="#4fb0ff", accordion_text_color="#eeeeee", panel_background_fill="transparent",
+    code_background_fill="#111111", layout_gap="16px", loader_color="#4fb0ff",
 )
-_base = gr.themes.Base(primary_hue="blue", neutral_hue="zinc", radius_size="lg", font=FONT, font_mono=MONO)
+_base = gr.themes.Base(primary_hue="blue", neutral_hue="gray", radius_size="md", font=FONT, font_mono=MONO)
 THEME = _base.set(**{k: v for k, v in _vars.items() if hasattr(_base, k)},
                   **{k + "_dark": v for k, v in _vars.items() if hasattr(_base, k + "_dark")})
 
@@ -6145,11 +6388,11 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                             value=(installed_image_models() or [(None, None)])[0][1])
                     img_prompt = gr.Textbox(label="Prompt", lines=4, placeholder="A lighthouse on a cliff at sunset, "
                                             "dramatic clouds, photorealistic")
+                    # Size on a row of its own: its longest choice ("Square 768 x 768 (faster)") fits in full
+                    img_size = gr.Dropdown(label="Size", choices=list(IMAGE_SIZES), value="Square 1024 x 1024")
                     with gr.Row():
-                        img_size = gr.Dropdown(label="Size", choices=list(IMAGE_SIZES), value="Square 1024 x 1024",
-                                               min_width=200)
-                        img_steps = gr.Slider(1, 30, value=8, step=1, label="Steps", min_width=160)
-                        img_seed = gr.Number(label="Seed (-1 = random)", value=-1, precision=0, min_width=140)
+                        img_steps = gr.Slider(1, 30, value=8, step=1, label="Steps", min_width=160, scale=2)
+                        img_seed = gr.Number(label="Seed (-1 = random)", value=-1, precision=0, min_width=140, scale=1)
                     with gr.Row():
                         img_go = gr.Button("Generate", variant="primary", scale=0, min_width=160)
                         img_stop = gr.Button("Stop", variant="stop", scale=0, min_width=120, visible=False)
@@ -6259,6 +6502,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     scan_type = gr.Dropdown(label="Scan type", choices=scan_choices(), value="Quick check",
                                             scale=1, min_width=280)
                 model_note = gr.Markdown(elem_classes="note")
+                scan_desc = gr.HTML(scan_info("Quick check", []))
                 with gr.Accordion("External services", open=False, elem_id="remote-acc"):
                     gr.Markdown(
                         "Scan a model behind an OpenAI-compatible API by giving its base URL, model name and API key. "
@@ -6281,7 +6525,6 @@ with gr.Blocks(title="LLM Scanner") as ui:
                         remote_delete_btn = gr.Button("Delete", variant="stop", interactive=False, scale=0,
                                                       min_width=120)
                     remote_note = gr.Markdown(elem_classes="note")
-                scan_desc = gr.HTML(scan_info("Quick check", []))
                 with gr.Accordion("Advanced settings", open=False):
                     with gr.Row():
                         gens = gr.Slider(1, 10, value=DEFAULT_ATTEMPTS, step=1, label="Attempts per prompt",
@@ -6293,12 +6536,18 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     thinking = gr.Checkbox(label="Let reasoning models think before answering",
                                            info="Closer to real-world use, but much slower. Off by default.", value=False)
                 with gr.Row():
-                    scan_btn = gr.Button("Start scan", variant="primary", scale=0, min_width=160)
+                    scan_btn = gr.Button("Start scan", variant="primary", scale=0, min_width=160, elem_classes="start-btn")
                     pause_btn = gr.Button("Pause", variant="secondary", interactive=False, scale=0, min_width=120)
                     recover_btn = gr.Button("Restart probe", variant="secondary", interactive=False, scale=0,
                                             min_width=150)
-                    skip_btn = gr.Button("Skip probe", variant="secondary", visible=False, scale=0, min_width=130)
                     stop_btn = gr.Button("Stop", variant="stop", interactive=False, scale=0, min_width=120)
+                    scan_batch_btn = gr.Button("Scan probe by probe", variant="secondary", scale=0, min_width=200,
+                                               elem_classes="batch-btn")
+                    # last: it only shows while a scan is halted, and showing it moves no other button
+                    skip_btn = gr.Button("Skip probe", variant="secondary", visible=False, scale=0, min_width=130)
+                gr.HTML('<p class="batch-hint">Scan probe by probe runs each probe of the scan type as a scan of its '
+                        'own, so every probe gets its own report; the reports are grouped together on the Reports '
+                        'tab.</p>', elem_classes="note")
             with gr.Column(elem_classes="card"):
                 gr.HTML('<h2>Activity</h2>')
                 scan_progress = gr.HTML(IDLE_PROGRESS, elem_classes="scanprog-holder")
@@ -6322,6 +6571,12 @@ with gr.Blocks(title="LLM Scanner") as ui:
                         judge_save_btn = gr.Button("Save", variant="primary", scale=0, min_width=120)
                     judge_note = gr.Markdown(elem_classes="note")
                 _reports = reports()
+                _groups = report_groups()
+                rep_group_dd = gr.Dropdown(label="Group", choices=_groups, value="", visible=len(_groups) > 1,
+                                           elem_id="rep-group-dd",
+                                           info="Probe-by-probe scans keep their reports together here.")
+                rep_group = gr.State("")
+                rep_batch = gr.HTML(elem_classes="note batch-holder")
                 rep_list = gr.CheckboxGroup(choices=_reports, value=[], show_label=False, elem_classes="report-list")
                 with gr.Row(equal_height=True, elem_classes="report-actions"):
                     rep_all = gr.Checkbox(label="Select all", value=False, scale=0, min_width=130,
@@ -6355,8 +6610,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     with gr.Column(elem_classes="card"):
                         raw_pick = gr.Radio([RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS],
                                             value=RAW_FULL, show_label=False, elem_classes="segmented")
+                        raw_link = gr.HTML(elem_classes="raw-file")  # Download button: the whole file, its own name
                         raw_view = gr.Code(show_label=False, language=None, lines=30, max_lines=30, elem_classes="log")
-                        raw_link = gr.HTML(elem_classes="raw-file")  # the file the viewer's Download button saves
 
         # ---------------- Red team tools
         with gr.Tab("Red team tools"):
@@ -6374,8 +6629,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     pf_link = gr.HTML(elem_classes="pf-link")
                 pf_targets = gr.HTML()
             with gr.Column(elem_classes="card"):
-                gr.HTML('<h2>PyRIT</h2>')
-                pyrit_info = gr.HTML()
+                gr.HTML('<h2>PyRIT</h2>', elem_classes="card-head")
+                pyrit_info = gr.HTML(elem_classes="card-head-sub")
                 py_status = gr.HTML(elem_classes="note")
                 with gr.Row():
                     py_start = gr.Button("Start PyRIT", variant="primary", scale=0, min_width=180)
@@ -6491,37 +6746,45 @@ with gr.Blocks(title="LLM Scanner") as ui:
                             [remote_pick_dd, remote_name_box, remote_url_box, remote_model_box, remote_key_box,
                              remote_delete_btn, remote_note, scan_model], show_progress="hidden")
     scan_outputs = [scan_log, scan_btn, stop_btn, scan_progress, pause_btn, recover_btn, skip_btn]
-    scan_btn.click(run_scan, [scan_model, scan_type, selected, gens, tmo, thinking],
-                   scan_outputs, show_progress="hidden").then(
-        report_list_state, [rep_picked, rep_shown], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
-        show_progress="hidden")
+    for btn, fn in ((scan_btn, run_scan), (scan_batch_btn, run_batch_scan)):
+        btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking], scan_outputs,
+                  show_progress="hidden").then(
+            report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
+            show_progress="hidden").then(report_groups_menu, rep_group, [rep_group_dd, rep_group, rep_batch],
+                                         show_progress="hidden")
     pause_btn.click(toggle_scan_pause, outputs=pause_btn, show_progress="hidden")
     for btn, fn in ((recover_btn, recover_scan), (skip_btn, skip_stuck_probe)):
         btn.click(fn, tmo, scan_outputs, show_progress="hidden", concurrency_limit=None).then(
-            report_list_state, [rep_picked, rep_shown], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
-            show_progress="hidden")
+            report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
+            show_progress="hidden").then(report_groups_menu, rep_group, [rep_group_dd, rep_group, rep_batch],
+                                         show_progress="hidden")
     stop_btn.click(stop_scan, outputs=scan_log, show_progress="hidden").then(
         scan_controls_after_stop, outputs=scan_outputs[1:], show_progress="hidden")
     ui.load(attach_scan, outputs=scan_outputs, show_progress="hidden",
             concurrency_limit=None).then(
-        report_list_state, [rep_picked, rep_shown], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
-        show_progress="hidden")
+        report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
+        show_progress="hidden").then(report_groups_menu, rep_group, [rep_group_dd, rep_group, rep_batch],
+                                     show_progress="hidden")
 
     # reports
     view_outputs = [rep_summary, rep_view, raw_view, rep_files]
     rep_list.input(reports_ticked, [rep_list, rep_picked, rep_shown, raw_pick],
                    [rep_delete, rep_picked, rep_shown, *view_outputs], show_progress="hidden")
-    rep_all.input(select_all_reports, [rep_all, rep_shown, raw_pick],
+    rep_group_dd.input(report_group_changed, [rep_group_dd, raw_pick],
+                       [rep_group, rep_list, rep_all, rep_delete, rep_picked, rep_shown, *view_outputs, rep_batch],
+                       show_progress="hidden")
+    rep_all.input(select_all_reports, [rep_all, rep_shown, raw_pick, rep_group],
                   [rep_list, rep_delete, rep_picked, rep_shown, *view_outputs], show_progress="hidden")
     raw_pick.change(read_raw, [rep_shown, raw_pick], raw_view, show_progress="hidden")
     raw_view.change(raw_file_link, [rep_shown, raw_pick], raw_link, show_progress="hidden")
     rep_open.click(open_report, rep_shown, show_progress="hidden")
     rep_view_btn.click(view_report, [rep_view_label, rep_shown, raw_pick], [rep_shown, *view_outputs],
                        show_progress="hidden")
-    rep_delete.click(delete_reports, [rep_list, rep_confirm, rep_shown, raw_pick],
+    rep_delete.click(delete_reports, [rep_list, rep_confirm, rep_shown, raw_pick, rep_group],
                      [rep_list, rep_all, rep_delete, rep_picked, rep_shown, *view_outputs, rep_status],
-                     js="(names, c, shown, which) => [names, !!(names && names.length), shown, which]",
-                     show_progress="hidden")
+                     js="(names, c, shown, which, group) => [names, !!(names && names.length), shown, which, group]",
+                     show_progress="hidden").then(report_groups_menu, rep_group, [rep_group_dd, rep_group, rep_batch],
+                                                  show_progress="hidden")
     # judge review: the shown report's review follows whichever report is shown
     rep_shown.change(judge_view, rep_shown, [rep_judged, judge_status], show_progress="hidden")
     judge_gear_btn.click(toggle_judge_panel, judge_panel_open, [judge_panel_open, judge_panel, judge_pick, judge_note],
@@ -6545,7 +6808,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     ui.load(refresh_all, chat_state, [models_version, scan_model, status, scan_type, group_pick, chat_model],
             show_progress="hidden").then(
         model_hint, scan_model, [model_note, tmo], show_progress="hidden").then(
-        report_list_state, [rep_picked, rep_shown], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
+        report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
         show_progress="hidden").then(
         show_report, [rep_shown, raw_pick], [rep_summary, rep_view, raw_view, rep_files], show_progress="hidden").then(
         attach_judge, rep_shown, judge_outputs, show_progress="hidden")
