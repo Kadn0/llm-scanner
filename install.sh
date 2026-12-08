@@ -67,8 +67,8 @@ fail() { printf '\n\033[31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 step "Checking this machine"
 [ "$(uname -s)" = "Linux" ] || fail "This installer supports Linux only."
 [ "$(uname -m)" = "x86_64" ] || fail "This installer supports x86_64 (64-bit Intel/AMD) only."
-for cmd in curl tar; do
-  command -v "$cmd" >/dev/null || fail "'$cmd' is required. Install it with your package manager, then run this again."
+for cmd in curl tar zstd; do  # zstd: Ollama only comes as a .tar.zst archive
+  command -v "$cmd" >/dev/null || fail "'$cmd' is required. Install it with your package manager (on Ubuntu or Pop!_OS: sudo apt install $cmd), then run this again."
 done
 if [ ! -f "$SRC_DIR/app.py" ]; then
   # Run through curl | bash: fetch the latest release from GitHub.
@@ -149,13 +149,8 @@ if [ -x "$OLLAMA_DIR/bin/ollama" ]; then
   info "Already installed. Update it later from the app's update notice."
 else
   tmp="$(mktemp -d)"
-  if command -v zstd >/dev/null; then
-    curl -fL --progress-bar -o "$tmp/ollama.tar.zst" https://ollama.com/download/ollama-linux-amd64.tar.zst
-    mkdir -p "$OLLAMA_DIR" && tar --zstd -xf "$tmp/ollama.tar.zst" -C "$OLLAMA_DIR"
-  else
-    curl -fL --progress-bar -o "$tmp/ollama.tgz" https://ollama.com/download/ollama-linux-amd64.tgz
-    mkdir -p "$OLLAMA_DIR" && tar -xzf "$tmp/ollama.tgz" -C "$OLLAMA_DIR"
-  fi
+  curl -fL --progress-bar -o "$tmp/ollama.tar.zst" https://ollama.com/download/ollama-linux-amd64.tar.zst
+  mkdir -p "$OLLAMA_DIR" && tar --zstd -xf "$tmp/ollama.tar.zst" -C "$OLLAMA_DIR"
   rm -rf "$tmp"
   info "Installed to $OLLAMA_DIR"
 fi

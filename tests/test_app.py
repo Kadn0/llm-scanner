@@ -3652,7 +3652,7 @@ class Updates(unittest.TestCase):
                 mock.patch.object(app.requests, "get", return_value=Download(headers={"content-length": "10"})), \
                 mock.patch.object(app.subprocess, "run", fake_run), \
                 mock.patch.object(app, "_verify_ollama", return_value=(False, "Ollama did not start.")), \
-                mock.patch.object(app, "check_updates"):
+                mock.patch.object(app, "_can_unpack_ollama", return_value=True), mock.patch.object(app, "check_updates"):
             app._run_update("ollama")
         self.assertEqual((old_dir / "bin" / "ollama").read_text(), "old")
         self.assertFalse((home / "ollama.old").exists())

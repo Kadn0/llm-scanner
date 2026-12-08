@@ -358,9 +358,24 @@ class OllamaAndGarakUpdates(UpdateState):
         with mock.patch.object(app, "OLLAMA_DIR", home / "ollama"), \
                 mock.patch.object(app.requests, "get", return_value=Download(buf.getvalue())), \
                 mock.patch.object(app.subprocess, "run", run), mock.patch.object(app, "_verify_ollama", return_value=verify), \
-                mock.patch.object(app, "check_updates"):
+                mock.patch.object(app, "_can_unpack_ollama", return_value=True), mock.patch.object(app, "check_updates"):
             app._run_update("ollama")
         return home, [c.args[0] for c in run.call_args_list]
+
+    def test_ollama_update_without_zstd_stops_before_downloading(self):
+        app._updates["ollama"] = ("0.34.2", "0.99.0")
+        with mock.patch.object(app, "_can_unpack_ollama", return_value=False), \
+                mock.patch.object(app.requests, "get") as get, mock.patch.object(app, "check_updates"):
+            app._run_update("ollama")
+        get.assert_not_called()
+        self.assertFalse(app._updates["ok"])
+        self.assertIn("sudo apt install zstd", app._updates["msg"])
+
+    def test_installer_checks_for_zstd_and_only_fetches_the_zst_archive(self):
+        script = (Path(app.__file__).parent / "install.sh").read_text()
+        self.assertRegex(script, r"for cmd in curl tar zstd; do")
+        self.assertIn("ollama-linux-amd64.tar.zst", script)
+        self.assertNotIn(".tgz", script, "ollama.com no longer serves the .tgz archive")
 
     def test_ollama_update_success(self):
         home, cmds = self.ollama_update((True, "Ollama 0.99.0 verified."))

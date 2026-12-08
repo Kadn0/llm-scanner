@@ -204,6 +204,8 @@ check every 5 minutes; older versions every 6 hours or after a restart).
 ## Requirements
 
 - **Pop!_OS 24.04** (x86_64). Other Ubuntu-based systems may work, but aren't tested.
+- `curl`, `tar` and `zstd` (Ollama comes as a `.tar.zst` archive). Pop!_OS has them; a minimal Ubuntu or WSL
+  install may need `sudo apt install zstd`. The installer checks for them first.
 - About 10 GB of free disk for the install, plus room for models (each is typically 2 to 20 GB).
 - An NVIDIA graphics card is strongly recommended. With 8 GB of graphics memory, models up to about 7.5 GB run
   fully on the GPU; bigger ones run partly in system memory, which is slower. 32 GB or more of system memory helps.
@@ -261,7 +263,8 @@ It lists what will be deleted and asks before doing anything.
   buttons; a row of cards shows the chat models, the reports, the newest scan's risk and the judge, each opening
   its page. White floating cards, navy text and the logo's shield blue, muted, on primary actions. There is a light
   mode as well as a dark one: it follows the computer's setting until the switch in the top bar picks one, and the
-  report pages follow it. Each source in Add a model has its own color and logo.
+  report pages follow it. Each source in Add a model has its own color and logo. The installer checks for `zstd`
+  up front instead of failing at the Ollama download, whose old `.tgz` fallback no longer exists.
 - **1.2.2**: A new look and probe-by-probe scans. The interface is neutral gray with the shield blue of the app's
   icon as its only accent, so color otherwise means severity, set in IBM Plex Sans and Mono, with smaller corners
   and no glow. Text and controls now share one left edge in every card, long names wrap instead of breaking or

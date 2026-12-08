@@ -710,12 +710,20 @@ def _update_app():
     _restart_soon("app")
 
 
+def _can_unpack_ollama():
+    """Ollama only comes as a .tar.zst archive, which tar unpacks with the zstd program."""
+    return bool(shutil.which("zstd"))
+
+
 def _run_update(kind):
     _updates["ok"] = True
     try:
         if kind == "app":
             _update_app()
         elif kind == "ollama":
+            if not _can_unpack_ollama():
+                raise RuntimeError("unpacking Ollama needs zstd, which isn't installed. Install it (on Ubuntu or "
+                                   "Pop!_OS: sudo apt install zstd), then update again.")
             version = _updates["ollama"][1]
             staging = OLLAMA_DIR.with_name("ollama.new")
             shutil.rmtree(staging, ignore_errors=True)
