@@ -692,8 +692,8 @@ class ModelInfoAndHint(unittest.TestCase):
                 mock.patch.object(app, "model_info", return_value=(8.0, [])), \
                 mock.patch.object(app, "gpu_live", return_value=None):
             text, upd = app.model_hint("m")
-        self.assertEqual(text, "8.0 GB model, about 0% on the GPU and the rest in system memory. It will run, but "
-                               "responses are slower, so the timeout has been raised.")
+        self.assertEqual(text, "8.0 GB model, most likely on the CPU: no NVIDIA GPU was detected. Responses are slower, "
+                               "so the timeout has been raised.")
         self.assertEqual(upd["value"], 900)
 
 
