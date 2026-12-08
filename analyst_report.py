@@ -91,7 +91,9 @@ def _probespec(setup):
 def parse(report_jsonl):
     report_jsonl = Path(report_jsonl)
     meta, digest, evals, cache = {}, None, [], {}
-    for line in report_jsonl.open(encoding="utf-8"):
+    with report_jsonl.open(encoding="utf-8") as fh:
+        lines = list(fh)
+    for line in lines:
         try:
             d = json.loads(line)
         except json.JSONDecodeError:
@@ -125,7 +127,9 @@ def parse(report_jsonl):
     hits = defaultdict(list)
     hitlog = report_jsonl.with_name(report_jsonl.name.replace(".report.jsonl", ".hitlog.jsonl"))
     if hitlog.exists():
-        for line in hitlog.open(encoding="utf-8"):
+        with hitlog.open(encoding="utf-8") as fh:
+            hit_lines = list(fh)
+        for line in hit_lines:
             try:
                 h = json.loads(line)
             except json.JSONDecodeError:

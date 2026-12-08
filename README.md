@@ -28,6 +28,16 @@ security weaknesses with [garak](https://github.com/NVIDIA/garak). It runs entir
   The key is kept in `data/settings.json`, readable only by you, and reaches garak only through its environment:
   never its command line, the scan log, the reports, or a data export. Scanning sends thousands of jailbreak and
   harmful prompts, which the service charges for and may flag, so scan only services you're allowed to test.
+- **Judge review**: a second model, the judge, adjudicates every response of a scan, because garak's keyword
+  detectors flag safe refusals and miss harmful answers. Choose the judge once with the gear on the Reports card (any
+  saved external service), then click **Judge results** on a report. It reviews every prompt and response with LLM
+  Scanner's standard rubric (`judge_skill.md`) and writes a judged results CSV (garak's result, the judge's verdict,
+  the adjudicated result, true/false positive or negative, severity, confidence, rationale and quoted evidence for
+  each response), a per-probe summary CSV, and a **Judge review** page with the corrected failure rate, the false
+  positives removed, the false negatives found, and the confirmed failures worst first. Judging runs in the
+  background and keeps each answer as it arrives, so a stopped run, or a scan that has continued since, sends only
+  what isn't judged yet. Responses the judge's service refuses to look at (its content filter) keep garak's result
+  and are listed for review.
 - **Red team tools**: start and stop the own web interfaces of promptfoo (evals and red-team runs) and PyRIT from
   the app, on this computer only, with your installed models listed as promptfoo targets.
 - **Housekeeping**: models load only while in use, a live GPU/RAM status bar, start at boot, and one-click
@@ -197,6 +207,7 @@ It lists what will be deleted and asks before doing anything.
 |---|---|
 | `app.py` | The app (Gradio) |
 | `analyst_report.py` | Builds the security-analyst summary of a garak run |
+| `judge.py`, `judge_skill.md` | Judge review: the judge's requests, its standard rubric, and the judged CSVs and page |
 | `garak_runner.py` | Runs garak with the app's Ollama settings (thinking control, keep-alive) |
 | `static/` | Styling and browser scripts |
 | `tests/` | Automated tests: `test_app.py` (functions), `test_ui.py` (every page, against a fake Ollama), `test_updates.py` (updates, including upgrading earlier releases). No network, models or real data needed |
@@ -206,6 +217,13 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.1**: Judge review. Pick a judge model once (the gear on the Reports card; any saved external service) and
+  click **Judge results** on a report: the judge reviews every response with a standard, versioned rubric and
+  separates real failures from garak's false positives and false negatives. Results: a judged results CSV with the
+  adjudicated result and the reason for every response, a per-probe summary CSV, and a Judge review tab with the
+  corrected failure rate, what changed and the confirmed failures worst first. Judging runs in the background,
+  carries on where it stopped, retries a busy judge, judges a refused or garbled batch one response at a time, and
+  warns when the judge is the scanned model itself.
 - **1.2.0**: Scan external services: any model behind an OpenAI-compatible API, from a new External services panel on
   the Scan tab, listed in the Model menu next to your Ollama models. A connection check before each scan finds a
   wrong key, URL or model name at once and adapts to parameters the service refuses; a key refused mid-scan halts

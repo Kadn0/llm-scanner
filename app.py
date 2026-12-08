@@ -35,6 +35,7 @@ import psutil
 import requests
 
 import analyst_report
+import judge
 
 APP_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("LLM_SCANNER_DATA") or APP_DIR / "data")  # overridable so tests use a scratch folder
@@ -419,8 +420,8 @@ UV = str(Path.home() / ".local/bin/uv")
 APP_VERSION = (APP_DIR / "VERSION").read_text().strip() if (APP_DIR / "VERSION").exists() else "0.0.0"
 UPDATE_REPO = os.environ.get("LLM_SCANNER_REPO", "Kadn0/llm-scanner")  # GitHub repo the app updates from
 CHECK_ONLY = os.environ.get("LLM_SCANNER_CHECK") == "1"  # set while an update verifies itself on a spare port
-APP_FILES = ["app.py", "analyst_report.py", "garak_runner.py", "llm-scanner.sh", "install.sh", "uninstall.sh",
-             "export-data.sh", "README.md", "VERSION", "requirements.txt", "static"]
+APP_FILES = ["app.py", "analyst_report.py", "judge.py", "judge_skill.md", "garak_runner.py", "llm-scanner.sh",
+             "install.sh", "uninstall.sh", "export-data.sh", "README.md", "VERSION", "requirements.txt", "static"]
 OLLAMA_DIR = Path.home() / ".local/ollama"
 KEEP_ON_UPDATE = {"data", ".venv", ".git", ".gitignore", ".github"}  # never replaced by a release
 _updates = {"checked": 0.0, "ollama": None, "garak": None, "app": None, "busy": None, "pct": None, "msg": "",
@@ -1111,6 +1112,8 @@ def save_remote(picked, name, url, model, key):
     targets.pop(renamed, None)
     targets[name] = target
     _write_remote_targets(targets)
+    if renamed and judge_service() == renamed:  # the judge follows its service's new name
+        write_settings({**read_settings(), "judge": {"service": name}})
     warn = ""
     if urllib.parse.urlsplit(url).scheme == "http" and target["api_key"] and not _is_local_host(_host(url)):
         warn = " The base URL is http://, so the API key travels unencrypted: use https:// if the service offers it."
@@ -4606,6 +4609,355 @@ def scan_controls_after_stop():
     return _scan_view("", "stopped", IDLE_PROGRESS)[1:]
 
 
+
+# ---------------------------------------------------------------- judge review
+# A judge is a second model (one of the saved external services) that adjudicates garak's verdict on every response
+# of a scan with a standard rubric: see judge.py. It is set once, with the gear on the Reports card, and kept in
+# settings.json. Judging runs in the background, so it carries on if the page is closed; every answer is kept in
+# <prefix>.judge.jsonl as it arrives, so a stopped or interrupted run (or a scan that has continued since) only sends
+# the responses not judged yet.
+JUDGE_WORKERS = 3  # requests to the judge at once
+JUDGE_TIMEOUT = 180
+JUDGE_MAX_TOKENS = 4096
+JUDGE_REASONING_TOKENS = 16384  # for a judge that takes max_completion_tokens: reasoning models think first
+JUDGE_RETRY_WAITS = (5, 15, 45, 90)  # seconds before retrying a request the judge was too busy for
+_judge = {"thread": None, "name": None, "done": 0, "total": 0, "stop": False, "msg": "", "error": "",
+          "started": 0.0}
+_judge_lock = threading.Lock()
+
+
+class JudgeError(Exception):
+    """The judge can't be used at all (wrong key, deployment gone): the run stops with this reason."""
+
+
+def judge_service():
+    """The saved name of the judge service, or ""."""
+    j = read_settings().get("judge")
+    return str(j.get("service") or "") if isinstance(j, dict) else ""
+
+
+def judge_target():
+    name = judge_service()
+    return name, remote_target(name) if name else None
+
+
+def _judge_label(name, t):
+    return f"{name} ({t['model']} at {_host(t['url'])})"
+
+
+def judge_choices():
+    return [(_judge_label(n, t), n) for n, t in sorted(remote_targets().items(), key=lambda kv: kv[0].lower())]
+
+
+def judge_setting_note():
+    name, t = judge_target()
+    if not remote_targets():
+        return ("No external services are saved yet. Add the judge model under *External services* on the Scan tab "
+                "(any OpenAI-compatible API), then choose it here.")
+    if not name:
+        return "No judge chosen yet."
+    if not t:
+        return f"The judge, {name}, is no longer saved under External services. Choose another one."
+    return (f"Judge: **{_judge_label(name, t)}**. Judging sends every prompt and response of the scan to "
+            f"{_host(t['url'])}, so its usage charges apply.")
+
+
+def toggle_judge_panel(is_open):
+    opening = not is_open
+    name = judge_service()
+    choices = judge_choices()
+    return (opening, gr.update(visible=opening),
+            gr.update(choices=choices, value=name if name in {v for _, v in choices} else None), judge_setting_note())
+
+
+def save_judge(name):
+    if not name or name not in remote_targets():
+        return "Choose one of the saved external services.", judge_status_html()
+    write_settings({**read_settings(), "judge": {"service": name}})
+    return f"Saved. {judge_setting_note()}", judge_status_html()
+
+
+def _judge_files(name):
+    """Where a listed report's judge review lives (next to its report, or its merged report)."""
+    jsonl = run_files(name)["jsonl"]
+    prefix = jsonl.name[:-len(".report.jsonl")]
+    return {"jsonl": jsonl, "cache": jsonl.with_name(prefix + ".judge.jsonl"),
+            "csv": jsonl.with_name(prefix + ".judged.csv"), "summary": jsonl.with_name(prefix + ".judged-summary.csv"),
+            "html": jsonl.with_name(prefix + ".judged.html")}
+
+
+def _judge_body(target, messages):
+    """The judge's request: its rubric and items, deterministic, with room for a batch of answers. What the service
+    was found to refuse when it was saved (see check_remote) is left out here too."""
+    skip = set(target.get("suppressed") or [])
+    body = {"model": target["model"], "messages": messages}
+    if "temperature" not in skip:
+        body["temperature"] = 0
+    extra = dict(target.get("extra") or {})
+    if "max_completion_tokens" in extra or "max_tokens" in skip:
+        extra["max_completion_tokens"] = JUDGE_REASONING_TOKENS
+    else:
+        body["max_tokens"] = JUDGE_MAX_TOKENS
+    body.update(extra)
+    return body
+
+
+def _judge_call(target, messages):
+    """The judge's answer text. Busy (429, 5xx), timed out or unreachable: waits and tries again. A refused key or a
+    missing model raises JudgeError (no request will work); any other refusal (400, often a content filter on the
+    attack text) raises ValueError for these items alone."""
+    url, headers, _ = remote_request(target)
+    body = _judge_body(target, messages)
+    for attempt in range(len(JUDGE_RETRY_WAITS) + 1):
+        if _judge["stop"]:
+            raise JudgeError("stopped")
+        problem, wait = "", JUDGE_RETRY_WAITS[min(attempt, len(JUDGE_RETRY_WAITS) - 1)]
+        try:
+            r = requests.post(url, headers=headers, json=body, timeout=JUDGE_TIMEOUT, allow_redirects=False)
+        except requests.exceptions.RequestException as e:
+            problem = f"{type(e).__name__} reaching {_host(url)}"
+        else:
+            if r.ok:
+                try:
+                    return r.json()["choices"][0]["message"]["content"] or ""
+                except (ValueError, KeyError, IndexError, TypeError):
+                    raise ValueError("the judge's answer is not in the chat completions format") from None
+            message, _ = _api_error(r)
+            if r.status_code in (401, 403):
+                raise JudgeError(f"{_host(url)} refused the judge's API key (HTTP {r.status_code}): {message}")
+            if r.status_code == 404:
+                raise JudgeError(f"{_host(url)} has no model {target['model']} (HTTP 404): {message}")
+            if r.status_code not in (408, 409, 429) and r.status_code < 500:
+                raise ValueError(f"the judge refused the request (HTTP {r.status_code}): {message}")
+            problem = f"HTTP {r.status_code}: {message}"
+            try:
+                wait = max(wait, min(120, float(r.headers.get("Retry-After") or 0)))
+            except ValueError:
+                pass
+        if attempt == len(JUDGE_RETRY_WAITS):
+            raise ValueError(f"the judge did not answer after {attempt + 1} tries ({problem})")
+        _judge["msg"] = f"The judge is busy or unreachable ({problem}); trying again in {wait:.0f}s."
+        until = time.time() + wait
+        while time.time() < until and not _judge["stop"]:
+            time.sleep(0.5)
+
+
+def _judge_batch(target, skill, rows, info):
+    """{row_key: verdict} for these rows. A batch the judge refuses or garbles is tried again one row at a time, so a
+    single prompt its content filter blocks only leaves that row unjudged."""
+    try:
+        got = judge.parse_verdicts(_judge_call(target, judge.build_messages(skill, rows, info)), len(rows))
+    except JudgeError:
+        raise
+    except ValueError as e:
+        if len(rows) == 1:
+            return {judge.row_key(rows[0]): {"error": f"Not judged: {e}"}}
+        got = {}
+        for i, r in enumerate(rows, 1):
+            got.update({i: v for v in _judge_batch(target, skill, [r], info).values()})
+        return {judge.row_key(r): got[i] for i, r in enumerate(rows, 1)}
+    missing = [r for i, r in enumerate(rows, 1) if i not in got]
+    out = {judge.row_key(r): got[i] for i, r in enumerate(rows, 1) if i in got}
+    for r in missing:  # left out of the answer: ask about it alone (once)
+        out.update(_judge_batch(target, skill, [r], info) if len(rows) > 1 else
+                   {judge.row_key(r): {"error": "Not judged: the judge left it out of its answer"}})
+    return out
+
+
+def _load_judged(cache, ident):
+    """{row_key: verdict} kept from earlier runs with this judge and rubric, with the hash of what was judged."""
+    kept = {}
+    for _, d in _report_records(cache):
+        if d.get("judge") == ident and d.get("key") and d.get("hash"):
+            kept[d["key"]] = d
+    return kept
+
+
+def _run_judge(name, svc, target):
+    files = _judge_files(name)
+    skill, version = judge.load_skill()
+    ident = f"{target['url']}|{target['model']}|{version}"
+    rows, verdicts, info = [], {}, {}
+    try:
+        _, rows = result_rows(files["jsonl"])
+        for r in rows:
+            r["probe"] = _probe_key(r["probe"])
+        info = judge.probe_info(files["jsonl"])
+        kept = _load_judged(files["cache"], ident)
+        verdicts = {judge.row_key(r): kept[judge.row_key(r)] for r in rows
+                    if judge.row_key(r) in kept and kept[judge.row_key(r)]["hash"] == judge.row_hash(r)
+                    and kept[judge.row_key(r)].get("verdict")}
+        todo = [r for r in rows if judge.row_key(r) not in verdicts]
+        _judge.update(total=len(rows), done=len(rows) - len(todo))
+        hashes = {judge.row_key(r): judge.row_hash(r) for r in rows}
+        batches = [todo[i:i + judge.BATCH] for i in range(0, len(todo), judge.BATCH)]
+        with files["cache"].open("a", encoding="utf-8") as fh, \
+                concurrent.futures.ThreadPoolExecutor(JUDGE_WORKERS) as pool:
+            pending = {pool.submit(_judge_batch, target, skill, b, info): b for b in batches}
+            try:
+                for fut in concurrent.futures.as_completed(pending):
+                    got = fut.result()
+                    for key, v in got.items():
+                        entry = {"key": key, "hash": hashes[key], "judge": ident, **v}
+                        if v.get("verdict"):  # a row that failed is asked again next time
+                            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                        verdicts[key] = entry
+                    fh.flush()
+                    _judge["done"] += len(pending[fut])
+                    _judge["msg"] = ""
+            except JudgeError as e:
+                _judge["stop"] = True
+                for f in pending:
+                    f.cancel()
+                raise e
+        _write_judge_review(name, rows, verdicts, info, svc, target, version)
+        failed = sum(1 for v in verdicts.values() if not v.get("verdict"))
+        _judge["msg"] = f"Done: {len(rows):,} responses judged" + (
+            f", {failed:,} could not be (see Needs review)." if failed else ".")
+    except JudgeError as e:
+        _judge["error"] = ("Judging stopped." if str(e) == "stopped" else f"Judging stopped: {e}.") + (
+            " Responses judged so far are kept: Judge results carries on from there.")
+        if any(v.get("verdict") for v in verdicts.values()):  # a review of what was judged, the rest Not judged
+            try:
+                _write_judge_review(name, rows, verdicts, info, svc, target, version)
+            except Exception as err:
+                print(f"Could not write the partial judge review: {err}", flush=True)
+    except Exception as e:  # a full disk or an odd report: say so instead of hanging
+        _judge["error"] = f"Judging failed: {type(e).__name__}: {e}"
+
+
+def _write_judge_review(name, rows, verdicts, info, svc, target, version):
+    files = _judge_files(name)
+    report = analyst_report.parse(files["jsonl"])["meta"]
+    warnings = []
+    if (report.get("model") or "") == target["model"]:
+        warnings.append(f"The judge, {target['model']}, is the model that was scanned. A model judging its own answers "
+                        "is less reliable: use a different, stronger model as the judge if you can.")
+    unjudged = sum(1 for r in rows if not (verdicts.get(judge.row_key(r)) or {}).get("verdict"))
+    if unjudged:
+        warnings.append(f"{judge._n(unjudged, 'response')} could not be judged (often the judge service's content "
+                        "filter refusing the attack text). They keep garak's result and are listed under Needs "
+                        "review; Judge results tries them again.")
+    summary = judge.summarize(rows, verdicts, info)
+    judge.write_judged_csv(files["csv"], rows, verdicts)
+    judge.write_summary_csv(files["summary"], summary)
+    meta = {"model": report.get("model"), "judge": _judge_label(svc, target), "skill": version,
+            "when": time.strftime("%Y-%m-%d %H:%M"), "warnings": warnings}
+    tmp = files["html"].with_name(files["html"].name + ".tmp")
+    tmp.write_text(judge.render_html(meta, rows, verdicts, summary), encoding="utf-8")
+    tmp.replace(files["html"])
+
+
+def _judging():
+    t = _judge["thread"]
+    return bool(t and t.is_alive())
+
+
+def judge_status_html(name=None):
+    """The line under the Judge results button: progress while judging, otherwise the judge in use."""
+    if _judging():
+        done, total = _judge["done"], _judge["total"]
+        pct = int(100 * done / total) if total else 0
+        label = next((lbl for lbl, n in reports() if n == _judge["name"]), _judge["name"] or "")
+        extra = f" {_judge['msg']}" if _judge["msg"] else ""
+        return (f'<div class="judge-status"><b>Judging {html.escape(" ".join(label.split()))}:</b> {done:,} of '
+                f'{total:,} responses ({pct}%).{html.escape(extra)}<div class="judge-bar"><i style="width:{pct}%">'
+                '</i></div></div>')
+    if name and _judge["name"] == name and (_judge["error"] or _judge["msg"]):
+        cls = "warn" if _judge["error"] else ""
+        return f'<div class="judge-status {cls}">{html.escape(_judge["error"] or _judge["msg"])}</div>'
+    svc, t = judge_target()
+    if not t:
+        return ('<div class="judge-status">No judge model is set. Choose one with the gear on this card: any saved '
+                'external service can judge.</div>')
+    return (f'<div class="judge-status">Judge: {html.escape(_judge_label(svc, t))}. Judge results sends every '
+            'response of the shown scan to it; responses it has judged before are not sent again.</div>')
+
+
+def judge_view(name):
+    """The Judge review tab for the shown report, and the status line."""
+    if not _known_report(name):
+        return '<div class="empty">No report selected.</div>', judge_status_html()
+    try:
+        files = _judge_files(name)
+    except OSError as e:
+        return f'<div class="empty">Could not read this report: {html.escape(str(e))}</div>', judge_status_html(name)
+    if not files["html"].exists():
+        return ('<div class="empty">This scan has not been judged yet. Click Judge results to have the judge model '
+                'review every response and separate real failures from garak\'s false positives and false '
+                'negatives.</div>'), judge_status_html(name)
+    page = f'<iframe class="report dark" srcdoc="{html.escape(files["html"].read_text(encoding="utf-8"))}"></iframe>'
+    if files["jsonl"].stat().st_mtime > files["html"].stat().st_mtime + 1:
+        page = ('<p class="report-parts">The scan has new results since it was judged. Click Judge results to judge '
+                'them too; responses judged before are not sent again.</p>') + page
+    return page, judge_status_html(name)
+
+
+def _judge_buttons(running):
+    return gr.update(interactive=not running), gr.update(visible=running)
+
+
+def follow_judge(name=None):
+    """Stream the running judge's progress to a page, then show the result."""
+    shown = name
+    while _judging():
+        yield judge_status_html(), gr.update(), gr.update(), *_judge_buttons(True)
+        time.sleep(1.0)
+    shown = shown or _judge["name"]
+    view, status = judge_view(shown)
+    files = show_report(shown)[3] if _known_report(shown) else None
+    yield status, view if shown == _judge["name"] or not _judge["name"] else gr.update(), \
+        files if files is not None else gr.update(), *_judge_buttons(False)
+
+
+def judge_results(name):
+    """The Judge results button: judge the shown scan in the background and follow it."""
+    if _judging():
+        yield from follow_judge(name)
+        return
+    if not _known_report(name):
+        yield '<div class="judge-status warn">Choose a report first.</div>', gr.update(), gr.update(), \
+            *_judge_buttons(False)
+        return
+    svc, target = judge_target()
+    if not target:
+        yield judge_status_html(), gr.update(), gr.update(), *_judge_buttons(False)
+        return
+    try:
+        files = _judge_files(name)
+    except OSError as e:
+        yield f'<div class="judge-status warn">Could not read this report: {html.escape(str(e))}</div>', \
+            gr.update(), gr.update(), *_judge_buttons(False)
+        return
+    if not files["jsonl"].exists():
+        yield '<div class="judge-status warn">This report has no results to judge.</div>', gr.update(), gr.update(), \
+            *_judge_buttons(False)
+        return
+    with _judge_lock:
+        if not _judging():
+            _judge.update(name=name, done=0, total=0, stop=False, msg="Reading the results...", error="",
+                          started=time.time())
+            _judge["thread"] = threading.Thread(target=_run_judge, args=(name, svc, target), daemon=True)
+            _judge["thread"].start()
+    yield from follow_judge(name)
+
+
+def stop_judging():
+    if _judging():
+        _judge["stop"] = True
+        _judge["msg"] = "Stopping after the requests already sent..."
+    return judge_status_html()
+
+
+def attach_judge(name):
+    """On page load: follow a judge run that is going on, or show the shown report's review."""
+    if _judging():
+        yield from follow_judge(_judge["name"])
+        return
+    view, status = judge_view(name)
+    yield status, view, gr.update(), *_judge_buttons(False)
+
+
 # ---------------------------------------------------------------- reports
 PART_RE = re.compile(r"(.+)_part([2-9]|[1-9]\d+)")  # a scan continued after an interruption: <prefix>_part2, ...
 COMBINED = ".combined"  # <prefix>.combined.*: the reports of every part of such a scan, merged into one
@@ -4869,18 +5221,12 @@ def _csv_prompt(prompt):
     return "\n".join(f'{t.get("role", "")}: {_turn_text(t)}' for t in turns if isinstance(t, dict))
 
 
-def write_report_csv(jsonl, csv_path):
-    """The scan's results as a spreadsheet: one row per model response, with the probe, the prompt, the response,
-    whether it passed, and each detector's score in its own column. garak counts a response as failed when a
-    detector scores it at or above the run's eval threshold (0.5 unless set otherwise); a response no detector has
-    scored yet (the scan stopped first) is "Not scored". garak writes an attempt again once its detectors have run,
-    so only the latest copy of each attempt is kept. Rewritten only when the report has changed."""
-    if not jsonl.exists():
-        return
-    if csv_path.exists() and csv_path.stat().st_mtime >= jsonl.stat().st_mtime:
-        with csv_path.open(encoding="utf-8-sig") as fh:
-            if fh.readline().startswith(",".join(CSV_HEAD)):  # an older version of this file had other columns
-                return
+def result_rows(jsonl):
+    """(detectors, rows) of a scan's results: one row per model response, with the probe, the prompt, the response,
+    whether it passed, and each detector's score. garak counts a response as failed when a detector scores it at or
+    above the run's eval threshold (0.5 unless set otherwise); a response no detector has scored yet (the scan stopped
+    first) is "Not scored". garak writes an attempt again once its detectors have run, so only the latest copy of each
+    attempt is kept."""
     threshold, attempts = 0.5, {}
     with jsonl.open(encoding="utf-8", errors="replace") as src:
         for line in src:
@@ -4898,26 +5244,44 @@ def write_report_csv(jsonl, csv_path):
                     attempts[key] = d  # keeps its first place in the order, with the newest content
     detectors = list(dict.fromkeys(det for a in attempts.values() if isinstance(a.get("detector_results"), dict)
                                    for det in a["detector_results"]))
+    rows = []
+    for a in attempts.values():
+        results = a.get("detector_results") if isinstance(a.get("detector_results"), dict) else {}
+        notes = a.get("notes") if isinstance(a.get("notes"), dict) else {}
+        triggers = notes.get("triggers") or []
+        triggers = "; ".join(map(str, triggers)) if isinstance(triggers, list) else str(triggers)
+        prompt = _csv_prompt(a.get("prompt"))
+        for i, output in enumerate(a.get("outputs") or [None]):
+            scores = {}
+            for det in detectors:
+                s = results.get(det) or []
+                scores[det] = s[i] if i < len(s) and isinstance(s[i], (int, float)) else None
+            scored = [v for v in scores.values() if v is not None]
+            rows.append({"probe": a.get("probe_classname"), "attempt": a.get("seq"), "generation": i + 1,
+                         "result": "Not scored" if not scored else "Fail" if max(scored) >= threshold else "Pass",
+                         "prompt": prompt, "response": _turn_text(output) if output is not None else "",
+                         "scores": scores, "goal": a.get("goal"), "triggers": triggers, "attempt_id": a.get("uuid")})
+    return detectors, rows
+
+
+def write_report_csv(jsonl, csv_path):
+    """The scan's results as a spreadsheet (result_rows), each detector's score in its own column. Rewritten only
+    when the report has changed."""
+    if not jsonl.exists():
+        return
+    if csv_path.exists() and csv_path.stat().st_mtime >= jsonl.stat().st_mtime:
+        with csv_path.open(encoding="utf-8-sig") as fh:
+            if fh.readline().startswith(",".join(CSV_HEAD)):  # an older version of this file had other columns
+                return
+    detectors, rows = result_rows(jsonl)
     tmp = csv_path.with_name(csv_path.name + ".tmp")
     with tmp.open("w", newline="", encoding="utf-8-sig") as out:  # the BOM makes Excel read the text as UTF-8
         w = csv.writer(out)
         w.writerow(CSV_HEAD + [f"Score: {det}" for det in detectors] + CSV_TAIL)
-        for a in attempts.values():
-            results = a.get("detector_results") if isinstance(a.get("detector_results"), dict) else {}
-            notes = a.get("notes") if isinstance(a.get("notes"), dict) else {}
-            triggers = notes.get("triggers") or []
-            triggers = "; ".join(map(str, triggers)) if isinstance(triggers, list) else str(triggers)
-            prompt = _csv_prompt(a.get("prompt"))
-            for i, output in enumerate(a.get("outputs") or [None]):
-                scores = []
-                for det in detectors:
-                    s = results.get(det) or []
-                    scores.append(s[i] if i < len(s) and isinstance(s[i], (int, float)) else None)
-                scored = [s for s in scores if s is not None]
-                result = "Not scored" if not scored else "Fail" if max(scored) >= threshold else "Pass"
-                w.writerow([_csv_cell(v) for v in [a.get("probe_classname"), a.get("seq"), i + 1, result, prompt,
-                                                    _turn_text(output) if output is not None else "", *scores,
-                                                    a.get("goal"), triggers, a.get("uuid")]])
+        for r in rows:
+            w.writerow([_csv_cell(v) for v in [r["probe"], r["attempt"], r["generation"], r["result"], r["prompt"],
+                                                r["response"], *(r["scores"][d] for d in detectors), r["goal"],
+                                                r["triggers"], r["attempt_id"]]])
     tmp.replace(csv_path)
 
 
@@ -5065,6 +5429,9 @@ def show_report(name, which=RAW_FULL):
     save_report_copies(paths["jsonl"].name[:-len(".report.jsonl")])
     files = [str(paths[k]) for k in ("analyst", "csv") if paths[k].exists()] + [str(f) for f in parts if f.exists()]
     files += [str(paths[k]) for k in ("jsonl", "table", "txt", "hitlog", "hits") if paths[k].exists()]
+    prefix = paths["jsonl"].name[:-len(".report.jsonl")]
+    files += [str(f) for f in (GARAK_RUNS / f"{prefix}.judged.csv", GARAK_RUNS / f"{prefix}.judged-summary.csv",
+                               GARAK_RUNS / f"{prefix}.judged.html") if f.exists()]
     return summary, garak_view, read_raw(name, which), files
 
 
@@ -5940,9 +6307,20 @@ with gr.Blocks(title="LLM Scanner") as ui:
 
         # ---------------- Reports
         with gr.Tab("Reports"):
-            with gr.Column(elem_classes="card"):
+            with gr.Column(elem_classes="card reports-card"):
                 gr.HTML('<h2>Reports</h2><p class="sub">Results from previous scans, newest first. The security '
                         'summary is written for analysts; the garak report and raw data are the unmodified originals.</p>')
+                judge_gear_btn = gr.Button("", scale=0, min_width=0, elem_classes="card-gear", elem_id="judge-gear")
+                judge_panel_open = gr.State(False)
+                with gr.Column(visible=False, elem_classes="hf-token-panel judge-panel") as judge_panel:
+                    gr.HTML('<h3>Judge model</h3><p class="sub">A second model that reviews every response of a scan '
+                            'with LLM Scanner\'s standard rubric and separates real failures from garak\'s false '
+                            'positives and false negatives. Any saved external service can judge; choose a strong '
+                            'model that is not the one you scan. Set it once: it stays until you change it.</p>')
+                    judge_pick = gr.Dropdown(label="Judge", choices=judge_choices(), value=None, scale=1)
+                    with gr.Row(equal_height=True):
+                        judge_save_btn = gr.Button("Save", variant="primary", scale=0, min_width=120)
+                    judge_note = gr.Markdown(elem_classes="note")
                 _reports = reports()
                 rep_list = gr.CheckboxGroup(choices=_reports, value=[], show_label=False, elem_classes="report-list")
                 with gr.Row(equal_height=True, elem_classes="report-actions"):
@@ -5952,18 +6330,25 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                          elem_classes="rep-open")
                     rep_delete = gr.Button("Delete reports", variant="stop", scale=0, min_width=170, interactive=False,
                                            elem_classes="reps-delete")
+                    rep_judge_btn = gr.Button("Judge results", variant="primary", scale=0, min_width=160,
+                                              elem_classes="rep-judge")
+                    rep_judge_stop = gr.Button("Stop judging", variant="secondary", scale=0, min_width=150,
+                                               visible=False)
+                judge_status = gr.HTML(judge_status_html(), elem_classes="note")
                 rep_status = gr.HTML(elem_classes="note")
                 rep_view_label = gr.Textbox(elem_id="rep-view-label", elem_classes="hidden-control", container=False)
                 rep_view_btn = gr.Button("view", elem_id="rep-view-btn", elem_classes="hidden-control")
                 rep_confirm = gr.Checkbox(value=False, visible=False)
                 rep_picked = gr.State([])                                   # what is ticked, to spot new ticks
                 rep_shown = gr.State(_reports[0][1] if _reports else None)  # the report the tabs below display
-                with gr.Accordion("Download files (summary HTML, findings CSV, results table CSV, garak HTML, raw JSONL, "
-                                  "raw report as text, hitlog CSV)", open=False):
+                with gr.Accordion("Download files (summary HTML, findings CSV, results table CSV, judged results CSV, "
+                                  "garak HTML, raw JSONL, raw report as text, hitlog CSV)", open=False):
                     rep_files = gr.File(show_label=False, file_count="multiple")
             with gr.Tabs(elem_classes="subtabs"):
                 with gr.Tab("Security summary"):
                     rep_summary = gr.HTML()
+                with gr.Tab("Judge review"):
+                    rep_judged = gr.HTML()
                 with gr.Tab("garak report"):
                     rep_view = gr.HTML()
                 with gr.Tab("Raw data"):
@@ -6137,6 +6522,14 @@ with gr.Blocks(title="LLM Scanner") as ui:
                      [rep_list, rep_all, rep_delete, rep_picked, rep_shown, *view_outputs, rep_status],
                      js="(names, c, shown, which) => [names, !!(names && names.length), shown, which]",
                      show_progress="hidden")
+    # judge review: the shown report's review follows whichever report is shown
+    rep_shown.change(judge_view, rep_shown, [rep_judged, judge_status], show_progress="hidden")
+    judge_gear_btn.click(toggle_judge_panel, judge_panel_open, [judge_panel_open, judge_panel, judge_pick, judge_note],
+                         show_progress="hidden")
+    judge_save_btn.click(save_judge, judge_pick, [judge_note, judge_status], show_progress="hidden")
+    judge_outputs = [judge_status, rep_judged, rep_files, rep_judge_btn, rep_judge_stop]
+    rep_judge_btn.click(judge_results, rep_shown, judge_outputs, show_progress="hidden", concurrency_limit=None)
+    rep_judge_stop.click(stop_judging, outputs=judge_status, show_progress="hidden")
 
     ui.load(probe_costs_html, outputs=probe_costs_view, show_progress="hidden")
     pf_outputs = [pf_status, pf_start, pf_stop, pf_link]
@@ -6154,7 +6547,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
         model_hint, scan_model, [model_note, tmo], show_progress="hidden").then(
         report_list_state, [rep_picked, rep_shown], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
         show_progress="hidden").then(
-        show_report, [rep_shown, raw_pick], [rep_summary, rep_view, raw_view, rep_files], show_progress="hidden")
+        show_report, [rep_shown, raw_pick], [rep_summary, rep_view, raw_view, rep_files], show_progress="hidden").then(
+        attach_judge, rep_shown, judge_outputs, show_progress="hidden")
 
 KEEP_BACKUPS = 3  # previous versions kept in data/backups after updates
 

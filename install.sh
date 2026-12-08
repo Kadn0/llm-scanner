@@ -165,8 +165,8 @@ ln -sf "$OLLAMA_DIR/bin/ollama" "$LOCAL_BIN/ollama"
 step "Installing the LLM Scanner app"
 mkdir -p "$APP_DIR/static" "$APP_DIR/data"
 if [ "$SRC_DIR" != "$APP_DIR" ]; then
-  for f in app.py analyst_report.py garak_runner.py llm-scanner.sh install.sh uninstall.sh export-data.sh \
-           README.md VERSION requirements.txt; do
+  for f in app.py analyst_report.py judge.py judge_skill.md garak_runner.py llm-scanner.sh install.sh uninstall.sh \
+           export-data.sh README.md VERSION requirements.txt; do
     if [ -f "$SRC_DIR/$f" ]; then cp "$SRC_DIR/$f" "$APP_DIR/"; fi
   done
   cp "$SRC_DIR"/static/* "$APP_DIR/static/"
