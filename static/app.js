@@ -221,7 +221,8 @@
     li.appendChild(left);
     const mid = document.createElement('span');
     mid.className = 'opt-mid';
-    if (spec) mid.textContent = `(${spec})`;
+    // (an external service's label already holds its parentheses: "(external: model at host)")
+    if (spec) mid.textContent = /^\(.*\)$/.test(spec) ? spec : `(${spec})`;
     li.appendChild(mid);
     if (recommended) {
       const right = document.createElement('span');
@@ -341,6 +342,14 @@
       return ['Delete reports?', `${what} and all of their files will be permanently deleted. This cannot be undone.`,
         n === 1 ? 'Delete report' : 'Delete reports'];
     }
+    if (btn.matches('.group-del')) {
+      const input = btn.closest('.card')?.querySelector('input[role="listbox"], .wrap-inner input');
+      const name = (input && input.value || '').trim();
+      // nothing chosen: no question, the app says to choose one. (A preset is asked about too: a saved group may
+      // carry the same "Preset: " name, and the app explains that presets themselves can't be deleted.)
+      if (!name) return null;
+      return ['Delete group?', `The saved group "${name}" will be deleted. The probes themselves stay.`, 'Delete group'];
+    }
     if (btn.matches('.dl-del')) {
       return ['Delete download?', `${btn.dataset.ref} will be stopped and removed from downloads, and its partially downloaded data deleted. Use pause instead to continue it later.`, 'Delete download'];
     }
@@ -348,14 +357,15 @@
   };
 
   document.addEventListener('click', async (e) => {
-    const btn = e.target.closest('button.chat-del, button.row-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop');
+    const btn = e.target.closest('button.chat-del, button.row-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.group-del');
     if (!btn) return;
     if (btn.dataset.confirmed === '1') { delete btn.dataset.confirmed; return; }  // let the confirmed click through
     e.preventDefault();
     e.stopImmediatePropagation();
     const finished = btn.matches('.dl-del') && btn.dataset.active === '0';  // just clears a finished row
     const text = finished ? null : confirmText(btn);
-    if (!finished && (!text || !(await askConfirm(...text)))) return;
+    const unchosen = btn.matches('.group-del') && !text;  // no group chosen: the app says to choose one
+    if (!finished && !unchosen && (!text || !(await askConfirm(...text)))) return;
     if (btn.matches('.g-del')) {
       const box = document.querySelector('#img-del-name textarea, #img-del-name input');
       box.value = btn.dataset.name;

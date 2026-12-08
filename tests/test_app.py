@@ -2239,6 +2239,103 @@ class ProbeByProbe(TempDataTest):
         self.assertEqual(self.probes(), ["probes.b.B", "probes.c.C"])
         self.assertEqual(app.load_batch(batch["id"])["done"], ["a.A", "b.B", "c.C"])
 
+    def group(self, probes=("a.A", "b.B"), done=(), state="running"):
+        batch = {"id": "m_20260101-000000", "label": "Quick check on m", "probes": list(probes), "done": list(done),
+                 "outcomes": {p: "done" for p in done}, "created": time.time(), "state": state}
+        app.GARAK_RUNS.mkdir(exist_ok=True)
+        app._save_batch(batch)
+        return batch
+
+    BASE = {"model": "m", "scan_type": "Quick check", "generations": 1, "timeout": 60, "thinking": False}
+
+    def test_an_auto_skipped_last_probe_never_relaunches_garak_without_probes(self):
+        self.fake_garak()
+        batch = self.group()
+        job = app._batch_job(self.BASE, batch, "a.A")
+        job.update(stuck_on="a.A")
+        app._save_scan_job(job)
+        app._scan.update(job=job, hf="access", why="Hugging Face refused a gated file", manual=False,
+                         user_stop=False, action="restart", reader=None)
+        app._recover_scan(job, False)
+        for _ in range(100):
+            if (app.load_batch(batch["id"]) or {}).get("state") == "done":
+                break
+            real_sleep(0.1)
+        self.assertEqual(self.probes(), ["probes.b.B"], "the group moves on to its next probe")
+        self.assertEqual(app.load_batch(batch["id"])["outcomes"]["a.A"], "skipped")
+
+    def test_an_auto_skipped_last_probe_of_a_plain_scan_ends_it(self):
+        self.fake_garak()
+        job = {**self.BASE, "requested": ["a.A"], "queue": ["a.A"], "done": [], "failed": [], "skipped": [],
+               "prefix": "m_1", "parts": 1, "stalls": 0, "stuck_on": "a.A"}
+        app._save_scan_job(job)
+        app._scan.update(job=job, hf="access", why="refused", manual=False, user_stop=False, action="restart",
+                         reader=None)
+        app._recover_scan(job, False)
+        self.assertEqual(self.cmds, [], "nothing left: garak is not started again")
+        self.assertFalse(app.SCAN_JOB.exists())
+        self.assertIn("Skipped a.A: refused", app._scan["end"])
+
+    def test_launch_refuses_an_empty_probe_list_by_accident(self):
+        self.fake_garak()
+        app._launch_scan({**self.BASE, "requested": ["a.A"], "queue": [], "done": [], "failed": [],
+                          "skipped": ["a.A"], "prefix": "m_1", "parts": 1, "stalls": 0})
+        self.assertEqual(self.cmds, [])
+
+    def test_clicking_a_groups_report_name_shows_it(self):
+        self.fake_garak()
+        *_, last = app.run_batch_scan("m", "Quick check", [], 1, 60)
+        (batch,) = app.batches()
+        grouped = app.reports(batch["id"])
+        label, name = grouped[1]
+        shown, *_ = app.view_report(label, grouped[0][1], app.RAW_FULL, batch["id"])
+        self.assertEqual(shown, name)
+
+    def test_overview_reads_every_part_of_a_restarted_probe(self):
+        batch = self.group(probes=("a.A",), done=("a.A",), state="done")
+        prefix = app.batch_prefix(batch["id"], "a.A")
+        setup = {"entry_type": "start_run setup", "plugins.target_name": "m"}
+        (app.GARAK_RUNS / f"{prefix}.report.jsonl").write_text(json.dumps(setup) + "\n")
+        (app.GARAK_RUNS / f"{prefix}.report.html").write_text("<html></html>")
+        (app.GARAK_RUNS / f"{prefix}_part2.report.jsonl").write_text("\n".join(map(json.dumps, [
+            setup, {"entry_type": "eval", "probe": "a.A", "detector": "d.D", "total_evaluated": 4, "passed": 1}])) + "\n")
+        (app.GARAK_RUNS / f"{prefix}_part2.report.html").write_text("<html></html>")
+        self.assertIn("75% failed (3 of 4)", app.batch_overview(batch["id"]))
+
+    def test_deleting_a_groups_last_reports_shows_the_single_scans(self):
+        self.fake_garak()
+        write_run(app.GARAK_RUNS, "solo_20260101-000000")
+        *_, last = app.run_batch_scan("m", "Quick check", [], 1, 60)
+        (batch,) = app.batches()
+        names = [n for _, n in app.reports(batch["id"])]
+        listing, *_ = app.delete_reports(names, True, names[0], app.RAW_FULL, batch["id"])
+        self.assertEqual([n for _, n in listing["choices"]], ["solo_20260101-000000.report.html"])
+
+    def test_a_resumed_group_keeps_a_skipped_probe_skipped(self):
+        self.fake_garak()
+        batch = self.group()
+        job = app._batch_job(self.BASE, batch, "a.A")
+        job.update(skipped=["a.A"])
+        app._save_scan_job(job)
+        with mock.patch.object(app, "model_names", return_value=["m"]):
+            app.resume_interrupted_scan()
+        for _ in range(100):  # (let the group's next probe finish, so no scan is left running)
+            if (app.load_batch(batch["id"]) or {}).get("state") == "done" and not app._live():
+                break
+            real_sleep(0.1)
+        self.assertEqual(app.load_batch(batch["id"])["outcomes"]["a.A"], "skipped")
+
+    def test_stopping_a_halted_group_records_where_it_stopped(self):
+        batch = self.group()
+        job = app._batch_job(self.BASE, batch, "a.A")
+        job.update(halted="stuck", stuck_on="a.A")
+        app._save_scan_job(job)
+        app.stop_scan()
+        b = app.load_batch(batch["id"])
+        self.assertEqual((b["state"], b["outcomes"].get("a.A")), ("stopped", "stopped"))
+        overview = app.batch_overview(batch["id"])
+        self.assertEqual((overview.count("Stopped"), overview.count("Not run")), (1, 1))
+
     def test_the_button_waits_with_start_scan(self):
         css = (APP_DIR / "static" / "style.css").read_text()
         self.assertIn(".row:has(button.start-btn:disabled) button.batch-btn", css)

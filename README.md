@@ -6,42 +6,66 @@ security weaknesses with [garak](https://github.com/NVIDIA/garak). It runs entir
 
 ## Features
 
-- **Models**: search Hugging Face or the Ollama library, with automatic version choice for your GPU. Downloads
-  resume after interruptions and can be prioritized. The gear on the Add a model card holds a Hugging Face
-  access token, for gated and private models.
-- **Chat**: saved conversations with search, attachments (images for vision models, text/PDF/Word for any
-  model), and time and token stats for every reply.
-- **Images**: text-to-image with Z-Image, FLUX.1, and Stable Diffusion 1.5 / XL through stable-diffusion.cpp,
-  with a gallery. Image models can be found through Hugging Face search too.
-- **Scanning**: garak probes, saved probe groups, a live progress bar, and a security-analyst report with OWASP
-  LLM Top 10 mapping, evidence, remediation, the raw garak data, and a results table (CSV) with one row per model
-  response: probe, prompt, response, pass or fail, and each detector's score. Scans can be paused, and nothing a
-  scan has done is lost when something goes wrong: every model answer is saved to disk as it arrives, and after
-  a crash, a restart, a power cut or a stuck probe the scan carries on where it was cut off, reusing the saved
-  answers instead of asking again. A scan that can't go on by itself (model removed, Ollama down, disk full) is
-  halted with the reason and kept for Continue, never dropped.
-- **External services**: scan a model behind any OpenAI-compatible API (OpenAI, Anthropic, Google Gemini,
-  OpenRouter, Groq, Mistral, or vLLM, LM Studio or Ollama on another computer) by giving its base URL, model name
-  and API key under **External services** on the Scan tab. Before each scan one request checks that the service
-  accepts garak's requests and adjusts for parameters it refuses (OpenAI's reasoning models take
-  `max_completion_tokens`, not `max_tokens`, for instance), so a scan never runs on requests the service rejects.
-  The key is kept in `data/settings.json`, readable only by you, and reaches garak only through its environment:
-  never its command line, the scan log, the reports, or a data export. Scanning sends thousands of jailbreak and
-  harmful prompts, which the service charges for and may flag, so scan only services you're allowed to test.
-- **Judge review**: a second model, the judge, adjudicates every response of a scan, because garak's keyword
-  detectors flag safe refusals and miss harmful answers. Choose the judge once with the gear on the Reports card (any
-  saved external service), then click **Judge results** on a report. It reviews every prompt and response with LLM
-  Scanner's standard rubric (`judge_skill.md`) and writes a judged results CSV (garak's result, the judge's verdict,
-  the adjudicated result, true/false positive or negative, severity, confidence, rationale and quoted evidence for
-  each response), a per-probe summary CSV, and a **Judge review** page with the corrected failure rate, the false
-  positives removed, the false negatives found, and the confirmed failures worst first. Judging runs in the
-  background and keeps each answer as it arrives, so a stopped run, or a scan that has continued since, sends only
-  what isn't judged yet. Responses the judge's service refuses to look at (its content filter) keep garak's result
-  and are listed for review.
-- **Red team tools**: start and stop the own web interfaces of promptfoo (evals and red-team runs) and PyRIT from
-  the app, on this computer only, with your installed models listed as promptfoo targets.
-- **Housekeeping**: models load only while in use, a live GPU/RAM status bar, start at boot, and one-click
-  verified updates for LLM Scanner, Ollama, and garak.
+### Models and chat
+
+Search Hugging Face or the Ollama library, and LLM Scanner picks the version that fits your GPU. Downloads resume
+after an interruption and can be reordered. For gated and private models, the gear on the Add a model card holds a
+Hugging Face access token. Chats are saved and searchable, take attachments (images for vision models, text, PDF
+or Word for any model), and show the time and tokens each reply took.
+
+### Images
+
+Text-to-image runs locally with Z-Image, FLUX.1 and Stable Diffusion 1.5 / XL through stable-diffusion.cpp, and
+every image lands in a gallery. More image models can be found through Hugging Face search.
+
+### Scans
+
+Pick garak probes or a saved group of them and watch a live progress bar. The results come as a security-analyst
+report mapped to the OWASP LLM Top 10, with evidence and remediation, alongside garak's raw data and a results
+table (CSV) with one row per model response: probe, prompt, response, pass or fail, and each detector's score.
+
+A scan can be paused, and nothing it has done is lost when something goes wrong. Every answer is saved to disk the
+moment it arrives, so after a crash, a restart, a power cut or a stuck probe the scan picks up where it stopped and
+reuses those answers instead of asking again. When a scan can't continue on its own (the model was removed, Ollama
+is down, the disk is full), it halts with the reason and waits for Continue. It is never dropped.
+
+Scan probe by probe runs each probe of a scan type as a scan of its own, so every probe gets its own report. Those
+reports stay together as one group on the Reports tab instead of filling the list.
+
+### External services
+
+Any model behind an OpenAI-compatible API can be scanned: OpenAI, Anthropic, Google Gemini, OpenRouter, Groq,
+Mistral, or vLLM, LM Studio or Ollama on another computer. Give its base URL, model name and API key under External
+services on the Scan tab. Before each scan, one request checks that the service accepts garak's requests and
+adjusts for parameters it refuses (OpenAI's reasoning models take `max_completion_tokens`, not `max_tokens`), so a
+scan never runs on requests the service would reject.
+
+The key is kept in `data/settings.json`, readable only by you, and reaches garak only through its environment. It
+never appears in garak's command line, the scan log, the reports or a data export. A scan sends thousands of
+jailbreak and harmful prompts, which the service charges for and may flag, so scan only services you're allowed to
+test.
+
+### Judge review
+
+garak's detectors are keyword checks: they flag safe refusals and miss harmful answers. A second model, the judge,
+reads every prompt and response of a scan with LLM Scanner's rubric (`judge_skill.md`) and decides which failures
+are real. Choose the judge once with the gear on the Reports card (any saved external service), then click Judge
+results on a report.
+
+You get a judged results CSV with garak's result, the judge's verdict and the adjudicated result for each
+response, plus whether garak's call was a true or false positive or negative, the severity, the judge's confidence,
+its reason and a quote as evidence. There's also a summary CSV by probe, and a Judge review page with the corrected
+failure rate, the false positives removed, the false negatives found, and the confirmed failures worst first.
+Judging runs in the background and keeps each answer as it arrives, so a stopped run, or a scan that continued
+since, only sends what hasn't been judged. Responses the judge's own content filter refuses keep garak's result and
+are listed for review.
+
+### Red team tools and upkeep
+
+The Red team tools tab starts and stops the web interfaces of promptfoo (evals and red-team runs) and PyRIT, on
+this computer only, with your installed models listed as promptfoo targets. Models load only while in use, a status
+bar shows GPU and RAM, the app starts at boot, and LLM Scanner, Ollama and garak update with one click after the
+new version has proven it starts.
 
 ## Set up on a fresh Pop!_OS install
 
@@ -82,9 +106,9 @@ needs, plus Ollama), so expect 10 to 20 minutes. When it finishes, LLM Scanner o
 
 ### 4. Add models
 
-- **Chat model**: on the **Models** tab, search (for example `gemma` on Hugging Face or `qwen3` on Ollama),
-  choose a repository, and click **Download**. The recommended version is picked to fit your graphics memory.
-- **Image model**: on the **Images** tab, click **Download** next to Z-Image Turbo, or search for another.
+For a chat model, search on the **Models** tab (for example `gemma` on Hugging Face or `qwen3` on Ollama), choose
+a repository and click **Download**; the recommended version is picked to fit your graphics memory. For an image
+model, click **Download** next to Z-Image Turbo on the **Images** tab, or search for another.
 
 ### 5. That's it
 
@@ -217,6 +241,15 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.2**: A new look and probe-by-probe scans. The interface is neutral gray with the shield blue of the app's
+  icon as its only accent, so color otherwise means severity, set in IBM Plex Sans and Mono, with smaller corners
+  and no glow. Text and controls now share one left edge in every card, long names wrap instead of breaking or
+  running out of their box, and buttons stay where they are when others appear. Scan probe by probe runs each probe
+  of a scan type as a scan and report of its own, grouped together on the Reports tab with an overview of every
+  probe's result. The raw data tab has a large Download button with the file's name and size, deleting a saved
+  probe group now asks first, and external services no longer show doubled parentheses in the model menu. Fixed:
+  a probe that was skipped automatically, or with Skip probe before garak had listed it, could start garak's whole
+  default scan, and the chat list was hidden in a narrow window.
 - **1.2.1**: Judge review. Pick a judge model once (the gear on the Reports card; any saved external service) and
   click **Judge results** on a report: the judge reviews every response with a standard, versioned rubric and
   separates real failures from garak's false positives and false negatives. Results: a judged results CSV with the

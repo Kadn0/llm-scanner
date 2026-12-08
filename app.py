@@ -3520,8 +3520,8 @@ def model_hint(name):
     g = gpu_live()
     vram = g[3] if g else 0
     if not vram:
-        text = (f"{size:.1f} GB model, runs on the CPU because no GPU was found. Responses are slower, so the timeout "
-                "has been raised.")
+        text = (f"{size:.1f} GB model, most likely on the CPU: no NVIDIA GPU was detected. Responses are slower, so "
+                "the timeout has been raised.")
         timeout = 900 if size < 25 else 1800
     elif size <= vram * 0.85:
         text, timeout = f"{size:.1f} GB model, runs fully on the GPU.", 300
@@ -3791,6 +3791,7 @@ def _batch_job(base, batch, probe):
 
 
 def _batch_note(batch, probe):
+    batch = batch or {"probes": [], "label": "", "done": []}  # (the group's file unreadable: say less, still run)
     n = batch["probes"].index(probe) + 1 if probe in batch["probes"] else len(batch.get("done", [])) + 1
     return (f"Probe by probe: {probe} is probe {n} of {len(batch['probes'])} in this group; each probe gets a report "
             f"of its own, grouped under \"{batch['label']}\" on the Reports tab.\n")
@@ -3853,7 +3854,11 @@ def batch_overview(batch_id):
     for probe in batch["probes"]:
         prefix = batch_prefix(batch["id"], probe)
         total = passed = 0
-        for _, d in _report_records(GARAK_RUNS / f"{prefix}.report.jsonl"):
+        try:
+            jsonl = run_files(prefix + ".report.html")["jsonl"]  # (a restarted probe ran in parts: merged)
+        except OSError:
+            jsonl = GARAK_RUNS / f"{prefix}.report.jsonl"
+        for _, d in _report_records(jsonl):
             if d.get("entry_type") == "eval":
                 total += d.get("total_evaluated") or 0
                 passed += d.get("passed") or 0
@@ -3877,8 +3882,8 @@ def batch_overview(batch_id):
     state = {"running": "running", "done": "finished", "stopped": "stopped before every probe ran"}.get(
         batch.get("state"), batch.get("state") or "")
     when = time.strftime("%b %d, %H:%M", time.localtime(batch.get("created") or 0))
-    return (f'<div class="batch-overview"><div class="bo-head"><b>{html.escape(batch["label"])}</b> · probe by probe · '
-            f'{len(batch["probes"])} probes · {html.escape(when)} · {html.escape(state)}</div>'
+    return (f'<div class="batch-overview"><div class="bo-head">{html.escape(batch["label"])}, probe by probe: '
+            f'{len(batch["probes"])} probes, started {html.escape(when)}, {html.escape(state)}.</div>'
             f'<table><tr><th>Probe</th><th>Result</th></tr>{"".join(rows)}</table>'
             '<div class="bo-hint">Each probe has a report of its own: pick it in the list below.</div></div>')
 
@@ -4138,6 +4143,11 @@ def _launch_scan(job, note=""):
         job["parts"] += 1  # garak overwrites a report it is pointed at: never hand it the name of an earlier part
     job.setdefault("seed", random.randrange(1, 2 ** 31))  # (scans saved by older versions get one now)
     _save_scan_job(job)
+    if (job["queue"] or job["requested"]) and not _remaining_probes(job):  # never by accident: with no probe list,
+        print("Not starting garak: every probe of this scan is finished or skipped.", flush=True)  # garak runs all
+        _clear_scan_job()
+        _scan.update(ok=True, end="Scan complete. Open Reports to view the results.")
+        return
     prefix = _part_name(job, job["parts"])
     if job.get("remote"):
         target_type, options = "openai.OpenAICompatible", remote_generator_options(job)
@@ -4274,13 +4284,11 @@ def _launch_scan(job, note=""):
                                      "skipped" if probe in job.get("skipped", []) else "done")
                 if nxt:
                     _save_scan_job(nxt)
-                elif rc == 0:
+                    _launch_scan(nxt, _batch_note(load_batch(nxt["batch"]), nxt["requested"][0]))
+                    return  # (under the lock: a Stop pressed now waits, then ends this next probe)
+                if rc == 0:
                     _scan["end"] = _batch_end_message(job) + _scan["end"].removeprefix(
                         "Scan complete. Open Reports to view the results.")
-        if nxt:
-            _launch_scan(nxt, _batch_note(load_batch(nxt["batch"]) or {"probes": [], "label": ""},
-                                          nxt["requested"][0]))
-            return
         if failed:  # garak failed or was killed (out of memory, ...): restart from this probe, or halt
             if rc < 0:
                 time.sleep(3)  # if LLM Scanner itself is being shut down, it is gone by now (the job resumes)
@@ -4501,6 +4509,17 @@ def _recover_scan(job, halt):
             job.setdefault("skipped", []).append(probe)
             job.setdefault("skip_reasons", {})[probe] = why
             job.update(stuck_on=None, stuck_count=0)
+        if (job["queue"] or job["requested"]) and not _remaining_probes(job):  # it was the last probe: done
+            _clear_scan_job()
+            nxt = _batch_advance(job, "skipped") if job.get("batch") else None
+            if nxt:
+                _save_scan_job(nxt)
+                _launch_scan(nxt, f"Skipped {probe}: {why}. " + _batch_note(load_batch(nxt["batch"]), nxt["requested"][0]))
+            else:
+                done = _batch_end_message(job) if job.get("batch") else "Scan complete. Open Reports to view the results."
+                _scan.update(ok=True, end=f"{done} Skipped {probe}: {why}.")
+            _scan["action"] = None
+            return
         job["parts"] += 1
         job["done_at_resume"] = len(job["done"])
         _save_scan_job(job)
@@ -4648,7 +4667,9 @@ def resume_interrupted_scan():
         remaining = _remaining_probes(job)
         if (job["queue"] or job["requested"]) and not remaining:
             _clear_scan_job()  # every probe finished; only the exit was missed
-            if job.get("batch") and (nxt := _batch_advance(job, "done")):
+            probe = (job.get("requested") or [None])[0]
+            if job.get("batch") and (nxt := _batch_advance(job, "skipped" if probe in job.get("skipped", []) else
+                                                                 "done")):
                 _save_scan_job(nxt)
                 _launch_scan(nxt, _batch_note(load_batch(nxt["batch"]), nxt["requested"][0]))
             return
@@ -4797,9 +4818,8 @@ def _stop_scan():
     _scan["user_stop"] = True
     job = _load_scan_job()
     _clear_scan_job()  # also cancels a resume that is still waiting for Ollama, or a halted scan
-    if job and job.get("batch") and (batch := load_batch(job["batch"])):  # Stop ends the whole group
-        batch["state"] = "stopped"
-        _save_batch(batch)
+    if job and job.get("batch"):  # Stop ends the whole group, recording the probe it stopped on
+        _batch_advance(job, "stopped")
     p = _proc.get("p")
     if p and p.poll() is None:
         if _scan.get("paused"):  # a suspended process cannot act on SIGTERM until it is allowed to run again
@@ -5395,9 +5415,11 @@ def reports_ticked(selected, previous, shown, which):
     return (delete_label(selected), selected, shown, *show_report(shown, which))
 
 
-def view_report(label, shown, which):
-    """Clicking a report's name (not its box) shows that report without ticking it."""
-    name = next((n for lbl, n in reports("*") if " ".join(lbl.split()) == " ".join((label or "").split())), None) or shown
+def view_report(label, shown, which, group=""):
+    """Clicking a report's name (not its box) shows that report without ticking it. Labels are looked up in the group
+    being shown (a group labels its reports by probe)."""
+    want = " ".join((label or "").split())
+    name = next((n for lbl, n in reports(group or "") + reports("*") if " ".join(lbl.split()) == want), None) or shown
     return (name, *show_report(name, which))
 
 
@@ -5697,6 +5719,8 @@ def delete_reports(names, confirmed, shown, which, group=""):
     for b in {batch_of(n[:-len(".report.html")]) for n in names} - {None, running}:
         if not any(batch_of(p) == b for p, _, _ in _report_runs()):
             _batch_file(b).unlink(missing_ok=True)  # the group's last report is gone
+    if group and not load_batch(group):
+        group = ""  # the group is gone with its last report: back to the single scans
     if shown in names:
         shown = None
     listing, select_all, button, selected, shown = report_list_state([], shown, group)
@@ -6481,7 +6505,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     with gr.Row(equal_height=True):
                         group_pick = gr.Dropdown(label="Group", choices=group_choices(), scale=3, min_width=240)
                         load_btn = gr.Button("Load", variant="secondary", scale=0, min_width=100)
-                        del_group_btn = gr.Button("Delete", variant="stop", scale=0, min_width=100)
+                        del_group_btn = gr.Button("Delete", variant="stop", scale=0, min_width=100,
+                                                  elem_classes="group-del")
                     with gr.Row(equal_height=True):
                         group_name = gr.Textbox(label="Group name", placeholder="My jailbreak suite", scale=3, min_width=240)
                         save_btn = gr.Button("Save selection", variant="primary", scale=0, min_width=160)
@@ -6778,7 +6803,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     raw_pick.change(read_raw, [rep_shown, raw_pick], raw_view, show_progress="hidden")
     raw_view.change(raw_file_link, [rep_shown, raw_pick], raw_link, show_progress="hidden")
     rep_open.click(open_report, rep_shown, show_progress="hidden")
-    rep_view_btn.click(view_report, [rep_view_label, rep_shown, raw_pick], [rep_shown, *view_outputs],
+    rep_view_btn.click(view_report, [rep_view_label, rep_shown, raw_pick, rep_group], [rep_shown, *view_outputs],
                        show_progress="hidden")
     rep_delete.click(delete_reports, [rep_list, rep_confirm, rep_shown, raw_pick, rep_group],
                      [rep_list, rep_all, rep_delete, rep_picked, rep_shown, *view_outputs, rep_status],

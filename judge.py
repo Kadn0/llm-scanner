@@ -252,6 +252,7 @@ JUDGE_CSS = """
 .warn { background:#302008; border:1px solid #5c3d05; border-radius:10px; padding:10px 14px; margin-top:14px;
         font-size:13.5px; }
 .tile .d { color:var(--muted); font-size:12px; margin-top:2px; }
+.tiles { grid-template-columns:repeat(auto-fit,minmax(148px,1fr)); }  /* seven tiles, one row */
 """
 CLS_CSS = {"True positive": "tp", "False negative": "fn", "False positive": "fp", "True negative": "tn",
            NEEDS_REVIEW: "rv", NOT_JUDGED: "nj", "Judge only": "jo"}
@@ -388,8 +389,8 @@ def probe_info(jsonl):
     """{probe: {"description", "owasp"}} from garak's report, for the judge's context and the summary."""
     try:
         findings = analyst_report.parse(jsonl)["findings"]
-    except Exception:
-        return {}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):  # an unreadable or odd report: judge without
+        return {}                                                         # probe descriptions rather than not at all
     info = {}
     for f in findings:
         p = str(f["probe"]).replace("probes.", "")
