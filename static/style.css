@@ -163,7 +163,7 @@ button.sm { height:34px !important; max-height:34px; align-self:center; white-sp
 .activity .warn { color:#ff9f0a; }
 .scanprog .sp-meta { color:#86868b; font-size:13px; }
 .scanprog.idle .sp-top { color:#86868b; font-weight:400; }
-.add-model-card { position:relative; }
+.add-model-card, .reports-card { position:relative; }
 /* the gear in the card's top-right corner opens the Hugging Face token box below the heading */
 button.card-gear { position:absolute !important; top:22px; right:22px; z-index:15; width:32px !important;
         height:32px !important; min-width:0 !important; padding:0 !important; border-radius:50% !important;
@@ -662,3 +662,10 @@ a.mt-model-name:hover { color:#2997ff !important; text-decoration:underline !imp
 
 /* holds the address of the file the raw viewer's Download button saves (static/app.js); never shown */
 .raw-file { display:none !important; }
+
+/* judge review: progress and status under the Judge results button */
+.judge-status { color:#a1a1a6; font-size:13.5px; line-height:1.45; }
+.judge-status.warn { color:#ff9f0a; }
+.judge-status b { color:#f5f5f7; font-weight:500; }
+.judge-bar { height:5px; background:#2a2a2c; border-radius:3px; overflow:hidden; margin-top:8px; max-width:520px; }
+.judge-bar i { display:block; height:100%; background:#2997ff; transition:width .4s ease; }
