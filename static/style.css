@@ -735,3 +735,8 @@ a.raw-download .rd-icon { flex:0 0 18px; width:18px; height:18px; background:#ff
 .batch-overview tr:last-child td { border-bottom:0 !important; }
 .batch-overview tr { border:0 !important; }  /* (Gradio's prose tables frame every row in light grey) */
 .batch-overview table, .batch-overview tbody, .batch-overview thead { border:0 !important; }
+/* external models in the Chat models list: a cloud for the source, the model and its host after the name */
+.src-icon.ext svg { fill:none; stroke:#b4b4b4; }
+.mt-external .mt-model-name { color:#eeeeee; }
+.mt-ext { color:#b4b4b4; font-size:12.5px; overflow-wrap:anywhere; }
+.source-box { gap:12px !important; padding:0 !important; }

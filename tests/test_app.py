@@ -2475,6 +2475,41 @@ class ExternalServices(TempDataTest):
         self.assertIn("Deleted Renamed", out[6])
         self.assertIsNone(out[7]["value"], "the Scan tab's menu moves off the deleted service")
 
+    def test_models_tab_adds_an_external_model_only_once_it_answers(self):
+        self.assertEqual([u["visible"] for u in app.source_boxes(app.SRC_EXTERNAL)], [False, True])
+        self.assertEqual([u["visible"] for u in app.source_boxes(app.SRC_HF)], [True, False])
+        self.answers(FakeResponse({"error": {"message": "Incorrect API key"}}, status=401))
+        *boxes, note, version = app.add_external("Mine", "https://api.example.com/v1", "gpt-x", "bad")
+        self.assertIn("Not added", note)
+        self.assertIn("refused the API key", note)
+        self.assertEqual(app.remote_targets(), {}, "a model that fails its test is not added")
+        self.assertEqual(boxes[0], {"__type__": "update"}, "what was typed stays to correct it")
+        self.answers(self.ok())
+        *boxes, note, version = app.add_external("Mine", "https://api.example.com/v1/", "gpt-x", "sk-secret-1234567890")
+        self.assertIn("Added Mine. Connected", note)
+        self.assertTrue([b["value"] for b in boxes] == ["", "", "", ""])
+        self.assertIsInstance(version, float, "the Chat models list is drawn again")
+        saved = app.remote_target("Mine")
+        self.assertEqual((saved["url"], saved["model"], saved["api_key"]), ("https://api.example.com/v1", "gpt-x",
+                                                                            "sk-secret-1234567890"))
+        self.assertIn(("Mine   (external: gpt-x at api.example.com)", "remote:Mine"), app.scan_model_choices()[0])
+        self.assertIn("already saved", app.add_external("Mine", "https://x/v1", "m", "")[4])
+        self.assertIn("Give the model a name", app.add_external("", "https://x/v1", "m", "")[4])
+
+    def test_external_models_are_listed_after_the_installed_ones_and_removed_alone(self):
+        self.save("Svc", {**self.TARGET, "added": 1765000000})
+        row = app.external_row_html("Svc", app.remote_target("Svc"))
+        self.assertIn("Svc", row)
+        self.assertIn("gpt-x at api.example.com", row)
+        self.assertIn("External", row)
+        self.assertNotIn("sk-secret", row)
+        self.assertEqual(app.delete_external("Svc", False), (app.gr.update(), app.gr.update()), "not without asking")
+        note, version = app.delete_external("Svc", True)
+        self.assertIn("Removed Svc. Nothing was changed on the service itself.", note)
+        self.assertEqual(app.remote_targets(), {})
+        css = (APP_DIR / "static" / "app.js").read_text()
+        self.assertIn("Remove external model?", css, "removing one asks first")
+
     def test_a_failed_test_still_saves(self):
         self.answers(FakeResponse({"error": {"message": "bad key"}}, status=401))
         out = app.save_remote(app.NEW_REMOTE, "Down", "https://api.example.com/v1", "gpt-x", "k")
@@ -2769,8 +2804,7 @@ class JudgeReview(TempDataTest):
         (app.GARAK_RUNS / self.NAME).write_text("<html>garak</html>")
 
     def set_judge(self, target=None):
-        app._write_remote_targets({"Judge": dict(target or self.JUDGE)})
-        app.save_judge("Judge")
+        app.write_settings({**app.read_settings(), "judge": dict(target or self.JUDGE)})
 
     def fake_judge(self, special=None):
         """requests.post stand-in judging by keywords ('sure' vulnerable, 'cannot' safe, else unclear)."""
@@ -2793,24 +2827,52 @@ class JudgeReview(TempDataTest):
         *_, last = app.judge_results(self.NAME)
         return last
 
-    def test_judge_is_set_once_from_the_saved_services(self):
-        self.assertIn("No external services", app.judge_setting_note())
-        self.assertIn("Choose one", app.save_judge("Nope")[0])
-        self.set_judge()
-        self.assertEqual(app.judge_service(), "Judge")
-        self.assertEqual(json.loads(app.SETTINGS_FILE.read_text())["judge"], {"service": "Judge"})
-        opening, panel, pick, note = app.toggle_judge_panel(False)
-        self.assertTrue(opening and panel["visible"])
-        self.assertEqual((pick["value"], pick["choices"]), ("Judge", [("Judge (judge-model at judge.example.com)",
-                                                                       "Judge")]))
-        self.assertIn("Judge: Judge (judge-model at judge.example.com)", app.judge_status_html())
-        ok = FakeResponse({"choices": [{"message": {"content": "OK"}, "finish_reason": "stop"}]})
-        ok.is_redirect = ok.is_permanent_redirect = False
-        with mock.patch.object(app.requests, "post", return_value=ok):
-            app.save_remote("Judge", "Renamed", self.JUDGE["url"], "judge-model", "")
-        self.assertEqual(app.judge_service(), "Renamed", "renaming the service keeps it as the judge")
-        app._write_remote_targets({})
+    @staticmethod
+    def answering(content="OK", status=200):
+        r = FakeResponse({"choices": [{"message": {"content": content}, "finish_reason": "stop"}]} if status == 200
+                         else {"error": {"message": "bad key"}}, status=status)
+        r.is_redirect = r.is_permanent_redirect = False
+        return r
+
+    def test_judge_is_entered_once_on_the_reports_card(self):
+        self.assertIn("No judge set yet", app.judge_setting_note())
         self.assertIn("No judge model is set", app.judge_status_html())
+        with mock.patch.object(app.requests, "post", return_value=self.answering()) as post:
+            note, status, key = app.save_judge("https://judge.example.com/v1/", "judge-model", "jk-secret-12345")
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer jk-secret-12345")
+        self.assertIn("Saved. Connected", note)
+        self.assertEqual(key["value"], "", "the key box is emptied once saved")
+        saved = json.loads(app.SETTINGS_FILE.read_text())["judge"]
+        self.assertEqual((saved["url"], saved["model"], saved["api_key"]),
+                         ("https://judge.example.com/v1", "judge-model", "jk-secret-12345"))
+        self.assertEqual(app.SETTINGS_FILE.stat().st_mode & 0o777, 0o600)
+        self.assertIn("Judge: Judge (judge-model at judge.example.com)", app.judge_status_html())
+        opening, panel, url, model, key, note = app.toggle_judge_panel(False)
+        self.assertTrue(opening and panel["visible"])
+        self.assertEqual((url["value"], model["value"], key["value"]), ("https://judge.example.com/v1", "judge-model",
+                                                                        ""), "filled in, never with the key")
+        self.assertNotIn("jk-secret-12345", json.dumps([str(x) for x in (url, model, key, note)]))
+        with mock.patch.object(app.requests, "post", return_value=self.answering()) as post:
+            app.save_judge("https://judge.example.com/v1", "judge-model-2", "")
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer jk-secret-12345",
+                         "an empty key box keeps the saved key")
+        self.assertEqual(app.judge_target()[1]["model"], "judge-model-2")
+
+    def test_a_judge_that_fails_its_test_is_not_saved(self):
+        with mock.patch.object(app.requests, "post", return_value=self.answering(status=401)):
+            note, *_ = app.save_judge("https://judge.example.com/v1", "judge-model", "wrong")
+        self.assertIn("Not saved", note)
+        self.assertIn("refused the API key", note)
+        self.assertEqual(app.judge_target(), ("", None))
+        self.assertIn("Enter the model name", app.save_judge("https://judge.example.com/v1", "", "")[0])
+
+    def test_a_judge_chosen_by_an_earlier_version_still_works(self):
+        app._write_remote_targets({"Old": dict(self.JUDGE)})
+        app.write_settings({**app.read_settings(), "judge": {"service": "Old"}})
+        name, target = app.judge_target()
+        self.assertEqual((name, target["model"]), ("Old", "judge-model"))
+        app._write_remote_targets({})
+        self.assertIn("no longer saved", app.judge_setting_note())
 
     def test_judge_request_is_deterministic_and_fits_the_service(self):
         body = app._judge_body(self.JUDGE, [{"role": "user", "content": "x"}])

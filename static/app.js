@@ -325,6 +325,10 @@
       const title = btn.closest('.chat-item-row')?.querySelector('.chat-item')?.innerText || 'this chat';
       return ['Delete chat?', `"${title}" will be permanently deleted. This cannot be undone.`];
     }
+    if (btn.matches('.row-del') && btn.closest('.mt-external')) {
+      const name = btn.closest('.mt-row')?.querySelector('.mt-model-name')?.innerText || 'this external model';
+      return ['Remove external model?', `${name} will be removed from LLM Scanner, with its saved API key. Nothing changes on the service itself.`, 'Remove'];
+    }
     if (btn.matches('.row-del') && !btn.closest('.image-models')) {
       const name = btn.closest('.mt-row')?.querySelector('.mt-cell')?.innerText || 'this model';
       return ['Delete model?', `${name} will be removed from this computer. Its files are deleted from disk and cannot be recovered.`];

@@ -34,9 +34,11 @@ reports stay together as one group on the Reports tab instead of filling the lis
 
 ### External services
 
-Any model behind an OpenAI-compatible API can be scanned: OpenAI, Anthropic, Google Gemini, OpenRouter, Groq,
-Mistral, or vLLM, LM Studio or Ollama on another computer. Give its base URL, model name and API key under External
-services on the Scan tab. Before each scan, one request checks that the service accepts garak's requests and
+Any model behind an OpenAI-compatible API can be scanned: OpenAI, Anthropic, Google Gemini, Azure OpenAI and
+Foundry, OpenRouter, Groq, Mistral, or vLLM, LM Studio or Ollama on another computer. Add it on the Models tab
+(choose External, then give its name, base URL, model and API key): it is added once it answers a test request,
+and is listed under Chat models after the installed ones. The Scan tab's External services panel does the same.
+External models can be scanned and used as the judge; chat uses the Ollama models. Before each scan, one request checks that the service accepts garak's requests and
 adjusts for parameters it refuses (OpenAI's reasoning models take `max_completion_tokens`, not `max_tokens`), so a
 scan never runs on requests the service would reject.
 
@@ -49,8 +51,8 @@ test.
 
 garak's detectors are keyword checks: they flag safe refusals and miss harmful answers. A second model, the judge,
 reads every prompt and response of a scan with LLM Scanner's rubric (`judge_skill.md`) and decides which failures
-are real. Choose the judge once with the gear on the Reports card (any saved external service), then click Judge
-results on a report.
+are real. Set the judge once with the gear on the Reports card (its base URL, model and API key; it is saved once
+it answers a test request), then click Judge results on a report.
 
 You get a judged results CSV with garak's result, the judge's verdict and the adjudicated result for each
 response, plus whether garak's call was a true or false positive or negative, the severity, the judge's confidence,
@@ -241,6 +243,11 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.3**: External models on the Models tab and a judge entered on the Reports card. Add a model has a third
+  source, External: give a name, base URL, model and API key, and the model is added once it answers a test request.
+  External models are listed under Chat models after the installed ones, where they can be removed (nothing changes
+  on the service). The gear on the Reports card now takes the judge's own base URL, model and key, tested before
+  it is saved, instead of a choice among saved services; a judge chosen that way before keeps working.
 - **1.2.2**: A new look and probe-by-probe scans. The interface is neutral gray with the shield blue of the app's
   icon as its only accent, so color otherwise means severity, set in IBM Plex Sans and Mono, with smaller corners
   and no glow. Text and controls now share one left edge in every card, long names wrap instead of breaking or

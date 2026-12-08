@@ -1087,40 +1087,107 @@ def _remote_menu(selected):
     return gr.update(choices=[NEW_REMOTE, *sorted(remote_targets(), key=str.lower)], value=selected)
 
 
-def save_remote(picked, name, url, model, key):
-    """Save and test an external service. Saved even if the test fails (the service may be down just now)."""
-    name, model, key = str(name or "").strip(), str(model or "").strip(), str(key or "").strip()
-    keep = (gr.update(),) * 5
-    if not name:
-        return *keep, "Give the service a name, for example *OpenAI gpt-4o-mini*.", gr.update()
-    if name.startswith(GROUP_PREFIX) or len(name) > 80:
-        return *keep, "Choose a shorter name.", gr.update()
+def test_service(url, model, key, old=None):
+    """Check what was entered for an external model and try it once (check_remote). Returns (target, problem, note,
+    warning): target is None when the entry itself is incomplete; problem is the failed test's reason, or None.
+    old is the saved model this replaces: its key is kept when none is entered, and what the service was found to
+    refuse still applies when the address and model are unchanged."""
+    old = old or {}
+    model, key = str(model or "").strip(), str(key or "").strip()
     url, problem = normalize_base_url(url)
     if problem:
-        return *keep, problem, gr.update()
+        return None, problem, "", ""
     if not model:
-        return *keep, "Enter the model name the service uses, for example *gpt-4o-mini*.", gr.update()
-    targets = remote_targets()
-    renamed = picked if picked and picked != NEW_REMOTE and picked != name and picked in targets else None
-    if name in targets and name != picked:
-        return *keep, f"A service named {name} is already saved. Choose another name.", gr.update()
-    old = targets.get(renamed or name) or {}
+        return None, "Enter the model name the service uses, for example *gpt-4o-mini*.", "", ""
     target = {"url": url, "model": model, "api_key": key or old.get("api_key", "")}
     if (old.get("url"), old.get("model")) == (url, model):  # adjustments found before still apply
         target.update({k: old[k] for k in ("suppressed", "extra", "max_tokens") if old.get(k)})
     target, problem, note = check_remote(target)
+    warn = ""
+    if urllib.parse.urlsplit(url).scheme == "http" and target["api_key"] and not _is_local_host(_host(url)):
+        warn = " The base URL is http://, so the API key travels unencrypted: use https:// if the service offers it."
+    return target, problem, note, warn
+
+
+def _service_name_problem(name, taken):
+    if not name:
+        return "Give the model a name, for example *OpenAI gpt-4o-mini*."
+    if name.startswith(GROUP_PREFIX) or len(name) > 80:
+        return "Choose a shorter name."
+    if name in taken:
+        return f"A model named {name} is already saved. Choose another name."
+    return ""
+
+
+def save_remote(picked, name, url, model, key):
+    """Save and test an external service. Saved even if the test fails (the service may be down just now)."""
+    name = str(name or "").strip()
+    keep = (gr.update(),) * 5
+    targets = remote_targets()
+    renamed = picked if picked and picked != NEW_REMOTE and picked != name and picked in targets else None
+    if problem := _service_name_problem(name, set(targets) - {picked}):
+        return *keep, problem, gr.update()
+    target, problem, note, warn = test_service(url, model, key, targets.get(renamed or name))
+    if target is None:
+        return *keep, problem, gr.update()
+    url = target["url"]
+    target["added"] = (targets.get(renamed or name) or {}).get("added") or time.time()
     targets.pop(renamed, None)
     targets[name] = target
     _write_remote_targets(targets)
     if renamed and judge_service() == renamed:  # the judge follows its service's new name
         write_settings({**read_settings(), "judge": {"service": name}})
-    warn = ""
-    if urllib.parse.urlsplit(url).scheme == "http" and target["api_key"] and not _is_local_host(_host(url)):
-        warn = " The base URL is http://, so the API key travels unencrypted: use https:// if the service offers it."
     text = (f"Saved, but the test failed: {problem}" if problem else f"Saved. {note}") + warn
     return (_remote_menu(name), gr.update(value=name), gr.update(value=url), gr.update(value=""),
             gr.update(interactive=True), _remote_note(target, text),
             gr.update(choices=scan_model_choices()[0], value=REMOTE_PREFIX + name))
+
+
+SRC_EXTERNAL = "External"
+
+
+def add_external(name, url, model, key):
+    """Models tab, External: test the model and add it only if the service answers. Outputs: the four boxes, the
+    note under them, and the models list's version (so the Chat models list shows it)."""
+    name = str(name or "").strip()
+    keep = (gr.update(),) * 4
+    targets = remote_targets()
+    if problem := _service_name_problem(name, set(targets)):
+        return *keep, note_html(problem.replace("*", ""), "error"), gr.update()
+    target, problem, note, warn = test_service(url, model, key)
+    if target is None or problem:
+        return *keep, note_html(f"Not added: {problem}", "error"), gr.update()
+    target["added"] = time.time()
+    _write_remote_targets({**targets, name: target})
+    return (gr.update(value=""), gr.update(value=""), gr.update(value=""), gr.update(value=""),
+            note_html(f"Added {name}. {note}{warn} It is listed under Chat models below and in the Scan tab's model "
+                      "menu.", "ok"), time.time())
+
+
+EXTERNAL_ICON = ('<span class="src-icon ext" title="External" aria-label="External"><svg viewBox="0 0 24 24" '
+                 'aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+                 'stroke-linejoin="round"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z"/>'
+                 '</svg></span>')
+
+
+def external_row_html(name, t):
+    """A row of the Chat models list for an external model: its name, model and host; no size or quantization."""
+    added = time.strftime("%Y-%m-%d", time.localtime(t["added"])) if t.get("added") else ""
+    first = (f'<span class="mt-model">{EXTERNAL_ICON}<span class="mt-model-name">{html.escape(name)}</span>'
+             f'<span class="mt-ext">{html.escape(t["model"])} at {html.escape(_host(t["url"]))}</span></span>')
+    cells = [first, "External", "", "", html.escape(added)]
+    return "".join(f'<div class="mt-cell">{c}</div>' for c in cells)
+
+
+def delete_external(name, confirmed):
+    """Remove an external model from LLM Scanner (nothing changes on the service itself)."""
+    if not confirmed:
+        return gr.update(), gr.update()
+    targets = remote_targets()
+    if name in targets:
+        del targets[name]
+        _write_remote_targets(targets)
+    return note_html(f"Removed {name}. Nothing was changed on the service itself."), time.time()
 
 
 def delete_remote(name, scanning=None):
@@ -1864,6 +1931,18 @@ def loading_screen(title, detail=""):
     return gr.update(visible=True, value=(
         f'<div class="ls-inner"><div class="ls-spinner"></div><div class="ls-title">{html.escape(title)}</div>'
         f'<div class="ls-detail">{html.escape(detail)}</div></div>'))
+
+
+def source_boxes(source):
+    """Hugging Face and Ollama search for a model to download; External asks for a model behind an API instead."""
+    external = source == SRC_EXTERNAL
+    return gr.update(visible=not external), gr.update(visible=external)
+
+
+def external_menus():
+    """The Scan tab's menus after external models were added or removed (what is chosen in them stays)."""
+    return gr.update(choices=scan_model_choices()[0]), gr.update(choices=[NEW_REMOTE, *sorted(remote_targets(),
+                                                                                                key=str.lower)])
 
 
 def source_changed(source):
@@ -4866,12 +4945,17 @@ class JudgeError(Exception):
 
 
 def judge_service():
-    """The saved name of the judge service, or ""."""
+    """The name of the external service an older version chose as the judge, or "" (see judge_target)."""
     j = read_settings().get("judge")
-    return str(j.get("service") or "") if isinstance(j, dict) else ""
+    return str(j.get("service") or "") if isinstance(j, dict) and not j.get("url") else ""
 
 
 def judge_target():
+    """(name, target) of the judge: its own address, model and key entered on the Reports card, or (as saved by
+    1.2.1 and 1.2.2) one of the external services by name. (name, None) when none is set or it is gone."""
+    j = read_settings().get("judge")
+    if isinstance(j, dict) and j.get("url") and j.get("model"):
+        return "Judge", j
     name = judge_service()
     return name, remote_target(name) if name else None
 
@@ -4880,36 +4964,35 @@ def _judge_label(name, t):
     return f"{name} ({t['model']} at {_host(t['url'])})"
 
 
-def judge_choices():
-    return [(_judge_label(n, t), n) for n, t in sorted(remote_targets().items(), key=lambda kv: kv[0].lower())]
-
-
 def judge_setting_note():
     name, t = judge_target()
-    if not remote_targets():
-        return ("No external services are saved yet. Add the judge model under *External services* on the Scan tab "
-                "(any OpenAI-compatible API), then choose it here.")
     if not name:
-        return "No judge chosen yet."
+        return "No judge set yet. Enter the judge model's base URL, model name and API key, then Test and save."
     if not t:
-        return f"The judge, {name}, is no longer saved under External services. Choose another one."
-    return (f"Judge: **{_judge_label(name, t)}**. Judging sends every prompt and response of the scan to "
-            f"{_host(t['url'])}, so its usage charges apply.")
+        return f"The judge, {name}, is no longer saved. Enter the judge model again."
+    key = "with its API key saved" if t.get("api_key") else "with no API key"
+    return (f"Judge: {t['model']} at {_host(t['url'])}, {key}. Judging sends every prompt and response of the scan "
+            f"to {_host(t['url'])}, so its usage charges apply. Leave the API key empty to keep the saved one.")
 
 
 def toggle_judge_panel(is_open):
+    """The gear on the Reports card opens the judge's fields, filled in with the judge in use (never its key)."""
     opening = not is_open
-    name = judge_service()
-    choices = judge_choices()
-    return (opening, gr.update(visible=opening),
-            gr.update(choices=choices, value=name if name in {v for _, v in choices} else None), judge_setting_note())
+    _, t = judge_target()
+    t = t or {}
+    url = t.get("url", "")
+    return (opening, gr.update(visible=opening), gr.update(value=url), gr.update(value=t.get("model", "")),
+            gr.update(value=""), judge_setting_note())
 
 
-def save_judge(name):
-    if not name or name not in remote_targets():
-        return "Choose one of the saved external services.", judge_status_html()
-    write_settings({**read_settings(), "judge": {"service": name}})
-    return f"Saved. {judge_setting_note()}", judge_status_html()
+def save_judge(url, model, key):
+    """Test the judge model and save it, only if the service answers."""
+    _, old = judge_target()
+    target, problem, note, warn = test_service(url, model, key, old)
+    if target is None or problem:
+        return f"Not saved: {problem}", judge_status_html(), gr.update()
+    write_settings({**read_settings(), "judge": target})
+    return f"Saved. {note}{warn} {judge_setting_note()}", judge_status_html(), gr.update(value="")
 
 
 def _judge_files(name):
@@ -6267,7 +6350,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
             with gr.Row(equal_height=False, elem_classes="models-row"):  # both sides end at the same height
                 with gr.Column(scale=2, min_width=480, elem_classes="models-left"):
                     with gr.Column(elem_classes="card add-model-card"):
-                        gr.HTML('<h2>Add a model</h2><p class="sub">Choose where to search, then search by name or paste a link.</p>')
+                        gr.HTML('<h2>Add a model</h2><p class="sub">Search Hugging Face or the Ollama library by name or link, or '
+                                'connect an external model by its API.</p>')
                         hf_gear_btn = gr.Button("", scale=0, min_width=0, elem_classes="card-gear")
                         hf_panel_open = gr.State(False)
                         with gr.Column(visible=False, elem_classes="hf-token-panel") as hf_panel:
@@ -6284,21 +6368,42 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                 hf_remove_btn = gr.Button("Remove", variant="stop", scale=0, min_width=120)
                             hf_token_note = gr.HTML(hf_token_status(), elem_classes="note")
                         search_loading = gr.HTML(visible=False, elem_classes="search-loading")
-                        source = gr.Radio([SRC_HF, SRC_OLLAMA], value=SRC_HF, show_label=False, elem_classes="segmented")
-                        with gr.Row(equal_height=True):
-                            query = gr.Textbox(show_label=False, placeholder="Qwen3.8-27B, or a Hugging Face link",
-                                               scale=5, container=False)
-                            search_btn = gr.Button("Search", variant="primary", scale=1, min_width=120)
-                        with gr.Row():
-                            repo = gr.Dropdown(label="Repository", choices=[PLEASE_CHOOSE], value="", scale=3,
-                                               min_width=300, elem_classes="required", elem_id="repo-dd", interactive=False)
-                            version = gr.Dropdown(label="Version", choices=[PLEASE_CHOOSE], value="", scale=2,
-                                                  min_width=300, interactive=False, elem_classes="required",
-                                                  elem_id="version-dd")
-                        search_note = gr.HTML(elem_classes="note")
-                        with gr.Row():
-                            pull_btn = gr.Button("Download", variant="primary", scale=0, min_width=160, interactive=False)
-                        pull_status = gr.HTML(elem_classes="note")
+                        source = gr.Radio([SRC_HF, SRC_OLLAMA, SRC_EXTERNAL], value=SRC_HF, show_label=False,
+                                          elem_classes="segmented")
+                        with gr.Column(elem_classes="source-box") as hub_box:
+                            with gr.Row(equal_height=True):
+                                query = gr.Textbox(show_label=False, placeholder="Qwen3.8-27B, or a Hugging Face link",
+                                                   scale=5, container=False)
+                                search_btn = gr.Button("Search", variant="primary", scale=1, min_width=120)
+                            with gr.Row():
+                                repo = gr.Dropdown(label="Repository", choices=[PLEASE_CHOOSE], value="", scale=3,
+                                                   min_width=300, elem_classes="required", elem_id="repo-dd",
+                                                   interactive=False)
+                                version = gr.Dropdown(label="Version", choices=[PLEASE_CHOOSE], value="", scale=2,
+                                                      min_width=300, interactive=False, elem_classes="required",
+                                                      elem_id="version-dd")
+                            search_note = gr.HTML(elem_classes="note")
+                            with gr.Row():
+                                pull_btn = gr.Button("Download", variant="primary", scale=0, min_width=160,
+                                                     interactive=False)
+                            pull_status = gr.HTML(elem_classes="note")
+                        with gr.Column(visible=False, elem_classes="source-box", elem_id="ext-add") as ext_box:
+                            gr.HTML('<p class="sub">A model behind an OpenAI-compatible API: OpenAI, Anthropic, '
+                                    'Google Gemini, Azure OpenAI and Foundry (base URL ending in /openai/v1, '
+                                    'deployment name as the model), OpenRouter, or vLLM, LM Studio and Ollama on '
+                                    'another computer. It is added once it answers a test request, and can then be '
+                                    'scanned and used as the judge.</p>')
+                            with gr.Row():
+                                ext_name = gr.Textbox(label="Name", placeholder="OpenAI gpt-4o-mini", max_lines=1)
+                                ext_url = gr.Textbox(label="Base URL", placeholder="https://api.openai.com/v1",
+                                                     max_lines=1)
+                            with gr.Row():
+                                ext_model = gr.Textbox(label="Model", placeholder="gpt-4o-mini", max_lines=1)
+                                ext_key = gr.Textbox(label="API key", type="password", max_lines=1,
+                                                     placeholder="Optional for local servers")
+                            with gr.Row():
+                                ext_add_btn = gr.Button("Test and add", variant="primary", scale=0, min_width=160)
+                            ext_note = gr.HTML(elem_classes="note")
 
                     with gr.Column(elem_classes="card downloads-card"):
                         gr.HTML('<h2>Downloads</h2><p class="sub">Downloads run in the background and pick up where they '
@@ -6377,17 +6482,20 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                 js="(cid, c, cur) => [cid, true, cur]", show_progress="hidden")
 
             with gr.Column(elem_classes="card"):
-                gr.HTML('<h2>Chat models</h2><p class="sub">Chat models available to Ollama on this computer.</p>')
+                gr.HTML('<h2>Chat models</h2><p class="sub">Chat models available to Ollama on this computer, then '
+                        'the external models you added. External models can be scanned and used as the judge; chat '
+                        'uses the Ollama models.</p>')
                 models_version = gr.State(0.0)
                 manage_status = gr.HTML(elem_classes="note")
 
                 @gr.render(inputs=models_version, triggers=[models_version.change, ui.load], show_progress="hidden")
                 def render_models(_version):
                     models = list_models()
+                    externals = sorted(remote_targets().items(), key=lambda kv: kv[0].lower())
                     with gr.Column(elem_classes="models-table"):
                         gr.HTML('<div class="mt-row mt-head">' + "".join(
                             f'<div class="mt-cell">{c}</div>' for c in MODEL_COLUMNS) + "</div>", key="models-head")
-                        if not models:
+                        if not models and not externals:
                             gr.HTML('<div class="mt-empty">No models installed yet. Search above to add one.</div>',
                                     key="models-empty")
                         for m in models:
@@ -6400,6 +6508,16 @@ with gr.Blocks(title="LLM Scanner") as ui:
                             trash.click(delete_model, [name, confirm], [manage_status, models_version],
                                         js="(n, c) => [n, true]",
                                         show_progress="hidden")
+                        for ename, t in externals:  # after the installed models
+                            ekey = hashlib.sha1(ename.encode()).hexdigest()[:12]
+                            with gr.Row(equal_height=True, elem_classes="mt-row mt-external", key=f"ext-{ekey}"):
+                                gr.HTML(external_row_html(ename, t), elem_classes="mt-cells", key=f"ext-cells-{ekey}")
+                                trash = gr.Button("", size="sm", elem_classes="row-del", scale=0, min_width=34,
+                                                  key=f"ext-del-{ekey}")
+                                confirm = gr.Checkbox(value=False, visible=False, key=f"ext-confirm-{ekey}")
+                            name = gr.State(ename)
+                            trash.click(delete_external, [name, confirm], [manage_status, models_version],
+                                        js="(n, c) => [n, true]", show_progress="hidden")
 
         # ---------------- Images
         with gr.Tab("Images"):
@@ -6589,11 +6707,16 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 with gr.Column(visible=False, elem_classes="hf-token-panel judge-panel") as judge_panel:
                     gr.HTML('<h3>Judge model</h3><p class="sub">A second model that reviews every response of a scan '
                             'with LLM Scanner\'s standard rubric and separates real failures from garak\'s false '
-                            'positives and false negatives. Any saved external service can judge; choose a strong '
-                            'model that is not the one you scan. Set it once: it stays until you change it.</p>')
-                    judge_pick = gr.Dropdown(label="Judge", choices=judge_choices(), value=None, scale=1)
+                            'positives and false negatives. Any OpenAI-compatible API can judge: enter its base '
+                            'URL, model and key. Choose a strong model that is not the one you scan. Set it once: it '
+                            'stays until you change it.</p>')
+                    with gr.Row():
+                        judge_url = gr.Textbox(label="Base URL", placeholder="https://api.openai.com/v1", max_lines=1)
+                        judge_model = gr.Textbox(label="Model", placeholder="gpt-4o", max_lines=1)
+                    judge_key = gr.Textbox(label="API key", type="password", max_lines=1,
+                                           placeholder="Leave empty to keep the saved key")
                     with gr.Row(equal_height=True):
-                        judge_save_btn = gr.Button("Save", variant="primary", scale=0, min_width=120)
+                        judge_save_btn = gr.Button("Test and save", variant="primary", scale=0, min_width=160)
                     judge_note = gr.Markdown(elem_classes="note")
                 _reports = reports()
                 _groups = report_groups()
@@ -6691,6 +6814,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
 
     # models
     source.change(source_changed, source, [query, repo, version, search_note, pull_btn], show_progress="hidden")
+    source.change(source_boxes, source, [hub_box, ext_box], show_progress="hidden")
+    ext_add_btn.click(add_external, [ext_name, ext_url, ext_model, ext_key],
+                      [ext_name, ext_url, ext_model, ext_key, ext_note, models_version])
+    models_version.change(external_menus, outputs=[scan_model, remote_pick_dd], show_progress="hidden")
     for trigger in (search_btn.click, query.submit):
         trigger(search_models, [source, query], [repo, version, search_note, pull_btn, search_loading],
                 show_progress="hidden")
@@ -6766,10 +6893,12 @@ with gr.Blocks(title="LLM Scanner") as ui:
     remote_save_btn.click(save_remote, [remote_pick_dd, remote_name_box, remote_url_box, remote_model_box,
                                         remote_key_box],
                           [remote_pick_dd, remote_name_box, remote_url_box, remote_key_box, remote_delete_btn,
-                           remote_note, scan_model])
+                           remote_note, scan_model]).then(lambda: time.time(), outputs=models_version,
+                                                          show_progress="hidden")
     remote_delete_btn.click(delete_remote, [remote_pick_dd, scan_model],
                             [remote_pick_dd, remote_name_box, remote_url_box, remote_model_box, remote_key_box,
-                             remote_delete_btn, remote_note, scan_model], show_progress="hidden")
+                             remote_delete_btn, remote_note, scan_model], show_progress="hidden").then(
+        lambda: time.time(), outputs=models_version, show_progress="hidden")
     scan_outputs = [scan_log, scan_btn, stop_btn, scan_progress, pause_btn, recover_btn, skip_btn]
     for btn, fn in ((scan_btn, run_scan), (scan_batch_btn, run_batch_scan)):
         btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking], scan_outputs,
@@ -6812,9 +6941,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                   show_progress="hidden")
     # judge review: the shown report's review follows whichever report is shown
     rep_shown.change(judge_view, rep_shown, [rep_judged, judge_status], show_progress="hidden")
-    judge_gear_btn.click(toggle_judge_panel, judge_panel_open, [judge_panel_open, judge_panel, judge_pick, judge_note],
+    judge_gear_btn.click(toggle_judge_panel, judge_panel_open,
+                         [judge_panel_open, judge_panel, judge_url, judge_model, judge_key, judge_note],
                          show_progress="hidden")
-    judge_save_btn.click(save_judge, judge_pick, [judge_note, judge_status], show_progress="hidden")
+    judge_save_btn.click(save_judge, [judge_url, judge_model, judge_key], [judge_note, judge_status, judge_key])
     judge_outputs = [judge_status, rep_judged, rep_files, rep_judge_btn, rep_judge_stop]
     rep_judge_btn.click(judge_results, rep_shown, judge_outputs, show_progress="hidden", concurrency_limit=None)
     rep_judge_stop.click(stop_judging, outputs=judge_status, show_progress="hidden")
