@@ -62,6 +62,13 @@ Judging runs in the background and keeps each answer as it arrives, so a stopped
 since, only sends what hasn't been judged. Responses the judge's own content filter refuses keep garak's result and
 are listed for review.
 
+### Layout
+
+The pages are a sidebar on wide windows and tabs above the page on narrow ones. The top bar shows Ollama, the GPU
+and RAM, and buttons to refresh, check for updates and switch between light and dark. A row of cards above every
+page shows how many chat models there are, the reports, how the newest scan went and which judge is set; each card
+opens its page. Light and dark mode follow the computer's setting until you pick one.
+
 ### Red team tools and upkeep
 
 The Red team tools tab starts and stops the web interfaces of promptfoo (evals and red-team runs) and PyRIT, on
@@ -247,7 +254,14 @@ It lists what will be deleted and asks before doing anything.
   source, External: give a name, base URL, model and API key, and the model is added once it answers a test request.
   External models are listed under Chat models after the installed ones, where they can be removed (nothing changes
   on the service). The gear on the Reports card now takes the judge's own base URL, model and key, tested before
-  it is saved, instead of a choice among saved services; a judge chosen that way before keeps working.
+  it is saved, instead of a choice among saved services; a judge chosen that way before keeps working. Clicking
+  Judge results before a judge is set opens those fields with a note on what each one takes. A new look after the
+  Soft UI Dashboard: the pages are a sidebar on wide windows, grouped under headings, with a help card linking to
+  this README; the top bar names the page and holds Ollama, GPU and RAM with refresh, updates and light/dark
+  buttons; a row of cards shows the chat models, the reports, the newest scan's risk and the judge, each opening
+  its page. White floating cards, navy text and the logo's shield blue, muted, on primary actions. There is a light
+  mode as well as a dark one: it follows the computer's setting until the switch in the top bar picks one, and the
+  report pages follow it. Each source in Add a model has its own color and logo.
 - **1.2.2**: A new look and probe-by-probe scans. The interface is neutral gray with the shield blue of the app's
   icon as its only accent, so color otherwise means severity, set in IBM Plex Sans and Mono, with smaller corners
   and no glow. Text and controls now share one left edge in every card, long names wrap instead of breaking or

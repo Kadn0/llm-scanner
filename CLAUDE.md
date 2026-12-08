@@ -31,11 +31,29 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
 
 ## Design decisions (keep them)
 
-- Color means risk: the chrome is neutral Radix gray, the only accent is the shield blue of `static/icon.svg`
-  (`#0060d6` solid with white text, `#4fb0ff` for text and fills). Severity uses Radix step 11 as text, step 9 as
-  fills. Text must reach 4.5:1 (the visual audit checks).
-- Type: IBM Plex Sans and IBM Plex Mono. Corners: 6px badges, 8px controls, 10px inner panels, 12px cards.
-  No pills, no glow, no gradient text.
+- Look: after Creative Tim's Soft UI Dashboard, the user's reference, but calmer than it. Navy text (`#344767`,
+  muted `#5f6b85`) on a `#f8f9fa` page, white floating cards (16px corners, soft shadow, no border), Open Sans,
+  uppercase bold buttons with a small shadow, white pill tabs on a light track, uppercase table headings. Dark mode
+  is a quiet slate (`#111418` page, `#1a1e26` cards). The one brand color is the shield blue of `static/icon.svg`,
+  muted to a steel blue at the user's request ("less vibrant"): `#40679c` solid with white text, `#8fb0d9` as text in
+  dark mode. The one gradient is two close stops of it (`#6f8fbf` to `#40679c`), only on the icon tiles (the shown
+  page's sidebar tile, the stat cards). Everything else is a solid fill; no purple, no gradient buttons or text
+  (unslop-ui's top tells), no glow.
+- Severity keeps its own colors (Radix step 11 as text, step 9 as fills), never the accent, so risk still reads as
+  risk. Add a model's sources wear their own, softened colors (Hugging Face `#ecd37a`, Ollama white, External
+  `#655aa8` with the Azure AI Foundry mark), the user's choice.
+- Light and dark: every color in `static/style.css` is a variable with a dark value (`:root`) and a light one
+  (`body:not(.dark)`). `static/app.js` sets `.dark` on the body. Add a color as a variable, never as a literal,
+  and check it in both modes. A `body:not(.dark) X` override also needs a `body:not(.dark) .gradio-container
+  .contain X` copy, or Gradio's prefixed copy of `X` outranks it.
+- Layout, as in the reference: above 1100px the pages are a fixed sidebar (section headings placed by
+  `static/app.js`, a help card at the bottom); the top bar has the page's name on the left and Ollama, GPU, RAM and
+  the refresh / updates / light-dark icon buttons on the right; the update box opens under the bell; the stat cards
+  come next. Gradio moves tabs that don't fit the tab list's width into a menu, so the list keeps a wide,
+  transparent, click-through box and only its buttons are sidebar-wide; the sidebar's background is the brand
+  block behind it.
+- Type: Open Sans and IBM Plex Mono. Corners: 6px badges, 8px controls and icon tiles, 12px inner panels, 16px
+  cards.
 - Buttons never move: a button that appears or disappears goes at the end of its row, or hides with
   `visibility:hidden` so its place stays.
 - UI copy is plain sentences: no bold lead-in labels, no hype words. Every delete asks first (`static/app.js`).
@@ -44,6 +62,9 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
 
 - `static/style.css` is read once at startup: restart the app after editing it.
 - Gradio silently drops `@container` rules and `container-type` from custom CSS; use flex-wrap instead.
+- Gradio keeps top-level custom CSS rules as written, but inside `@media` only a copy prefixed with
+  `.gradio-container ... .contain`: there, style only elements inside `.contain` (not `body` or `.gradio-container`)
+  and take light/dark colors from variables.
 - Gradio pads HTML blocks 12px more than form controls; `.html-container` padding is zeroed so cards share one
   left edge.
 - Real garak can't scan the tests' fake Ollama (it streams `/api/chat`; garak wants one JSON reply). For an end to

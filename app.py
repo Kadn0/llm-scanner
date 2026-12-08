@@ -4990,9 +4990,26 @@ def save_judge(url, model, key):
     _, old = judge_target()
     target, problem, note, warn = test_service(url, model, key, old)
     if target is None or problem:
-        return f"Not saved: {problem}", judge_status_html(), gr.update()
+        return f"Not saved: {problem}", judge_status_html(), gr.update(), gr.update()
     write_settings({**read_settings(), "judge": target})
-    return f"Saved. {note}{warn} {judge_setting_note()}", judge_status_html(), gr.update(value="")
+    return (f"Saved. {note}{warn} {judge_setting_note()} Click Judge results to judge the shown report.",
+            judge_status_html(), gr.update(value=""), "")
+
+
+JUDGE_TIP = ('<div class="judge-tip" role="note"><h4>Set up the judge first</h4><p>Judge results needs a judge '
+             'model: an OpenAI-compatible API that reviews every response of the scan.</p><ol><li>Base URL: the '
+             'API\'s address, for example https://api.openai.com/v1.</li><li>Model: the model name the API '
+             'expects, for example gpt-4o.</li><li>API key: the key for that API. Local servers may not need '
+             'one.</li></ol><p>Click Test and save, then click Judge results again. The judge stays saved until you '
+             'change it with the gear on this card.</p></div>')
+
+
+def judge_tip(is_open):
+    """Judge results with no judge set: open the judge's fields with a tip on what to fill in. Otherwise no change."""
+    if judge_target()[1]:
+        return (gr.update(),) * 7
+    return (True, gr.update(visible=True), gr.update(), gr.update(), gr.update(value=""), judge_setting_note(),
+            JUDGE_TIP)
 
 
 def _judge_files(name):
@@ -5186,8 +5203,8 @@ def judge_status_html(name=None):
         return f'<div class="judge-status {cls}">{html.escape(_judge["error"] or _judge["msg"])}</div>'
     svc, t = judge_target()
     if not t:
-        return ('<div class="judge-status">No judge model is set. Choose one with the gear on this card: any saved '
-                'external service can judge.</div>')
+        return ('<div class="judge-status">No judge model is set. Click Judge results or the gear on this card '
+                'to enter one.</div>')
     return (f'<div class="judge-status">Judge: {html.escape(_judge_label(svc, t))}. Judge results sends every '
             'response of the shown scan to it; responses it has judged before are not sent again.</div>')
 
@@ -5204,7 +5221,7 @@ def judge_view(name):
         return ('<div class="empty">This scan has not been judged yet. Click Judge results to have the judge model '
                 'review every response and separate real failures from garak\'s false positives and false '
                 'negatives.</div>'), judge_status_html(name)
-    page = f'<iframe class="report dark" srcdoc="{html.escape(files["html"].read_text(encoding="utf-8"))}"></iframe>'
+    page = f'<iframe class="report" srcdoc="{html.escape(files["html"].read_text(encoding="utf-8"))}"></iframe>'
     if files["jsonl"].stat().st_mtime > files["html"].stat().st_mtime + 1:
         page = ('<p class="report-parts">The scan has new results since it was judged. Click Judge results to judge '
                 'them too; responses judged before are not sent again.</p>') + page
@@ -5239,7 +5256,8 @@ def judge_results(name):
         return
     svc, target = judge_target()
     if not target:
-        yield judge_status_html(), gr.update(), gr.update(), *_judge_buttons(False)
+        yield ('<div class="judge-status warn">No judge model is set. Enter it in the Judge model fields above, then '
+               'click Judge results again.</div>'), gr.update(), gr.update(), *_judge_buttons(False)
         return
     try:
         files = _judge_files(name)
@@ -5751,7 +5769,7 @@ def show_report(name, which=RAW_FULL):
         return error, error, "", None
     try:
         analyst_report.build(paths["garak"])
-        summary = f'<iframe class="report dark" srcdoc="{html.escape(paths["analyst"].read_text(encoding="utf-8"))}"></iframe>'
+        summary = f'<iframe class="report" srcdoc="{html.escape(paths["analyst"].read_text(encoding="utf-8"))}"></iframe>'
     except Exception as e:
         summary = f'<div class="empty">Could not build the security summary: {html.escape(str(e))}</div>'
     parts = paths["parts"]
@@ -5886,35 +5904,131 @@ def toggle_hf_panel(is_open):
     return opening, gr.update(visible=opening), gr.update(value=""), hf_token_status()
 
 
+# ---------------------------------------------------------------- overview
+# The row of stat cards above the pages: what is set up and how the newest scan went, each a link to its page.
+_latest_risk = {"key": None, "at": 0.0, "stats": None}
+
+
+def _newest_scan_stats(name):
+    """summary_stats of a listed report, worked out again only when its results change (at most every 30 seconds
+    while a scan is still writing them)."""
+    try:
+        jsonl = run_files(name)["jsonl"]
+        st = jsonl.stat()
+    except (OSError, KeyError):
+        return None
+    key = (str(jsonl), st.st_mtime, st.st_size)
+    if key != _latest_risk["key"] and (time.time() - _latest_risk["at"] > 30 or _latest_risk["key"] is None
+                                       or _latest_risk["key"][0] != key[0]):
+        try:
+            stats = analyst_report.summary_stats(analyst_report.parse(str(jsonl)))
+        except (OSError, ValueError, KeyError, TypeError):  # a report garak is still writing, or cut short
+            stats = None
+        _latest_risk.update(key=key, at=time.time(), stats=stats)
+    return _latest_risk["stats"]
+
+
+def _kpi(page, label, value, sub, icon, value_class=""):
+    return (f'<button type="button" class="kpi" data-go="{page}" title="Open {page}"><span class="kpi-text">'
+            f'<span class="kpi-k">{html.escape(label)}</span><span class="kpi-v {value_class}">{html.escape(value)}'
+            f'</span><span class="kpi-s">{html.escape(sub)}</span></span><span class="kpi-icon {icon}" '
+            'aria-hidden="true"></span></button>')
+
+
+def overview_html():
+    local, external = len(list_models()), len(remote_targets())
+    parts = [_kpi("Models", "Chat models", f"{local + external:,}",
+                  f"{local:,} on this computer, {external:,} external", "i-models")]
+    listed = reports("*")
+    if listed:
+        label, name = listed[0]
+        stats = _newest_scan_stats(name)
+        when = " ".join(label.split()).replace(" (stopped)", "")
+        parts.append(_kpi("Reports", "Reports", f"{len(listed):,}", f"Newest: {when}", "i-reports"))
+        if stats and stats["checks"]:
+            risk = stats["overall"]
+            parts.append(_kpi("Reports", "Newest scan", risk if risk != "Pass" else "No failures",
+                              f"{stats['failed']:,} of {stats['checks']:,} checks failing, "
+                              f"{stats['asr']:.0%} attack success", "i-risk", f"risk-{risk.lower()}"))
+        else:
+            parts.append(_kpi("Reports", "Newest scan", "No results", "The newest scan has no checks yet", "i-risk"))
+    else:
+        parts.append(_kpi("Reports", "Reports", "0", "Run a scan on the Scan tab", "i-reports"))
+        parts.append(_kpi("Scan", "Newest scan", "None yet", "Scan a model to see its risk here", "i-risk"))
+    _, t = judge_target()
+    parts.append(_kpi("Reports", "Judge model", t["model"] if t else "Not set",
+                      f"at {_host(t['url'])}" if t else "Set it with Judge results on Reports", "i-judge"))
+    return '<div class="kpis">' + "".join(parts) + "</div>"
+
+
 # ---------------------------------------------------------------- look and feel
-FONT = [gr.themes.GoogleFont("IBM Plex Sans"), "-apple-system", "BlinkMacSystemFont", "Helvetica Neue", "sans-serif"]
+# The header names the page shown; static/app.js changes it with the tab. The sidebar's top holds the name and
+# version (on narrow windows it is the first line of the page).
+PAGE_HEAD = ('<div class="hero"><div class="crumbs">Pages <span aria-hidden="true">/</span> '
+             '<span class="crumb-page">Models</span></div><h1 class="page-title">Models</h1>'
+             '<p class="page-sub">Download models from Hugging Face or Ollama, add external models by their API, and '
+             'chat with them.</p></div>')
+try:
+    _ICON_SVG = re.sub(r"<\?xml[^>]*>", "", (APP_DIR / "static/icon.svg").read_text(encoding="utf-8"))
+except OSError:
+    _ICON_SVG = ""
+SIDE_BRAND = (f'<div class="side-brand"><span class="sb-logo" aria-hidden="true">{_ICON_SVG}</span><span '
+              f'class="sb-text"><span class="sb-name">LLM Scanner</span><span class="sb-ver">Local AI security '
+              f'&middot; v{APP_VERSION}</span></span></div>'
+              '<div class="side-help"><span class="sh-icon" aria-hidden="true"></span><span class="sh-title">Need '
+              'help?</span><span class="sh-text">Setup, scans and the judge are explained in the README.</span>'
+              f'<a class="sh-link" href="https://github.com/{UPDATE_REPO}#readme" target="_blank" '
+              'rel="noopener">Documentation</a></div>')
+FONT = [gr.themes.GoogleFont("Open Sans"), "-apple-system", "BlinkMacSystemFont", "Helvetica Neue", "sans-serif"]
 MONO = [gr.themes.GoogleFont("IBM Plex Mono"), "SF Mono", "ui-monospace", "monospace"]
-_vars = dict(
-    body_background_fill="#111111", body_text_color="#eeeeee", body_text_color_subdued="#b4b4b4",
-    background_fill_primary="#191919", background_fill_secondary="#222222",
+# After the user's reference, Creative Tim's Soft UI Dashboard: navy text, white floating cards, a navy dark mode.
+# The one brand color is the logo's shield blue muted to a steel blue (#40679c; #8fb0d9 as text in dark mode).
+# static/style.css holds the rest of both palettes.
+_vars = dict(  # dark
+    body_background_fill="#111418", body_text_color="#e8ebef", body_text_color_subdued="#a3abb8",
+    background_fill_primary="#1a1e26", background_fill_secondary="#232831",
     block_background_fill="transparent", block_border_width="0px", block_shadow="none",
-    block_label_background_fill="transparent", block_label_text_color="#b4b4b4", block_label_border_width="0px",
-    block_title_text_color="#b4b4b4", block_title_text_weight="500", block_label_text_weight="500",
-    border_color_primary="#3a3a3a", border_color_accent="#4fb0ff",
-    input_background_fill="#222222", input_border_color="#3a3a3a", input_border_color_focus="#4fb0ff",
-    input_shadow="none", input_shadow_focus="0 0 0 3px rgba(79,176,255,.35)", input_radius="8px",
-    button_primary_background_fill="#0060d6", button_primary_background_fill_hover="#0052b8",
+    block_label_background_fill="transparent", block_label_text_color="#cdd3dc", block_label_border_width="0px",
+    block_title_text_color="#cdd3dc", block_title_text_weight="700", block_label_text_weight="700",
+    border_color_primary="#3b4350", border_color_accent="#8fb0d9",
+    input_background_fill="#15181e", input_border_color="#3b4350", input_border_color_focus="#8fb0d9",
+    input_shadow="none", input_shadow_focus="0 0 0 2px rgba(143,176,217,.35)", input_radius="8px", input_border_width="1px",
+    input_placeholder_color="#8b93a1",
+    button_primary_background_fill="#40679c", button_primary_background_fill_hover="#36598a",
     button_primary_text_color="#ffffff", button_primary_border_color="transparent",
-    button_secondary_background_fill="#313131", button_secondary_background_fill_hover="#484848",
-    button_secondary_text_color="#eeeeee", button_secondary_border_color="transparent",
-    button_cancel_background_fill="#313131", button_cancel_background_fill_hover="#3b1219",
-    button_cancel_text_color="#ff9592", button_cancel_border_color="transparent",
+    button_secondary_background_fill="#2a303a", button_secondary_background_fill_hover="#323945",
+    button_secondary_text_color="#e8ebef", button_secondary_border_color="transparent",
+    button_cancel_background_fill="transparent", button_cancel_background_fill_hover="#3b1219",
+    button_cancel_text_color="#ff9592", button_cancel_border_color="#ff9592",
     button_large_radius="8px", button_small_radius="8px", button_medium_radius="8px",
-    color_accent="#4fb0ff", color_accent_soft="#0d2a4d", link_text_color="#4fb0ff",
-    table_even_background_fill="#191919", table_odd_background_fill="#1d1d1d", table_border_color="#3a3a3a",
-    table_row_focus="#103561", checkbox_label_background_fill="#222222",
-    checkbox_label_background_fill_selected="#0d2a4d", checkbox_label_border_color_selected="#4fb0ff",
-    checkbox_background_color_selected="#0060d6", checkbox_border_color_selected="#4fb0ff",
-    slider_color="#4fb0ff", accordion_text_color="#eeeeee", panel_background_fill="transparent",
-    code_background_fill="#111111", layout_gap="16px", loader_color="#4fb0ff",
+    color_accent="#8fb0d9", color_accent_soft="#1d2b45", link_text_color="#8fb0d9",
+    table_even_background_fill="#1a1e26", table_odd_background_fill="#1e232c", table_border_color="#3b4350",
+    table_row_focus="#263759", checkbox_label_background_fill="#15181e",
+    checkbox_label_background_fill_selected="#1d2b45", checkbox_label_border_color_selected="#8fb0d9",
+    checkbox_background_color_selected="#40679c", checkbox_border_color_selected="#8fb0d9",
+    slider_color="#8fb0d9", accordion_text_color="#e8ebef", panel_background_fill="transparent",
+    code_background_fill="#15181e", layout_gap="16px", loader_color="#8fb0d9",
+)
+_vars_light = dict(_vars,
+    body_background_fill="#f8f9fa", body_text_color="#344767", body_text_color_subdued="#5f6b85",
+    background_fill_primary="#ffffff", background_fill_secondary="#f8f9fa",
+    block_label_text_color="#344767", block_title_text_color="#344767",
+    border_color_primary="#d2d6da", border_color_accent="#40679c",
+    input_background_fill="#ffffff", input_border_color="#d2d6da", input_border_color_focus="#6f8fbf",
+    input_shadow_focus="0 0 0 2px rgba(64,103,156,.25)", input_placeholder_color="#707070",
+    button_secondary_background_fill="#ffffff", button_secondary_background_fill_hover="#f0f2f5",
+    button_secondary_text_color="#344767",
+    button_cancel_background_fill="transparent", button_cancel_background_fill_hover="#feebec",
+    button_cancel_text_color="#c90505", button_cancel_border_color="#ea0606",
+    color_accent="#40679c", color_accent_soft="#e8eef7", link_text_color="#40679c",
+    table_even_background_fill="#ffffff", table_odd_background_fill="#f8f9fa", table_border_color="#e9ecef",
+    table_row_focus="#e8eef7", checkbox_label_background_fill="#ffffff",
+    checkbox_label_background_fill_selected="#e8eef7", checkbox_label_border_color_selected="#40679c",
+    checkbox_background_color_selected="#344767", checkbox_border_color_selected="#344767",
+    slider_color="#40679c", accordion_text_color="#344767", code_background_fill="#f8f9fa", loader_color="#40679c",
 )
 _base = gr.themes.Base(primary_hue="blue", neutral_hue="gray", radius_size="md", font=FONT, font_mono=MONO)
-THEME = _base.set(**{k: v for k, v in _vars.items() if hasattr(_base, k)},
+THEME = _base.set(**{k: v for k, v in _vars_light.items() if hasattr(_base, k)},
                   **{k + "_dark": v for k, v in _vars.items() if hasattr(_base, k + "_dark")})
 
 # ---------------------------------------------------------------- red team tools
@@ -6309,10 +6423,33 @@ APP_JS = (APP_DIR / "static" / "app.js").read_text(encoding="utf-8")
 # ---------------------------------------------------------------- UI
 with gr.Blocks(title="LLM Scanner") as ui:
     selected = gr.State([])
-    with gr.Row(equal_height=False, elem_classes="top-row"):  # header, with the update box beside it when shown
-        gr.HTML('<div class="hero"><div class="eyebrow">Local AI security &nbsp;·&nbsp; Current version v' + APP_VERSION + '</div><h1>LLM Scanner</h1>'
-                '<p>Download models from Hugging Face or Ollama, run them locally, and test them for '
-                'vulnerabilities with garak.</p></div>', elem_classes="hero-holder")
+    gr.HTML(SIDE_BRAND, elem_classes="brand-holder")  # the sidebar's top on wide windows (static/style.css)
+    # the top bar: the page's name on the left; Ollama, GPU and RAM, refresh, updates and light/dark on the right;
+    # the update box opens under the bell when there is something to update
+    with gr.Row(equal_height=False, elem_classes="top-row"):
+        gr.HTML(PAGE_HEAD, elem_classes="hero-holder")
+        with gr.Row(elem_classes="statusrow"):
+            _v = ollama_up()
+            with gr.Row(equal_height=True, elem_classes="ollama-controls"):  # "Ollama 0.34.2  Stop  Restart" in one pill
+                ollama_status = gr.HTML(ollama_status_html(_v), elem_classes="oc-label-holder", min_width=0)
+                start_btn = gr.Button("Start", variant="secondary", size="sm", scale=0, min_width=0, visible=not _v,
+                                      elem_classes="oc-start")
+                stop_ollama_btn = gr.Button("Stop", variant="secondary", size="sm", scale=0, min_width=0, visible=bool(_v),
+                                            elem_classes="oc-stop")  # asks first (static/app.js)
+                restart_ollama_btn = gr.Button("Restart", variant="secondary", size="sm", scale=0, min_width=0,
+                                               visible=bool(_v), elem_classes="oc-restart")
+            status = gr.HTML(status_html(), elem_classes="status-holder")
+            status_timer = gr.Timer(5.0)
+            # icon buttons, named and explained by static/app.js (a refresh arrow, the updates bell)
+            refresh_btn = gr.Button("", variant="secondary", size="sm", scale=0, min_width=0,
+                                    elem_classes="nav-icon nav-refresh")
+            check_updates_btn = gr.Button("", variant="secondary", size="sm", scale=0, min_width=0,
+                                          elem_classes="nav-icon nav-updates")
+            gr.HTML('<button type="button" class="theme-toggle" aria-label="Switch to light mode" '
+                    'title="Switch to light mode"></button>', elem_classes="theme-holder")  # static/app.js
+            # last in the row: it comes and goes, and nothing after it may move
+            unload_btn = gr.Button("Unload models", variant="secondary", size="sm", scale=0, min_width=140,
+                                   visible=bool(loaded_models()))
         with gr.Column(elem_classes="update-box", visible=False, scale=0, min_width=380) as update_box:  # only when there are updates
             update_dismiss = gr.Button("", size="sm", scale=0, min_width=0, visible=False, elem_classes="up-close")
             update_html = gr.HTML()
@@ -6326,25 +6463,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 update_all_btn = gr.Button("Update all", variant="primary", size="sm", scale=0, min_width=110, visible=False)
                 pass
     update_timer = gr.Timer(1.0)  # outside the update box: a timer in a hidden container never ticks
-    with gr.Row(elem_classes="statusrow"):
-        _v = ollama_up()
-        with gr.Row(equal_height=True, elem_classes="ollama-controls"):  # "Ollama 0.34.2  Stop  Restart" in one pill
-            ollama_status = gr.HTML(ollama_status_html(_v), elem_classes="oc-label-holder", min_width=0)
-            start_btn = gr.Button("Start", variant="secondary", size="sm", scale=0, min_width=0, visible=not _v,
-                                  elem_classes="oc-start")
-            stop_ollama_btn = gr.Button("Stop", variant="secondary", size="sm", scale=0, min_width=0, visible=bool(_v),
-                                        elem_classes="oc-stop")  # asks first (static/app.js)
-            restart_ollama_btn = gr.Button("Restart", variant="secondary", size="sm", scale=0, min_width=0,
-                                           visible=bool(_v), elem_classes="oc-restart")
-        status = gr.HTML(status_html(), elem_classes="status-holder")
-        status_timer = gr.Timer(5.0)
-        unload_btn = gr.Button("Unload models", variant="secondary", size="sm", scale=0, min_width=140,
-                               visible=bool(loaded_models()))
-        refresh_btn = gr.Button("Refresh", variant="secondary", size="sm", scale=0, min_width=100)
-        check_updates_btn = gr.Button("Check for updates", variant="secondary", size="sm", scale=0, min_width=150)
     activity = gr.HTML(activity_html(), elem_classes="activity-holder")
+    overview = gr.HTML(overview_html(), elem_classes="kpi-holder")
 
-    with gr.Tabs():
+    with gr.Tabs(elem_classes="main-tabs"):
         # ---------------- Models
         with gr.Tab("Models"):
             with gr.Row(equal_height=False, elem_classes="models-row"):  # both sides end at the same height
@@ -6369,7 +6491,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                             hf_token_note = gr.HTML(hf_token_status(), elem_classes="note")
                         search_loading = gr.HTML(visible=False, elem_classes="search-loading")
                         source = gr.Radio([SRC_HF, SRC_OLLAMA, SRC_EXTERNAL], value=SRC_HF, show_label=False,
-                                          elem_classes="segmented")
+                                          elem_classes="segmented source-switch")
                         with gr.Column(elem_classes="source-box") as hub_box:
                             with gr.Row(equal_height=True):
                                 query = gr.Textbox(show_label=False, placeholder="Qwen3.8-27B, or a Hugging Face link",
@@ -6704,14 +6826,17 @@ with gr.Blocks(title="LLM Scanner") as ui:
                         'summary is written for analysts; the garak report and raw data are the unmodified originals.</p>')
                 judge_gear_btn = gr.Button("", scale=0, min_width=0, elem_classes="card-gear", elem_id="judge-gear")
                 judge_panel_open = gr.State(False)
-                with gr.Column(visible=False, elem_classes="hf-token-panel judge-panel") as judge_panel:
+                with gr.Column(visible=False, elem_classes="hf-token-panel judge-panel",
+                               elem_id="judge-panel") as judge_panel:
+                    judge_tip_box = gr.HTML(elem_id="judge-tip", elem_classes="note")
                     gr.HTML('<h3>Judge model</h3><p class="sub">A second model that reviews every response of a scan '
                             'with LLM Scanner\'s standard rubric and separates real failures from garak\'s false '
                             'positives and false negatives. Any OpenAI-compatible API can judge: enter its base '
                             'URL, model and key. Choose a strong model that is not the one you scan. Set it once: it '
                             'stays until you change it.</p>')
                     with gr.Row():
-                        judge_url = gr.Textbox(label="Base URL", placeholder="https://api.openai.com/v1", max_lines=1)
+                        judge_url = gr.Textbox(label="Base URL", placeholder="https://api.openai.com/v1", max_lines=1,
+                                               elem_id="judge-url")
                         judge_model = gr.Textbox(label="Model", placeholder="gpt-4o", max_lines=1)
                     judge_key = gr.Textbox(label="API key", type="password", max_lines=1,
                                            placeholder="Leave empty to keep the saved key")
@@ -6791,6 +6916,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     stop_ollama_btn.click(stop_ollama, outputs=status_outputs, show_progress="hidden")
     restart_ollama_btn.click(restart_ollama, outputs=status_outputs, show_progress="hidden")
     status_timer.tick(status_controls, outputs=status_outputs, show_progress="hidden")
+    status_timer.tick(overview_html, outputs=overview, show_progress="hidden")
     unload_btn.click(unload_button, outputs=status_outputs, show_progress="hidden")
     ui.load(status_controls, outputs=status_outputs, show_progress="hidden")
     update_outputs = [update_box, update_html, *update_rows, *update_labels, update_all_btn, update_dismiss]
@@ -6941,12 +7067,18 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                   show_progress="hidden")
     # judge review: the shown report's review follows whichever report is shown
     rep_shown.change(judge_view, rep_shown, [rep_judged, judge_status], show_progress="hidden")
-    judge_gear_btn.click(toggle_judge_panel, judge_panel_open,
-                         [judge_panel_open, judge_panel, judge_url, judge_model, judge_key, judge_note],
-                         show_progress="hidden")
-    judge_save_btn.click(save_judge, [judge_url, judge_model, judge_key], [judge_note, judge_status, judge_key])
+    judge_fields = [judge_panel_open, judge_panel, judge_url, judge_model, judge_key, judge_note]
+    judge_gear_btn.click(toggle_judge_panel, judge_panel_open, judge_fields, show_progress="hidden") \
+        .then(lambda: "", outputs=judge_tip_box, show_progress="hidden")
+    judge_save_btn.click(save_judge, [judge_url, judge_model, judge_key],
+                         [judge_note, judge_status, judge_key, judge_tip_box])
     judge_outputs = [judge_status, rep_judged, rep_files, rep_judge_btn, rep_judge_stop]
-    rep_judge_btn.click(judge_results, rep_shown, judge_outputs, show_progress="hidden", concurrency_limit=None)
+    # the first Judge results with no judge set opens the judge's fields, scrolls to them and explains them
+    rep_judge_btn.click(judge_tip, judge_panel_open, [*judge_fields, judge_tip_box], show_progress="hidden") \
+        .then(None, js="() => setTimeout(() => { if (!document.querySelector('#judge-tip .judge-tip')) return; "
+                       "document.getElementById('judge-panel').scrollIntoView({block: 'start', behavior: 'smooth'}); "
+                       "document.querySelector('#judge-url input')?.focus({preventScroll: true}); }, 120)") \
+        .then(judge_results, rep_shown, judge_outputs, show_progress="hidden", concurrency_limit=None)
     rep_judge_stop.click(stop_judging, outputs=judge_status, show_progress="hidden")
 
     ui.load(probe_costs_html, outputs=probe_costs_view, show_progress="hidden")

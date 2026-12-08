@@ -2838,7 +2838,7 @@ class JudgeReview(TempDataTest):
         self.assertIn("No judge set yet", app.judge_setting_note())
         self.assertIn("No judge model is set", app.judge_status_html())
         with mock.patch.object(app.requests, "post", return_value=self.answering()) as post:
-            note, status, key = app.save_judge("https://judge.example.com/v1/", "judge-model", "jk-secret-12345")
+            note, status, key, tip = app.save_judge("https://judge.example.com/v1/", "judge-model", "jk-secret-12345")
         self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer jk-secret-12345")
         self.assertIn("Saved. Connected", note)
         self.assertEqual(key["value"], "", "the key box is emptied once saved")
@@ -2882,6 +2882,45 @@ class JudgeReview(TempDataTest):
         self.assertNotIn("temperature", body)
         self.assertNotIn("max_tokens", body)
         self.assertEqual(body["max_completion_tokens"], app.JUDGE_REASONING_TOKENS)
+
+    def test_overview_cards_show_models_newest_scan_and_judge(self):
+        stats = {"checks": 4, "failed": 1, "overall": "High", "asr": .25}
+        with mock.patch.object(app, "list_models", return_value=[{"name": "a"}, {"name": "b"}]), \
+                mock.patch.object(app.analyst_report, "summary_stats", return_value=stats):
+            page = app.overview_html()
+        self.assertIn('data-go="Models"', page)
+        self.assertIn(">2<", page)
+        self.assertIn("2 on this computer, 0 external", page)
+        self.assertIn("Newest: victim", page)
+        self.assertIn('kpi-v risk-high">High<', page, "the newest scan's risk, colored by severity")
+        self.assertIn("1 of 4 checks failing, 25% attack success", page)
+        self.assertIn("Not set", page)
+        self.set_judge()
+        with mock.patch.object(app, "list_models", return_value=[]):
+            page = app.overview_html()
+        self.assertIn("judge-model", page)
+        self.assertIn("at judge.example.com", page)
+        self.assertNotIn("jk-secret", page)
+        for f in app.GARAK_RUNS.iterdir():
+            f.unlink()
+        with mock.patch.object(app, "list_models", return_value=[]):
+            page = app.overview_html()
+        self.assertIn("None yet", page)
+        self.assertIn('data-go="Scan"', page)
+
+    def test_judge_results_without_a_judge_opens_its_fields_with_a_tip(self):
+        is_open, panel, url, model, key, note, tip = app.judge_tip(False)
+        self.assertTrue(is_open and panel["visible"])
+        self.assertIn("Set up the judge first", tip)
+        self.assertIn("Test and save", tip)
+        self.assertIn("No judge set yet", note)
+        self.assertIn("Enter it in the Judge model fields above", self.run_judge()[0])
+        with mock.patch.object(app.requests, "post", return_value=self.answering()):
+            note, status, key, tip = app.save_judge("https://judge.example.com/v1", "judge-model", "k")
+        self.assertEqual(tip, "", "the tip goes once the judge is saved")
+        self.assertIn("Click Judge results", note)
+        self.assertTrue(all(u == {"__type__": "update"} for u in app.judge_tip(False)),
+                        "with a judge set, Judge results leaves the fields alone")
 
     def test_without_a_judge_nothing_is_sent(self):
         sent = self.fake_judge()

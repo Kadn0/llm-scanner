@@ -320,7 +320,7 @@ class ShowReport(RunsTest):
     def test_show_report_escapes_the_summary_into_srcdoc(self):
         name = self.make_run("m_20260917-100000")
         summary, *_ = app.show_report(name)
-        self.assertTrue(summary.startswith('<iframe class="report dark" srcdoc="&lt;!doctype html&gt;'), summary[:80])
+        self.assertTrue(summary.startswith('<iframe class="report" srcdoc="&lt;!doctype html&gt;'), summary[:80])
         self.assertNotIn("<script>evil", summary)
 
     def test_show_report_for_an_empty_jsonl(self):

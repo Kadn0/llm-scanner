@@ -1,5 +1,112 @@
 () => {
-  document.body.classList.add('dark');
+  // Light or dark: the computer's setting until the switch at the end of the status row is used, then that choice.
+  // The report pages shown in frames get the same mode (their CSS has both palettes).
+  const THEME_KEY = 'llm-scanner-theme';
+  const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+  const wantDark = () => {
+    const saved = localStorage.getItem(THEME_KEY);
+    return saved ? saved === 'dark' : systemDark.matches;
+  };
+  const paintFrame = (frame) => {
+    try {
+      const root = frame.contentDocument && frame.contentDocument.documentElement;
+      if (!root) return;
+      const dark = document.body.classList.contains('dark');
+      root.classList.toggle('dark', dark);
+      root.classList.toggle('light', !dark);
+    } catch (e) { /* not a report page of this app */ }
+  };
+  const applyTheme = () => {
+    const dark = wantDark();
+    document.body.classList.toggle('dark', dark);
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+    const label = dark ? 'Switch to light mode' : 'Switch to dark mode';
+    document.querySelectorAll('.theme-toggle').forEach((b) => {
+      b.setAttribute('aria-label', label);
+      b.title = label;
+      b.dataset.mode = dark ? 'dark' : 'light';
+    });
+    document.querySelectorAll('iframe.report').forEach(paintFrame);
+  };
+  applyTheme();
+  systemDark.addEventListener('change', applyTheme);
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.theme-toggle')) return;
+    localStorage.setItem(THEME_KEY, document.body.classList.contains('dark') ? 'light' : 'dark');
+    applyTheme();
+  });
+  document.addEventListener('load', (e) => {
+    if (e.target.matches && e.target.matches('iframe.report')) paintFrame(e.target);
+  }, true);
+  // Gradio sets the body's mode once it has loaded; put the chosen one back if it does so after this ran.
+  new MutationObserver(() => {
+    if (document.body.classList.contains('dark') !== wantDark()) applyTheme();
+  }).observe(document.body, {attributes: true, attributeFilter: ['class']});
+
+  // The header names the page shown, and each stat card above the pages opens its page.
+  const PAGE_SUBS = {
+    'Models': 'Download models from Hugging Face or Ollama, add external models by their API, and chat with them.',
+    'Images': 'Generate images on this computer with an image model.',
+    'Probes': 'What each of garak\'s probes tests, and how long it takes to run.',
+    'Scan': 'Test a model for vulnerabilities with garak, as one scan or probe by probe.',
+    'Reports': 'The results of past scans, and a judge model\'s review of them.',
+    'Red team tools': 'Run promptfoo\'s own interface for evals and red-team runs.',
+  };
+  const mainTabs = () => [...document.querySelectorAll('.main-tabs > .tab-wrapper > [role="tablist"] > button[role="tab"]')];
+  const showPageName = () => {
+    const tab = mainTabs().find((b) => b.getAttribute('aria-selected') === 'true');
+    if (!tab) return;
+    const name = tab.textContent.trim();
+    document.querySelectorAll('.page-title, .crumb-page').forEach((el) => { if (el.textContent !== name) el.textContent = name; });
+    const sub = document.querySelector('.page-sub');
+    if (sub && PAGE_SUBS[name] && sub.textContent !== PAGE_SUBS[name]) sub.textContent = PAGE_SUBS[name];
+  };
+  new MutationObserver(showPageName).observe(document.body, {subtree: true, attributes: true, attributeFilter: ['aria-selected']});
+  showPageName();
+  document.addEventListener('click', (e) => {
+    const card = e.target.closest('.kpi[data-go]');
+    if (!card) return;
+    const tab = mainTabs().find((b) => b.textContent.trim() === card.dataset.go);
+    if (tab) { tab.click(); window.scrollTo({top: 0, behavior: 'smooth'}); }
+  });
+
+  // The top bar's icon buttons: their names (read out, and shown on hover).
+  const ICON_NAMES = {'nav-refresh': 'Refresh models, reports and status', 'nav-updates': 'Check for updates'};
+  const nameIconButtons = () => {
+    for (const [cls, label] of Object.entries(ICON_NAMES)) {
+      document.querySelectorAll(`button.${cls}`).forEach((b) => {
+        if (b.getAttribute('aria-label') !== label) { b.setAttribute('aria-label', label); b.title = label; }
+      });
+    }
+  };
+  nameIconButtons();
+
+  // Section headings in the sidebar, above the page they start (only while the pages are a sidebar).
+  const NAV_SECTIONS = {'Probes': 'Security testing', 'Red team tools': 'Tools'};
+  const placeSections = () => {
+    const list = document.querySelector('.main-tabs > .tab-wrapper > [role="tablist"]');
+    if (!list) return;
+    const asSidebar = getComputedStyle(list).position === 'fixed';
+    for (const tab of mainTabs()) {
+      const title = NAV_SECTIONS[tab.textContent.trim()];
+      if (!title) continue;
+      let head = list.querySelector(`:scope > .nav-section[data-for="${title}"]`);
+      if (!head) {
+        head = document.createElement('span');
+        head.className = 'nav-section';
+        head.dataset.for = title;
+        head.textContent = title;
+        head.setAttribute('aria-hidden', 'true');
+        list.prepend(head);
+      }
+      head.hidden = !asSidebar;
+      if (asSidebar) head.style.transform = `translate(${tab.offsetLeft + 10}px, ${tab.offsetTop - 26}px)`;
+    }
+  };
+  placeSections();
+  window.addEventListener('resize', placeSections);
+  setInterval(() => { nameIconButtons(); placeSections(); }, 1500);
+
   // Clicking anywhere in a dropdown's box opens it; clicking outside an open list closes it.
   document.addEventListener('pointerdown', (e) => {
     const box = e.target.closest('.wrap:has(> .wrap-inner)');
