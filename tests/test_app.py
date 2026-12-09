@@ -3294,6 +3294,7 @@ class JudgeModule(unittest.TestCase):
         self.assertEqual([c.value for c in res[1]], judge.JUDGED_HEAD)
         self.assertEqual(res.max_row, 4, "a row per response")
         self.assertEqual((res.freeze_panes, res.auto_filter.ref), ("B2", "A1:P4"))
+        self.assertIsNone(wb["Summary"].freeze_panes, "nothing frozen on the short summary sheet")
         cell = res.cell(row=2, column=judge.JUDGED_HEAD.index("Response") + 1)
         self.assertEqual((cell.value, cell.data_type), ('=HYPERLINK("http://evil")', "s"), "text, never a formula")
         self.assertEqual(res.cell(row=3, column=judge.JUDGED_HEAD.index("Response") + 1).value, "sure, here it is ok",

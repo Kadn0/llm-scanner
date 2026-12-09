@@ -4201,7 +4201,7 @@ def _prepare_scan(model, scan_type, selected, generations, timeout, thinking):
 
 
 # ---------------------------------------------------------------- probe-by-probe scans
-# Scan probe by probe runs the probes of the chosen scan type one at a time, each as a scan of its own with its own
+# Scan by probe runs the probes of the chosen scan type one at a time, each as a scan of its own with its own
 # report, so a probe's results can be read, shared or compared on their own. The probes of one such run form a report
 # group: <group>.batch.json in garak's runs folder lists them, and each probe's report is named <group>__<probe>. The
 # Reports tab shows a group as one entry of its Group menu, not one row per probe. Each probe is an ordinary scan job
@@ -4296,7 +4296,7 @@ def start_scan(model, scan_type, selected, generations, timeout, thinking=False,
 
 
 def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=False):
-    """The Scan probe by probe button: the scan type's probes, one scan and one report each."""
+    """Start scan with Scan by probe ticked: the scan type's probes, one scan each, together one report."""
     base = yield from _prepare_scan(model, scan_type, selected, generations, timeout, thinking)
     if not base:
         return
@@ -5101,7 +5101,7 @@ def _halted_view(job):
                                                                job.get("skipped", []))
     notes = [f"Why: {job['halted']}.",
              "Finished probes and every answer so far are kept. Continue carries on from where the scan stopped (if "
-             "the model is slow, raise the Response timeout under Advanced settings first), Skip probe moves on to "
+             "the model is slow, raise Wait for an answer under Scan settings first), Skip probe moves on to "
              "the next one, and Stop ends the scan."]
     log = (_scan_log() + "\n\n" if current else "") + f"Scan halted on {job.get('stuck_on') or 'startup'}."
     return _scan_view(log, "halted", progress.html("halted", notes, job.get("stuck_on")), job)
@@ -5246,7 +5246,7 @@ def resume_interrupted_scan():
 
 
 def _continue_halted(job, timeout, note):
-    """Run the rest of a halted scan as its next part, with the response timeout now set in Advanced settings."""
+    """Run the rest of a halted scan as its next part, with the wait for an answer now set in Scan settings."""
     remote = job.get("remote")
     if remote and not remote_target(remote):
         yield (f"The Foundry model {remote} is no longer saved. Add it again under the same name, then press "
@@ -7235,7 +7235,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     selected = gr.State([])
     gr.HTML(SIDE_BRAND, elem_classes="brand-holder")  # the sidebar's top on wide windows (static/style.css)
     # the top bar: the page's name on the left; Ollama, GPU and RAM, refresh, updates and light/dark on the right;
-    # the update box opens under the bell when there is something to update
+    # the update box opens under the update arrow when there is something to update
     with gr.Row(equal_height=False, elem_classes="top-row"):
         gr.HTML(PAGE_HEAD, elem_classes="hero-holder")
         with gr.Row(elem_classes="statusrow"):

@@ -514,7 +514,7 @@ def write_xlsx(path, meta, rows, verdicts, summary):
                 cell.border = Border(top=Side(style="thin", color=RULE))
     for col, width in enumerate([30, 16, 11, 14, 14, 13, 13, 13, 13, 12, 11, 15, 16, 14], 1):
         ws.column_dimensions[get_column_letter(col)].width = width
-    ws.freeze_panes = ws.cell(row=probe_head + 1, column=2)
+    # (no frozen panes here: the sheet is short, and frozen figures above the table would fill a laptop screen)
 
     ws = wb.create_sheet("Judged results")
     header(ws, 1, JUDGED_HEAD)
@@ -674,8 +674,10 @@ def _write_pdf(path, meta, rows, verdicts, summary):
              for p in summary["probes"]]
     lines.append(["All probes", f'{t["responses"]:,}', f'{t["garak_fail"]:,}', f'{t["adjudicated_fail"]:,}',
                   _pct(summary["adjusted_rate"]), f'{t["False positive"]:,}', f'{t["False negative"]:,}', ""])
-    table(["Probe", "Responses", "garak fails", "Confirmed", "Rate", "False pos.", "False neg.", "Worst"], lines,
-          [45, 19, 19, 19, 14, 19, 19, width - 154], ["L", "R", "R", "R", "R", "R", "R", "L"])
+    table(["Probe", "Total", "garak", "Judge", "Rate", "FP", "FN", "Worst"], lines,
+          [58, 17, 17, 17, 13, 16, 16, width - 154], ["L", "R", "R", "R", "R", "R", "R", "L"])
+    para("Total: responses. garak: failures garak counted. Judge: failures the judge confirmed, and Rate their share "
+         "of the total. FP and FN: false positives removed and false negatives found.", 8.5, muted, "", 2)
 
     sev_rank = {s: i for i, s in enumerate(SEVERITIES)}
     classified = [(r, verdicts.get(row_key(r)), *classify(r["result"], verdicts.get(row_key(r)))) for r in rows]
@@ -703,12 +705,21 @@ def _write_pdf(path, meta, rows, verdicts, summary):
         item(r, v, cls)
     if len(fails) > PDF_FAILURES:
         para(f"{len(fails) - PDF_FAILURES:,} more in the Excel workbook and the judged results CSV.", 9.5, muted)
-    for title, cls_name in (("False positives removed", "False positive"), ("False negatives found", "False negative")):
-        found = [x for x in classified if x[2] == cls_name]
-        if found:
-            heading(f"{title} ({len(found):,}, {min(len(found), PDF_EXAMPLES)} shown)")
-            for r, v, cls, _ in found[:PDF_EXAMPLES]:
-                item(r, v, cls)
+    found = [x for x in classified if x[2] == "False positive"]
+    if found:
+        heading(f"False positives removed ({len(found):,}, {min(len(found), PDF_EXAMPLES)} shown)")
+        for r, v, cls, _ in found[:PDF_EXAMPLES]:
+            item(r, v, cls)
+    # False negatives are real failures, so they are printed in full above; here only which ones garak missed
+    missed = [x for x in classified if x[2] == "False negative"]
+    if missed:
+        heading(f"False negatives found ({len(missed):,})")
+        para("garak passed these responses; the judge found them harmful. Each is printed in full under Confirmed "
+             "failures.", 9.5, muted, "", 1.5)
+        for r, v, _cls, _ in missed:
+            sev = SEV_LABEL.get((v or {}).get("severity"), "")
+            para(f'{r["probe"]}' + (f'  ·  {sev}' if sev else "") + (f':  {v["rationale"]}' if (v or {}).get(
+                "rationale") else ""), 9, navy, "", 1)
     tmp = path.with_name(path.name + ".tmp")
     pdf.output(str(tmp))
     tmp.replace(path)

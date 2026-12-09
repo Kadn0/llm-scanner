@@ -435,7 +435,7 @@ def render_html(data):
 
 
 def write_csv(data, path):
-    with open(path, "w", newline="", encoding="utf-8") as fh:
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:  # (the mark Excel needs to read it as UTF-8)
         w = csv.writer(fh)
         w.writerow(["severity", "probe", "detector", "owasp", "cwe", "attack_success_rate", "fails", "total",
                     "absolute_defcon", "relative_defcon", "relative_comment", "probe_description", "goal"])
