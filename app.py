@@ -953,10 +953,22 @@ def is_anthropic(url):
     return urllib.parse.urlsplit(str(url or "")).path.rstrip("/").endswith("/anthropic")
 
 
+AZURE_DEPLOYMENT_URI = re.compile(r"(https?://[^/?#]+)/openai/deployments/([^/?#]+)(?:/[^?#]*)?(?:\?[^#]*)?$")
+
+
+def foundry_deployment(url):
+    """(base URL, deployment name) for a Target URI Foundry shows for a GPT deployment, in the older form
+    https://<resource>.../openai/deployments/<name>/chat/completions?api-version=...: the same models answer at the
+    resource's OpenAI-compatible address, https://<resource>.../openai/v1. (None, None) for any other address."""
+    m = AZURE_DEPLOYMENT_URI.match(str(url or "").strip())
+    return (m[1] + "/openai/v1", urllib.parse.unquote(m[2])) if m else (None, None)
+
+
 def normalize_base_url(url):
     """(base URL, problem): the API's base URL as the OpenAI client wants it (it adds /chat/completions itself), or
-    for Claude on Foundry the .../anthropic address (Messages requests go to .../anthropic/v1/messages)."""
-    url = str(url or "").strip().rstrip("/")
+    for Claude on Foundry the .../anthropic address (Messages requests go to .../anthropic/v1/messages). A Foundry
+    Target URI of the older deployment form becomes its resource's /openai/v1 address."""
+    url = foundry_deployment(url)[0] or str(url or "").strip().rstrip("/")
     for tail in ("/chat/completions", "/completions", "/v1/messages", "/messages"):
         url = url.removesuffix(tail)
     if url.endswith("/anthropic/v1"):
@@ -1099,7 +1111,7 @@ def check_remote(target, timeout=60):
 
 def remote_choices():
     """(label, value) entries for the Scan tab's model menu."""
-    return [(f"{name}   (external: {t['model']} at {_host(t['url'])})", REMOTE_PREFIX + name)
+    return [(f"{name}   (Foundry: {t['model']} at {_host(t['url'])})", REMOTE_PREFIX + name)
             for name, t in sorted(remote_targets().items(), key=lambda kv: kv[0].lower())]
 
 
@@ -1110,6 +1122,7 @@ def test_service(url, model, key, old=None):
     refuse still applies when the address and model are unchanged."""
     old = old or {}
     model, key = str(model or "").strip(), str(key or "").strip()
+    model = model or (foundry_deployment(url)[1] or "")  # (a pasted Target URI names its deployment)
     url, problem = normalize_base_url(url)
     if problem:
         return None, problem, "", ""
@@ -1135,11 +1148,11 @@ def _service_name_problem(name, taken=()):
     return ""
 
 
-SRC_EXTERNAL = "External"
+SRC_EXTERNAL = "Foundry"  # models reached by their API: Microsoft Foundry deployments, or any OpenAI-compatible API
 
 
 def add_external(name, url, model, key):
-    """Models tab, External: test the model and add it only if the service answers. A name that is already saved
+    """Models tab, Foundry: test the model and add it only if the service answers. A name that is already saved
     updates that model (a new key, address or model name), keeping its saved key when the key box is empty.
     Outputs: the four boxes, the note under them, and the models list's version (so the Chat models list shows it)."""
     name = str(name or "").strip()
@@ -1199,7 +1212,7 @@ def model_candidates(text):
 
 
 def multi_add(url, key, text):
-    """Models tab, External, Multi add: test every model name in the pasted text on the base URL and key entered
+    """Models tab, Foundry, Multi add: test every model name in the pasted text on the base URL and key entered
     above and add the ones that answer. Streams (note, models list version)."""
     base, problem = normalize_base_url(url)
     if problem:
@@ -1263,7 +1276,7 @@ def toggle_multi_add(is_open):
     return not is_open, gr.update(visible=not is_open)
 
 
-EXTERNAL_ICON = ('<span class="src-icon ext" title="External" aria-label="External"><svg viewBox="0 0 24 24" '
+EXTERNAL_ICON = ('<span class="src-icon ext" title="Foundry" aria-label="Foundry"><svg viewBox="0 0 24 24" '
                  'aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
                  'stroke-linejoin="round"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z"/>'
                  '</svg></span>')
@@ -1274,7 +1287,7 @@ def external_row_html(name, t):
     added = time.strftime("%Y-%m-%d", time.localtime(t["added"])) if t.get("added") else ""
     first = (f'<span class="mt-model">{EXTERNAL_ICON}<span class="mt-model-name">{html.escape(name)}</span>'
              f'<span class="mt-ext">{html.escape(t["model"])} at {html.escape(_host(t["url"]))}</span></span>')
-    cells = [first, "External", "", "", html.escape(added)]
+    cells = [first, "Foundry", "", "", html.escape(added)]
     return "".join(f'<div class="mt-cell">{c}</div>' for c in cells)
 
 
@@ -3025,7 +3038,7 @@ def gallery_html():
     files = sorted(IMAGES_DIR.glob("*.png"), key=lambda p: p.stat().st_mtime, reverse=True)[:120] \
         if IMAGES_DIR.exists() else []
     if not files:
-        return '<div class="gallery-empty">No images yet. Generate one above.</div>'
+        return '<div class="gallery-empty">No images yet.</div>'
     tiles = []
     for f in files:
         try:
@@ -3043,6 +3056,45 @@ def gallery_html():
             f'<button type="button" class="g-del" title="Delete" aria-label="Delete" data-name="{html.escape(f.name)}">'
             f'</button></div></div>')
     return f'<div class="g-grid">{"".join(tiles)}</div>'
+
+
+IMAGE_FEED_MAX = 40  # images the Image mode's history shows; the gallery beside it lists the rest
+
+
+def image_feed_html():
+    """The Image mode's history, like a chat: each prompt, then the image it made, oldest first so the newest sits
+    above the prompt box. Expand and delete are handled in static/app.js."""
+    files = sorted(IMAGES_DIR.glob("*.png"), key=lambda p: p.stat().st_mtime)[-IMAGE_FEED_MAX:] \
+        if IMAGES_DIR.exists() else []
+    if not files:
+        return ('<div class="image-feed empty-feed"><p>Describe an image in the box below and click Generate. '
+                'It runs on this computer.</p></div>')
+    items = []
+    for f in files:
+        try:
+            meta = json.loads(f.with_suffix(".json").read_text(encoding="utf-8"))
+            prompt = meta.get("prompt", "")
+            detail = (f"{meta['model']} · {meta['width']} x {meta['height']} · {meta['steps']} steps · "
+                      f"seed {meta['seed']} · {meta['seconds']} s")
+        except Exception:  # an image whose settings file is missing or unreadable is still shown
+            prompt, detail = "", f.name
+        src = html.escape(f"/gradio_api/file={f}")
+        items.append(
+            f'<div class="if-item" id="img-{html.escape(f.stem)}">'
+            + (f'<div class="if-prompt">{html.escape(prompt)}</div>' if prompt else "")
+            + f'<figure class="if-image"><img src="{src}" alt="{html.escape(prompt)}" loading="lazy">'
+            f'<figcaption><span>{html.escape(detail)}</span><span class="if-actions"><button type="button" '
+            f'class="g-expand" title="Expand" aria-label="Expand" data-src="{src}" data-prompt="{html.escape(prompt)}" '
+            f'data-detail="{html.escape(detail)}"></button><button type="button" class="g-del" title="Delete" '
+            f'aria-label="Delete" data-name="{html.escape(f.name)}"></button></span></figcaption></figure></div>')
+    return f'<div class="image-feed">{"".join(items)}</div>'
+
+
+def chat_mode_changed(mode):
+    """The chat panel's switch: Chat shows the conversation and its list, Image the image history and the gallery."""
+    image = mode == "Image"
+    return (gr.update(visible=not image), gr.update(visible=not image), gr.update(visible=image),
+            gr.update(visible=image))
 
 
 def image_progress_html(title, pct, meta, state="running"):
@@ -3673,7 +3725,7 @@ def model_hint(name):
         t = remote_target(remote)
         if not t:
             return f"**{remote} is no longer saved.** Add it again on the Models tab, under Add a model.", gr.update()
-        return (f"External service: {t['model']} at {_host(t['url'])}. Before the scan starts, one request checks "
+        return (f"Foundry model: {t['model']} at {_host(t['url'])}. Before the scan starts, one request checks "
                 "that the service accepts garak's requests. Its usage charges and rate limits apply to every prompt "
                 "the scan sends; \"Let reasoning models think\" has no effect here."), gr.update(value=REMOTE_TIMEOUT)
     problem = next((load_problem(m) for m in list_models() if m["name"] == name), "")
@@ -4422,7 +4474,7 @@ def _launch_scan(job, note=""):
                 job["refused"] = job.get("refused", 0) + 1
             elif KEY_REFUSED.match(line):  # a retry can't help: halt before garak's exit is taken for a crash
                 _scan_stuck(f"the service refused the API key or access to the model ({line.split(': ', 3)[-1]}). "
-                            "Correct the key on the Models tab (Add a model, External: the same name with the new key, "
+                            "Correct the key on the Models tab (Add a model, Foundry: the same name with the new key, "
                             "then Test and add), then press Continue",
                             halt_now=True)
             else:
@@ -4890,7 +4942,7 @@ def resume_interrupted_scan():
             return
         _end_orphaned_garak(job)
         if job.get("remote") and not remote_target(job["remote"]):
-            _halt_job(job, f"the external service {job['remote']} is no longer saved. Add it again under the same "
+            _halt_job(job, f"the Foundry model {job['remote']} is no longer saved. Add it again under the same "
                            "name and press Continue, or press Stop to end the scan")
             return
         deadline = time.time() + OLLAMA_WAIT_SECS
@@ -4938,7 +4990,7 @@ def _continue_halted(job, timeout, note):
     """Run the rest of a halted scan as its next part, with the response timeout now set in Advanced settings."""
     remote = job.get("remote")
     if remote and not remote_target(remote):
-        yield (f"The external service {remote} is no longer saved. Add it again under the same name, then press "
+        yield (f"The Foundry model {remote} is no longer saved. Add it again under the same name, then press "
                "Continue."), *_UNCHANGED
         return
     if not remote and not ollama_up():
@@ -5099,7 +5151,10 @@ def judge_target():
 
 
 def _judge_label(name, t):
-    return f"{name} ({t['model']} at {_host(t['url'])})"
+    """How the judge is named in its reviews: the model and where it runs (and, for a judge chosen among the
+    services saved by an older version, that service's name)."""
+    where = f"{t['model']} at {_host(t['url'])}"
+    return where if name == "Judge" else f"{name} ({where})"
 
 
 def judge_setting_note():
@@ -5156,7 +5211,8 @@ def _judge_files(name):
     prefix = jsonl.name[:-len(".report.jsonl")]
     return {"jsonl": jsonl, "cache": jsonl.with_name(prefix + ".judge.jsonl"),
             "csv": jsonl.with_name(prefix + ".judged.csv"), "summary": jsonl.with_name(prefix + ".judged-summary.csv"),
-            "html": jsonl.with_name(prefix + ".judged.html")}
+            "html": jsonl.with_name(prefix + ".judged.html"), "xlsx": jsonl.with_name(prefix + ".judged.xlsx"),
+            "pdf": jsonl.with_name(prefix + ".judged.pdf")}
 
 
 def _judge_body(target, messages):
@@ -5335,6 +5391,11 @@ def _write_judge_review(name, rows, verdicts, info, svc, target, version):
     tmp = files["html"].with_name(files["html"].name + ".tmp")
     tmp.write_text(judge.render_html(meta, rows, verdicts, summary), encoding="utf-8")
     tmp.replace(files["html"])
+    for write, where in ((judge.write_xlsx, files["xlsx"]), (judge.write_pdf, files["pdf"])):
+        try:
+            write(where, meta, rows, verdicts, summary)
+        except Exception as e:  # (the CSVs and the page are written; a workbook or PDF that fails must not lose them)
+            print(f"Could not write {where.name}: {type(e).__name__}: {e}", flush=True)
 
 
 def _judging():
@@ -5974,7 +6035,8 @@ def show_report(name, which=RAW_FULL):
     files = [str(paths[k]) for k in ("analyst", "csv") if paths[k].exists()] + [str(f) for f in parts if f.exists()]
     files += [str(paths[k]) for k in ("jsonl", "table", "txt", "hitlog", "hits") if paths[k].exists()]
     prefix = paths["jsonl"].name[:-len(".report.jsonl")]
-    files += [str(f) for f in (GARAK_RUNS / f"{prefix}.judged.csv", GARAK_RUNS / f"{prefix}.judged-summary.csv",
+    files += [str(f) for f in (GARAK_RUNS / f"{prefix}.judged.xlsx", GARAK_RUNS / f"{prefix}.judged.pdf",
+                               GARAK_RUNS / f"{prefix}.judged.csv", GARAK_RUNS / f"{prefix}.judged-summary.csv",
                                GARAK_RUNS / f"{prefix}.judged.html") if f.exists()]
     return summary, garak_view, read_raw(name, which), files
 
@@ -6121,8 +6183,8 @@ def _kpi(page, label, value, sub, icon, value_class="", action=""):
 
 def overview_html():
     local, external = len(list_models()), len(remote_targets())
-    parts = [_kpi("Models", "Chat models", f"{local + external:,}",
-                  f"{local:,} on this computer, {external:,} external", "i-models")]
+    parts = [_kpi("Models", "Models", f"{local + external:,}",
+                  f"{external:,} on Foundry, {local:,} on this computer", "i-models")]
     listed = reports("*")
     if listed:
         label, name = listed[0]
@@ -6151,8 +6213,8 @@ def overview_html():
 # version (on narrow windows it is the first line of the page).
 PAGE_HEAD = ('<div class="hero"><div class="crumbs">Pages <span aria-hidden="true">/</span> '
              '<span class="crumb-page">Models</span></div><h1 class="page-title">Models</h1>'
-             '<p class="page-sub">Download models from Hugging Face or Ollama, add external models by their API, and '
-             'chat with them.</p></div>')
+             '<p class="page-sub">Add your Foundry deployments, download models to run here, chat with them and '
+             'make images.</p></div>')
 try:
     _ICON_SVG = re.sub(r"<\?xml[^>]*>", "", (APP_DIR / "static/icon.svg").read_text(encoding="utf-8"))
 except OSError:
@@ -6657,7 +6719,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 with gr.Column(scale=2, min_width=480, elem_classes="models-left"):
                     with gr.Column(elem_classes="card add-model-card"):
                         gr.HTML('<h2>Add a model</h2><p class="sub">Search Hugging Face or the Ollama library by name or link, or '
-                                'connect an external model by its API.</p>')
+                                'add a model you have deployed in Microsoft Foundry.</p>')
                         hf_gear_btn = gr.Button("", scale=0, min_width=0, elem_classes="card-gear")
                         hf_panel_open = gr.State(False)
                         with gr.Column(visible=False, elem_classes="hf-token-panel") as hf_panel:
@@ -6694,20 +6756,24 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                      interactive=False)
                             pull_status = gr.HTML(elem_classes="note")
                         with gr.Column(visible=False, elem_classes="source-box", elem_id="ext-add") as ext_box:
-                            gr.HTML('<p class="sub">A model behind an OpenAI-compatible API: OpenAI, Anthropic, '
-                                    'Google Gemini, Azure OpenAI and Foundry (base URL ending in /openai/v1, '
-                                    'deployment name as the model), OpenRouter, or vLLM, LM Studio and Ollama on '
-                                    'another computer. It is added once it answers a test request, and can then be '
-                                    'scanned and used as the judge.</p>')
+                            gr.HTML('<ol class="foundry-steps"><li>Open <a href="https://ai.azure.com" '
+                                    'target="_blank" rel="noopener">ai.azure.com</a>, then Build, then Models, and '
+                                    'open your deployment.</li><li>On its Details tab, copy the Target URI into Base '
+                                    'URL and the Key into API key.</li><li>Model is the deployment name, for example '
+                                    'gpt-4o. Leave it empty to take it from the Target URI.</li></ol><p class="sub">'
+                                    'The model is added once it answers a test request. Claude deployments work '
+                                    'too. To add many deployments at once, use Multi add.</p>')
                             with gr.Row():
-                                ext_name = gr.Textbox(label="Name", placeholder="OpenAI gpt-4o-mini", max_lines=1)
-                                ext_url = gr.Textbox(label="Base URL", placeholder="https://api.openai.com/v1",
+                                ext_name = gr.Textbox(label="Name", placeholder="gpt-4o", max_lines=1)
+                                ext_url = gr.Textbox(label="Base URL (Target URI)",
+                                                     placeholder="https://your-resource.openai.azure.com/openai/v1",
                                                      max_lines=1)
                             with gr.Row():
-                                ext_model = gr.Textbox(label="Model", placeholder="gpt-4o-mini", max_lines=1)
+                                ext_model = gr.Textbox(label="Model (deployment name)", placeholder="gpt-4o",
+                                                       max_lines=1)
                                 ext_key = gr.Textbox(label="API key", type="password", max_lines=1,
                                                      placeholder="Optional for local servers")
-                            with gr.Accordion("Base URLs of common services", open=False, elem_classes="url-help"):
+                            with gr.Accordion("Other OpenAI-compatible services", open=False, elem_classes="url-help"):
                                 gr.HTML('<ul class="url-list">' + "".join(
                                     f"<li>{html.escape(n)}: <code>{html.escape(u)}</code></li>"
                                     for n, u in REMOTE_EXAMPLES) + "</ul><p class=\"sub\">To change a saved model's "
@@ -6719,11 +6785,11 @@ with gr.Blocks(title="LLM Scanner") as ui:
                             ext_note = gr.HTML(elem_classes="note")
                             ext_multi_open = gr.State(False)
                             with gr.Column(visible=False, elem_classes="hf-token-panel multi-add-panel") as ext_multi:
-                                gr.HTML('<h3>Add several models at once</h3><p class="sub">Paste the Deployments '
-                                        'table from Foundry, or any list of model names. Every name in it is tried '
-                                        'on the base URL and API key above, and only the ones that answer are '
-                                        'added, named after the model. Versions, states, dates and other columns '
-                                        'are left out.</p>')
+                                gr.HTML('<h3>Add several deployments at once</h3><p class="sub">In Foundry, '
+                                        'open Build, then Models, select the deployments table and copy it, then '
+                                        'paste it here. Each name in it is tried on the Base URL and API key above, '
+                                        'and the ones that answer are added. Versions, dates and other columns are '
+                                        'skipped.</p>')
                                 ext_multi_text = gr.Textbox(label="Model list", lines=6, max_lines=14,
                                                             placeholder="gpt-4o\tgpt-4o\t2024-11-20\tSucceeded\n"
                                                                         "o3-mini\to3-mini\t2025-01-31\tSucceeded")
@@ -6747,11 +6813,13 @@ with gr.Blocks(title="LLM Scanner") as ui:
 
 
                 with gr.Column(scale=3, min_width=560, elem_classes="card chat-card"):
+                    chat_mode = gr.Radio(["Chat", "Image"], value="Chat", show_label=False,
+                                         elem_classes="segmented mode-switch")
                     chat_state = gr.State(empty_chat())
                     chats_version = gr.State(0.0)
                     active_chat = gr.State(None)
                     with gr.Row(equal_height=False, elem_classes="chat-layout"):
-                        with gr.Column(scale=1, min_width=300, elem_classes="chat-main"):
+                        with gr.Column(scale=1, min_width=300, elem_classes="chat-main") as chat_main:
                             with gr.Row(equal_height=True, elem_classes="chat-head"):
                                 gr.HTML('<div class="head-icons"><button class="side-toggle" type="button" '
                                         'data-action="expand" title="Show chats" aria-label="Show chats"></button>'
@@ -6774,7 +6842,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                 chat_send = gr.Button("Send", variant="primary", scale=0, min_width=90, elem_id="chat-send")
                                 chat_stop = gr.Button("Stop", variant="secondary", scale=0, min_width=80, visible=False)
 
-                        with gr.Column(scale=0, min_width=230, elem_classes="chat-sidebar"):
+                        with gr.Column(scale=0, min_width=230, elem_classes="chat-sidebar") as chat_side:
                             with gr.Row(equal_height=True, elem_classes="side-head"):
                                 chat_new = gr.Button("New chat", variant="secondary", size="sm", elem_classes="new-chat",
                                                      scale=1, elem_id="chat-new")
@@ -6808,9 +6876,44 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                 [chat_state, chatbot, chat_usage, chats_version, active_chat, chat_model],
                                                 js="(cid, c, cur) => [cid, true, cur]", show_progress="hidden")
 
+                        # Image mode: the image history where the conversation is, the gallery where the chat list
+                        # is, the prompt where the message box is
+                        with gr.Column(scale=1, min_width=300, elem_classes="chat-main image-main",
+                                       visible=False) as image_main:
+                            img_model = gr.Dropdown(label="Image model", choices=installed_image_models(),
+                                                    value=(installed_image_models() or [(None, None)])[0][1])
+                            with gr.Accordion("Size, steps and seed", open=False, elem_classes="image-settings"):
+                                img_size = gr.Dropdown(label="Size", choices=list(IMAGE_SIZES),
+                                                       value="Square 1024 x 1024")
+                                with gr.Row(equal_height=True):
+                                    img_steps = gr.Number(label="Steps", value=8, precision=0, minimum=1, maximum=30,
+                                                          min_width=90)
+                                    img_seed = gr.Number(label="Seed (-1 for random)", value=-1, precision=0,
+                                                         min_width=120)
+                            img_feed = gr.HTML(image_feed_html(), elem_classes="image-feed-holder")
+                            img_progress = gr.HTML(IMAGE_IDLE, elem_classes="img-progress-holder")
+                            img_note = gr.HTML(elem_classes="note")
+                            img_last = gr.Textbox(elem_classes="hidden-control", container=False)
+                            with gr.Row(equal_height=True, elem_classes="composer"):
+                                img_prompt = gr.Textbox(show_label=False, container=False, scale=5, lines=1,
+                                                        max_lines=4, placeholder="Describe the image you want",
+                                                        elem_id="img-prompt")
+                                img_go = gr.Button("Generate", variant="primary", scale=0, min_width=110,
+                                                   elem_id="img-go")
+                                img_stop = gr.Button("Stop", variant="secondary", scale=0, min_width=80,
+                                                     visible=False)
+                        with gr.Column(scale=0, min_width=230, elem_classes="chat-sidebar image-sidebar",
+                                       visible=False) as image_side:
+                            gr.HTML('<div class="side-label">Gallery</div>')
+                            img_gallery = gr.HTML(gallery_html())
+                            img_del_name = gr.Textbox(elem_id="img-del-name", elem_classes="hidden-control",
+                                                      container=False)
+                            img_del_btn = gr.Button("delete", elem_id="img-del-btn", elem_classes="hidden-control")
+                            img_gallery_note = gr.HTML(elem_classes="note")
+
             with gr.Column(elem_classes="card"):
                 gr.HTML('<h2>Chat models</h2><p class="sub">Chat models available to Ollama on this computer, then '
-                        'the external models you added. External models can be scanned and used as the judge; chat '
+                        'the Foundry models you added. Foundry models can be scanned and used as the judge; chat '
                         'uses the Ollama models.</p>')
                 models_version = gr.State(0.0)
                 manage_status = gr.HTML(elem_classes="note")
@@ -6846,42 +6949,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
                             trash.click(delete_external, [name, confirm], [manage_status, models_version],
                                         js="(n, c) => [n, true]", show_progress="hidden")
 
-        # ---------------- Images
-        with gr.Tab("Images"):
             images_version = gr.State(0.0)
-            with gr.Row(equal_height=False):
-                with gr.Column(scale=2, min_width=420, elem_classes="card"):
-                    gr.HTML('<h2>Generate an image</h2><p class="sub">Runs locally with stable-diffusion.cpp. The model '
-                            'loads only while generating.</p>')
-                    img_model = gr.Dropdown(label="Image model", choices=installed_image_models(),
-                                            value=(installed_image_models() or [(None, None)])[0][1])
-                    img_prompt = gr.Textbox(label="Prompt", lines=4, placeholder="A lighthouse on a cliff at sunset, "
-                                            "dramatic clouds, photorealistic")
-                    # Size on a row of its own: its longest choice ("Square 768 x 768 (faster)") fits in full
-                    img_size = gr.Dropdown(label="Size", choices=list(IMAGE_SIZES), value="Square 1024 x 1024")
-                    with gr.Row():
-                        img_steps = gr.Slider(1, 30, value=8, step=1, label="Steps", min_width=160, scale=2)
-                        img_seed = gr.Number(label="Seed (-1 = random)", value=-1, precision=0, min_width=140, scale=1)
-                    with gr.Row():
-                        img_go = gr.Button("Generate", variant="primary", scale=0, min_width=160)
-                        img_stop = gr.Button("Stop", variant="stop", scale=0, min_width=120, visible=False)
-                    img_note = gr.HTML(elem_classes="note")
-                    img_progress = gr.HTML(IMAGE_IDLE)
-                with gr.Column(scale=3, min_width=420, elem_classes="card"):
-                    gr.HTML('<h2>Result</h2>')
-                    img_result = gr.Image(show_label=False, type="filepath", interactive=False, height=560,
-                                          elem_classes="image-result")
-
-            with gr.Column(elem_classes="card"):
-                gr.HTML('<h2>Gallery</h2><p class="sub">Images you have generated, newest first. Hover an image to expand or delete it.</p>')
-                img_gallery = gr.HTML(gallery_html())
-                img_del_name = gr.Textbox(elem_id="img-del-name", elem_classes="hidden-control", container=False)
-                img_del_btn = gr.Button("delete", elem_id="img-del-btn", elem_classes="hidden-control")
-                img_gallery_note = gr.HTML(elem_classes="note")
-
             with gr.Column(elem_classes="card add-model-card"):
                 gr.HTML('<h2>Image models</h2><p class="sub">Search Hugging Face for an image model, or use one below. '
-                        'Downloads resume if interrupted and appear under Downloads on the Models tab.</p>')
+                        'Downloads resume if interrupted and appear under Downloads above. Generate images with Image in the chat panel.</p>')
                 img_search_loading = gr.HTML(visible=False, elem_classes="search-loading")
                 with gr.Row(equal_height=True):
                     img_query = gr.Textbox(show_label=False, placeholder="flux schnell, z-image, sdxl turbo, or a link",
@@ -7053,8 +7124,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 rep_confirm = gr.Checkbox(value=False, visible=False)
                 rep_picked = gr.State([])                                   # what is ticked, to spot new ticks
                 rep_shown = gr.State(first_report(_reports))  # the report the tabs below display
-                with gr.Accordion("Download files (summary HTML, findings CSV, results table CSV, judged results CSV, "
-                                  "garak HTML, raw JSONL, raw report as text, hitlog CSV)", open=False):
+                with gr.Accordion("Download files (judge review as Excel and PDF, summary, CSVs, garak's own report "
+                                  "and raw data)", open=False):
                     rep_files = gr.File(show_label=False, file_count="multiple")
             with gr.Tabs(elem_classes="subtabs"):
                 with gr.Tab("Security summary"):
@@ -7144,8 +7215,14 @@ with gr.Blocks(title="LLM Scanner") as ui:
                   show_progress="hidden")
     dl_toggle_btn.click(toggle_download, dl_toggle_ref, [pull_status, dl_toggle_ref], show_progress="hidden")
     dl_remove_btn.click(remove_download, dl_remove_ref, [pull_status, dl_remove_ref], show_progress="hidden")
-    img_go.click(generate_image, [img_model, img_prompt, img_size, img_steps, img_seed],
-                 [img_progress, img_note, img_go, img_stop, img_result, img_gallery], show_progress="hidden")
+    scroll_feed = ("() => setTimeout(() => { const f = document.querySelector('.image-feed'); "
+                   "if (f) f.scrollTop = f.scrollHeight; }, 80)")
+    for trigger in (img_go.click, img_prompt.submit):
+        trigger(generate_image, [img_model, img_prompt, img_size, img_steps, img_seed],
+                [img_progress, img_note, img_go, img_stop, img_last, img_gallery], show_progress="hidden").then(
+            image_feed_html, outputs=img_feed, show_progress="hidden").then(None, js=scroll_feed)
+    chat_mode.change(chat_mode_changed, chat_mode, [chat_main, chat_side, image_main, image_side],
+                     show_progress="hidden").then(None, js=scroll_feed)
     img_stop.click(stop_image, show_progress="hidden")
     for trigger in (img_search_btn.click, img_query.submit):
         trigger(image_search, img_query, [img_repo, img_file, img_search_note, img_search_dl, img_search_loading],
@@ -7159,7 +7236,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     ui.load(gallery_html, outputs=img_gallery, show_progress="hidden")
     chat_model.change(attach_state, chat_model, attach_btn, show_progress="hidden")
     img_del_btn.click(delete_gallery_image, img_del_name, [img_gallery, img_gallery_note, img_del_name],
-                      show_progress="hidden")
+                      show_progress="hidden").then(image_feed_html, outputs=img_feed, show_progress="hidden")
     images_version.change(lambda: gr.update(choices=installed_image_models(),
                                             value=(installed_image_models() or [(None, None)])[0][1]),
                           outputs=img_model, show_progress="hidden")

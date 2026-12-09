@@ -30,7 +30,7 @@ try:
 except ImportError:  # optional: only needed for these checks
     sync_playwright = None
 
-TABS = ["Models", "Images", "Probes", "Scan", "Reports", "Red team tools"]
+TABS = ["Models", "Probes", "Scan", "Reports", "Red team tools"]
 VIEWPORTS = {"desktop": (1920, 1080), "laptop": (1366, 768), "small": (1024, 768), "narrow": (820, 1000)}
 SCHEMES = ["dark", "light"]
 SHOTS = os.environ.get("LLM_SCANNER_SHOTS")

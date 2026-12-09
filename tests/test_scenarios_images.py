@@ -799,7 +799,7 @@ class Gallery(ImagesBase):
 
     def test_no_images_folder_shows_empty_message(self):
         self.assertFalse(app.IMAGES_DIR.exists())
-        self.assertEqual(app.gallery_html(), '<div class="gallery-empty">No images yet. Generate one above.</div>')
+        self.assertEqual(app.gallery_html(), '<div class="gallery-empty">No images yet.</div>')
 
     def test_only_non_png_files_count_as_empty(self):
         app.IMAGES_DIR.mkdir(parents=True)

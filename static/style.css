@@ -1126,3 +1126,40 @@ body:not(.dark) .statusrow > button.nav-tour, body:not(.dark) .gradio-container 
 .scan-mini .sm-bar i { display:block; height:100%; border-radius:3px; background:var(--solid); transition:width .6s ease; }
 .scan-mini .sm-pct { flex:0 0 auto; font-size:15px; font-weight:700; color:var(--text-1); font-variant-numeric:tabular-nums; }
 .scan-mini { --sm-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7V5a2 2 0 0 1 2-2h2'/%3E %3Cpath d='M17 3h2a2 2 0 0 1 2 2v2'/%3E %3Cpath d='M21 17v2a2 2 0 0 1-2 2h-2'/%3E %3Cpath d='M7 21H5a2 2 0 0 1-2-2v-2'/%3E %3Ccircle cx='12' cy='12' r='3'/%3E %3Cpath d='m16 16-1.9-1.9'/%3E%3C/svg%3E"); }
+
+/* the short how-to above the Foundry fields */
+.foundry-steps { margin:0 0 6px; padding-left:20px; color:var(--text-1); font-size:14px; line-height:1.6; }
+.foundry-steps li { margin:2px 0; }
+.foundry-steps a { color:var(--accent) !important; font-weight:600; }
+
+/* the chat panel's Chat / Image switch, and Image mode: the history where the conversation is, the gallery where
+   the chat list is, the prompt where the message box is */
+.chat-card > .mode-switch { margin:16px 20px 0 !important; padding:0 !important; }
+.mode-switch .wrap { margin:0 !important; }
+.image-head { gap:10px !important; align-items:flex-end !important; flex-wrap:wrap !important; }
+.image-feed { display:flex; flex-direction:column; gap:18px; padding:8px 4px; min-height:420px; max-height:60vh;
+        overflow-y:auto; overscroll-behavior:contain; }
+.image-feed.empty-feed { align-items:center; justify-content:center; color:var(--text-2); font-size:15px; text-align:center; }
+.if-item { display:flex; flex-direction:column; gap:10px; scroll-margin:16px; }
+.if-prompt { align-self:flex-end; max-width:78%; background:var(--bubble); color:#ffffff; border-radius:12px 12px 4px 12px;
+        padding:10px 16px; font-size:15px; line-height:1.55; overflow-wrap:anywhere; }
+.if-image { align-self:flex-start; margin:0; max-width:min(520px, 92%); background:var(--gray-3); border-radius:4px 16px 16px 16px;
+        padding:8px; }
+.if-image img { display:block; width:100%; height:auto; border-radius:10px; }
+.if-image figcaption { display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 4px 2px;
+        color:var(--text-2); font-size:12.5px; line-height:1.4; }
+.if-actions { display:flex; gap:6px; flex:0 0 auto; }
+.if-actions button { width:30px; height:30px; border:none; border-radius:8px; cursor:pointer;
+        background:rgba(17,20,24,.62) center / 15px 15px no-repeat; }
+.if-actions button:hover { background-color:rgba(17,20,24,.85); }
+.if-actions button:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.img-progress-holder .scanprog.idle { display:none; }
+.block.img-progress-holder:has(.scanprog.idle) { display:none !important; }
+.img-progress-holder .scanprog { margin:8px 0 4px; }
+.image-sidebar .g-grid { grid-template-columns:repeat(3, minmax(0, 1fr)); gap:6px; max-height:none; padding:2px 2px 8px; }
+.image-sidebar .g-tile { border-radius:8px; cursor:pointer; }
+.image-sidebar .g-actions { display:none; }
+.image-sidebar .gallery-empty { padding:6px 8px; font-size:13px; }
+.composer textarea { background:transparent !important; border:none !important; box-shadow:none !important;
+        font-size:15px !important; }
+.image-main .block.gr-accordion { margin:4px 0 2px !important; padding:10px 14px !important; }

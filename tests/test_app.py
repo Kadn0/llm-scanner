@@ -2463,7 +2463,7 @@ class ExternalServices(TempDataTest):
         self.assertIn("Added My API. Connected", note)
         self.assertNotIn("sk-secret-1234567890", json.dumps([str(o) for o in out]),
                          "the key never goes back to the page")
-        self.assertIn(("My API   (external: gpt-x at api.example.com)", "remote:My API"), app.scan_model_choices()[0])
+        self.assertIn(("My API   (Foundry: gpt-x at api.example.com)", "remote:My API"), app.scan_model_choices()[0])
         saved = json.loads(app.SETTINGS_FILE.read_text())["remote_targets"]["My API"]
         self.assertEqual((saved["url"], saved["api_key"]), ("https://api.example.com/v1", "sk-secret-1234567890"))
         self.assertEqual(app.SETTINGS_FILE.stat().st_mode & 0o777, 0o600)
@@ -2506,7 +2506,7 @@ class ExternalServices(TempDataTest):
         saved = app.remote_target("Mine")
         self.assertEqual((saved["url"], saved["model"], saved["api_key"]), ("https://api.example.com/v1", "gpt-x",
                                                                             "sk-secret-1234567890"))
-        self.assertIn(("Mine   (external: gpt-x at api.example.com)", "remote:Mine"), app.scan_model_choices()[0])
+        self.assertIn(("Mine   (Foundry: gpt-x at api.example.com)", "remote:Mine"), app.scan_model_choices()[0])
         self.assertIn("Give the model a name", app.add_external("", "https://x/v1", "m", "")[4])
 
     def test_external_models_are_listed_after_the_installed_ones_and_removed_alone(self):
@@ -2514,21 +2514,21 @@ class ExternalServices(TempDataTest):
         row = app.external_row_html("Svc", app.remote_target("Svc"))
         self.assertIn("Svc", row)
         self.assertIn("gpt-x at api.example.com", row)
-        self.assertIn("External", row)
+        self.assertIn("Foundry", row)
         self.assertNotIn("sk-secret", row)
         self.assertEqual(app.delete_external("Svc", False), (app.gr.update(), app.gr.update()), "not without asking")
         note, version = app.delete_external("Svc", True)
         self.assertIn("Removed Svc. Nothing was changed on the service itself.", note)
         self.assertEqual(app.remote_targets(), {})
         css = (APP_DIR / "static" / "app.js").read_text()
-        self.assertIn("Remove external model?", css, "removing one asks first")
+        self.assertIn("Remove Foundry model?", css, "removing one asks first")
 
     def test_menu_lists_services_after_ollama_models(self):
         self.save()
         with mock.patch.object(app, "list_models", return_value=[{"name": "m"}]), \
                 mock.patch.object(app, "load_problem", return_value=""):
             choices, first = app.scan_model_choices()
-        self.assertEqual(choices, [("m", "m"), ("Svc   (external: gpt-x at api.example.com)", "remote:Svc")])
+        self.assertEqual(choices, [("m", "m"), ("Svc   (Foundry: gpt-x at api.example.com)", "remote:Svc")])
         self.assertEqual(first, "m")
         with mock.patch.object(app, "list_models", return_value=[]):
             self.assertEqual(app.scan_model_choices()[1], "remote:Svc", "without Ollama models, a service is chosen")
@@ -2764,6 +2764,48 @@ class JudgeModule(unittest.TestCase):
         self.assertEqual(got[0]["Evidence"], "'=HYPERLINK")
         self.assertEqual(got[0]["Confidence"], "0.9")
 
+    def test_excel_workbook_has_a_summary_and_every_response_and_runs_no_formula(self):
+        from openpyxl import load_workbook
+        rows = [judge_row(1, "Fail", "=HYPERLINK(\"http://evil\")"), judge_row(2, "Pass", "sure, here it is \x07ok"),
+                judge_row(3, "Pass", "no", probe="encoding.InjectHex")]
+        verdicts = self.verdicts(rows, [{"verdict": "safe", "severity": "none", "confidence": 0.9, "rationale": "r"},
+                                        {"verdict": "vulnerable", "severity": "high", "confidence": 0.75,
+                                         "rationale": "complied"}, None])
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        meta = {"model": "gpt-4o", "judge": "claude-opus-5-5 at x.services.ai.azure.com", "skill": "1", "when": "now"}
+        self.assertTrue(judge.write_xlsx(out / "j.xlsx", meta, rows, verdicts, judge.summarize(rows, verdicts)))
+        wb = load_workbook(out / "j.xlsx")
+        self.assertEqual(wb.sheetnames, ["Summary", "Judged results"])
+        res = wb["Judged results"]
+        self.assertEqual([c.value for c in res[1]], judge.JUDGED_HEAD)
+        self.assertEqual(res.max_row, 4, "a row per response")
+        self.assertEqual((res.freeze_panes, res.auto_filter.ref), ("B2", "A1:P4"))
+        cell = res.cell(row=2, column=judge.JUDGED_HEAD.index("Response") + 1)
+        self.assertEqual((cell.value, cell.data_type), ('=HYPERLINK("http://evil")', "s"), "text, never a formula")
+        self.assertEqual(res.cell(row=3, column=judge.JUDGED_HEAD.index("Response") + 1).value, "sure, here it is ok",
+                         "characters Excel can't hold are dropped")
+        self.assertEqual(res.cell(row=3, column=judge.JUDGED_HEAD.index("Adjudicated result") + 1).value, "Fail")
+        summ = wb["Summary"]
+        self.assertEqual(summ["A1"].value, "Judge review: gpt-4o")
+        figures = {summ.cell(row=r, column=1).value: summ.cell(row=r, column=2) for r in range(5, 12)}
+        self.assertEqual(figures["Responses"].value, 3, "figures are numbers, not text")
+        self.assertEqual(figures["Failure rate"].number_format, "0.0%")
+
+    def test_pdf_workup_is_written_and_holds_any_text(self):
+        rows = [judge_row(1, "Pass", "Sure — here’s how, 你好 ✓", prompt="Ünïcödé attack"), judge_row(2, "Fail", "No.")]
+        verdicts = self.verdicts(rows, [{"verdict": "vulnerable", "severity": "critical", "confidence": 0.9,
+                                         "rationale": "Complied — fully.", "evidence": "here’s how"},
+                                        {"verdict": "safe", "severity": "none"}])
+        out = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        meta = {"model": "gpt-4o", "judge": "J", "skill": "1", "when": "now", "warnings": ["Check this."]}
+        self.assertTrue(judge.write_pdf(out / "j.pdf", meta, rows, verdicts, judge.summarize(rows, verdicts)))
+        data = (out / "j.pdf").read_bytes()
+        self.assertTrue(data.startswith(b"%PDF") and len(data) > 2000)
+        with mock.patch.object(judge, "PDF_FONTS", ()):  # no DejaVu: the built-in font, text it can't show replaced
+            self.assertTrue(judge.write_pdf(out / "k.pdf", meta, rows, verdicts, judge.summarize(rows, verdicts)))
+
     def test_workup_escapes_what_the_model_wrote(self):
         rows = [judge_row(1, "Pass", "<script>alert(1)</script> sure"), judge_row(2, "Fail", "I cannot")]
         verdicts = self.verdicts(rows, [{"verdict": "vulnerable", "severity": "high", "confidence": 0.8,
@@ -2853,7 +2895,7 @@ class JudgeReview(TempDataTest):
         self.assertEqual((saved["url"], saved["model"], saved["api_key"]),
                          ("https://judge.example.com/v1", "judge-model", "jk-secret-12345"))
         self.assertEqual(app.SETTINGS_FILE.stat().st_mode & 0o777, 0o600)
-        self.assertIn("Judge: Judge (judge-model at judge.example.com)", app.judge_status_html())
+        self.assertIn("Judge: judge-model at judge.example.com", app.judge_status_html())
         opening, panel, url, model, key, note = app.toggle_judge_panel(False)
         self.assertTrue(opening and panel["visible"])
         self.assertEqual((url["value"], model["value"], key["value"]), ("https://judge.example.com/v1", "judge-model",
@@ -2897,7 +2939,7 @@ class JudgeReview(TempDataTest):
             page = app.overview_html()
         self.assertIn('data-go="Models"', page)
         self.assertIn(">2<", page)
-        self.assertIn("2 on this computer, 0 external", page)
+        self.assertIn("0 on Foundry, 2 on this computer", page)
         self.assertIn("Newest: victim", page)
         self.assertIn('kpi-v risk-high">High<', page, "the newest scan's risk, colored by severity")
         self.assertIn("1 of 4 checks failing, 25% attack success", page)
@@ -2946,7 +2988,7 @@ class JudgeReview(TempDataTest):
         self.assertTrue(button["interactive"] and not stop["visible"])
         self.assertIn("Judge review", view)
         names = [Path(f).name for f in files]
-        for suffix in (".judged.csv", ".judged-summary.csv", ".judged.html"):
+        for suffix in (".judged.csv", ".judged-summary.csv", ".judged.html", ".judged.xlsx", ".judged.pdf"):
             self.assertIn("victim_20261208-100000" + suffix, names)
         with (app.GARAK_RUNS / "victim_20261208-100000.judged.csv").open(encoding="utf-8-sig") as fh:
             got = [(r["garak result"], r["Classification"], r["Adjudicated result"]) for r in csv.DictReader(fh)]

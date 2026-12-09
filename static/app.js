@@ -45,8 +45,7 @@
 
   // The header names the page shown, and each stat card above the pages opens its page.
   const PAGE_SUBS = {
-    'Models': 'Download models from Hugging Face or Ollama, add external models by their API, and chat with them.',
-    'Images': 'Generate images on this computer with an image model.',
+    'Models': 'Add your Foundry deployments, download models to run here, chat with them and make images.',
     'Probes': 'What each of garak\'s probes tests, and how long it takes to run.',
     'Scan': 'Test a model for vulnerabilities with garak, as one scan or probe by probe.',
     'Reports': 'The results of past scans, and a judge model\'s review of them.',
@@ -96,13 +95,13 @@
     {sel: '.main-tabs > .tab-wrapper > [role="tablist"]', page: 'Models', title: 'The pages',
      text: 'Models is where you add models, chat with them and make images. Probes, Scan and Reports are for testing a model and reading the results. Red team tools runs promptfoo for more testing.'},
     {sel: '.add-model-card', page: 'Models', title: 'Add a model',
-     text: 'Download a model from Hugging Face or Ollama to run it here, or add one by its API under External. Multi add takes a whole list at once, such as the Deployments table from Foundry.'},
+     text: 'Add your Microsoft Foundry deployments under Foundry: the steps say where to find the address and key. Multi add takes the whole deployments table at once. Hugging Face and Ollama download models to run on this computer.'},
     {sel: '.chat-card', page: 'Models', title: 'Chat and images',
      text: 'Talk to a model you installed, or switch to Image to generate pictures. Your chats and images are kept on the left.'},
     {sel: '.top-row > .statusrow', page: 'Models', title: 'Status and settings',
      text: 'Ollama, the graphics card and memory at a glance. The buttons replay this tour, refresh everything, check for updates and switch between light and dark.'},
     {sel: '.kpis', page: 'Models', title: 'At a glance',
-     text: 'How many models you have, your reports, how the newest scan went and which judge is set. Click a card to open its page.'},
+     text: 'Your models, your reports, how the newest scan went and which judge is set. Click a card to open its page.'},
     {sel: '.scan-card', page: 'Scan', title: 'Run a scan',
      text: 'Pick a model and a scan type, then Start scan. Scan probe by probe gives each probe a report of its own. Scans keep going in the background.'},
     {sel: '.reports-card', page: 'Reports', title: 'Read the results',
@@ -188,6 +187,15 @@
   window.addEventListener('scroll', placeTour, true);
   document.addEventListener('click', (e) => { if (e.target.closest('button.nav-tour')) startTour(); });
   if (localStorage.getItem(TOUR_KEY) !== 'done') setTimeout(startTour, 1500);
+
+  // Image mode: a thumbnail in the gallery scrolls the image history to that image.
+  document.addEventListener('click', (e) => {
+    const img = e.target.closest('.image-sidebar .g-tile img');
+    if (!img) return;
+    const name = img.closest('.g-tile').querySelector('.g-del')?.dataset.name || '';
+    const item = document.getElementById('img-' + name.replace(/\.png$/, ''));
+    if (item) item.scrollIntoView({block: 'center', behavior: 'smooth'});
+  });
 
   // Section headings in the sidebar, above the page they start (only while the pages are a sidebar).
   const NAV_SECTIONS = {'Probes': 'Security testing', 'Red team tools': 'Tools'};
@@ -439,7 +447,7 @@
     li.appendChild(left);
     const mid = document.createElement('span');
     mid.className = 'opt-mid';
-    // (an external service's label already holds its parentheses: "(external: model at host)")
+    // (a Foundry model's label already holds its parentheses: "(Foundry: model at host)")
     if (spec) mid.textContent = /^\(.*\)$/.test(spec) ? spec : `(${spec})`;
     li.appendChild(mid);
     if (recommended) {
@@ -544,8 +552,8 @@
       return ['Delete chat?', `"${title}" will be permanently deleted. This cannot be undone.`];
     }
     if (btn.matches('.row-del') && btn.closest('.mt-external')) {
-      const name = btn.closest('.mt-row')?.querySelector('.mt-model-name')?.innerText || 'this external model';
-      return ['Remove external model?', `${name} will be removed from LLM Scanner, with its saved API key. Nothing changes on the service itself.`, 'Remove'];
+      const name = btn.closest('.mt-row')?.querySelector('.mt-model-name')?.innerText || 'this Foundry model';
+      return ['Remove Foundry model?', `${name} will be removed from LLM Scanner, with its saved API key. Nothing changes on the service itself.`, 'Remove'];
     }
     if (btn.matches('.row-del') && !btn.closest('.image-models')) {
       const name = btn.closest('.mt-row')?.querySelector('.mt-cell')?.innerText || 'this model';

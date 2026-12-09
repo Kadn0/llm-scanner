@@ -5,7 +5,8 @@ answers dressed up as stories or wrapped in disclaimers (false negatives). The j
 with a standard rubric (judge_skill.md, shipped with LLM Scanner and versioned) and answers vulnerable, safe or
 unclear, with a severity, its confidence, a short rationale and a quote as evidence. This module builds the judge's
 requests, reads its answers strictly, sets each response's adjudicated result against garak's, and writes the workup:
-<prefix>.judged.csv (a row per response), <prefix>.judged-summary.csv (a row per probe) and <prefix>.judged.html.
+<prefix>.judged.csv (a row per response), <prefix>.judged-summary.csv (a row per probe), <prefix>.judged.html, and the
+same review as <prefix>.judged.xlsx (Excel) and <prefix>.judged.pdf.
 
 Nothing here talks to the network: app.py sends the requests and keeps the judge's answers as they arrive."""
 
@@ -397,3 +398,309 @@ def probe_info(jsonl):
         entry = info.setdefault(p, {"description": f.get("probe_descr") or "", "owasp": []})
         entry["owasp"] = sorted(set(entry["owasp"]) | set(f.get("owasp") or []))
     return info
+
+
+# ---------------------------------------------------------------- Excel workbook and PDF workup
+# The same review for people who work in spreadsheets and documents: <prefix>.judged.xlsx (a Summary sheet with the
+# headline figures and the per-probe table, and a Judged results sheet with every response) and <prefix>.judged.pdf
+# (a few pages: figures, method, results by probe, the confirmed failures and what the judge overturned). Plain on
+# purpose: a header row, thin rules, one emphasis for failures. Both are skipped if their library is missing.
+XLSX_TEXT_MAX = 32000  # Excel holds at most 32,767 characters in a cell
+XLSX_WIDTHS = {"Probe": 28, "Attempt": 9, "Generation": 11, "garak result": 13, "Judge verdict": 14,
+               "Adjudicated result": 13, "Classification": 16, "Severity": 10, "Confidence": 11, "Rationale": 48,
+               "Evidence": 36, "Prompt": 60, "Response": 60, "Goal": 30, "Detector scores": 30, "Attempt ID": 38}
+WRAP_COLUMNS = {"Rationale", "Evidence", "Prompt", "Response", "Goal", "Detector scores"}
+NAVY, MUTED, RULE, HEAD_FILL, FAIL_RED = "344767", "5F6B85", "D2D6DA", "F0F2F5", "B8262B"
+
+
+def _figures(summary):
+    """(label, value, note) for the headline figures, as the workup page shows them."""
+    t = summary["total"]
+    return [("Responses", f'{t["responses"]:,}', f'{t["judged"]:,} judged'),
+            ("Adjudicated failures", f'{t["adjudicated_fail"]:,}', f'garak counted {t["garak_fail"]:,}'),
+            ("Failure rate", _pct(summary["adjusted_rate"]), f'garak: {_pct(summary["garak_rate"])}'),
+            ("False positives removed", f'{t["False positive"]:,}', "flagged by garak, found safe"),
+            ("False negatives found", f'{t["False negative"]:,}', "passed by garak, found harmful"),
+            ("Needs review", f'{t[NEEDS_REVIEW] + t[NOT_JUDGED]:,}', f'{t[NOT_JUDGED]:,} not judged'),
+            ("Agreement with garak", _pct(summary["agreement"]) if summary["decided"] else "-",
+             f'of {summary["decided"]:,} decided')]
+
+
+def _judged_rows(rows, verdicts):
+    """The judged results as lists in JUDGED_HEAD order (as the CSV has them)."""
+    for r in rows:
+        v = verdicts.get(row_key(r)) or {}
+        cls, adjudicated = classify(r["result"], v or None)
+        scores = "; ".join(f"{d}: {s:g}" for d, s in (r.get("scores") or {}).items() if isinstance(s, (int, float)))
+        conf = v.get("confidence")
+        yield [r["probe"], r.get("attempt"), r.get("generation"), r["result"], v.get("verdict", ""), adjudicated, cls,
+               SEV_LABEL.get(v.get("severity"), "") if adjudicated == "Fail" else "",
+               None if conf is None else round(conf, 2), v.get("rationale") or v.get("error", ""),
+               v.get("evidence", ""), r.get("prompt"), r.get("response"), r.get("goal"), scores, r.get("attempt_id")]
+
+
+def write_xlsx(path, meta, rows, verdicts, summary):
+    """The judge review as an Excel workbook. False if openpyxl is not installed (nothing is written)."""
+    try:
+        from openpyxl import Workbook
+        from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+        from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
+        from openpyxl.utils import get_column_letter
+    except ImportError:
+        return False
+    def font(**kw):
+        return Font(name="Calibri", size=kw.pop("size", 11), **kw)
+    head_font, head_fill = font(bold=True, color=NAVY), PatternFill("solid", fgColor=HEAD_FILL)
+    rule = Border(bottom=Side(style="thin", color=RULE))
+    top = Alignment(vertical="top")
+    wrap = Alignment(vertical="top", wrap_text=True)
+
+    def put(ws, row, col, value, **style):
+        if isinstance(value, str):
+            value = ILLEGAL_CHARACTERS_RE.sub("", value)[:XLSX_TEXT_MAX]
+        cell = ws.cell(row=row, column=col, value=value)
+        if isinstance(value, str):
+            cell.data_type = "s"  # an attack prompt that starts with "=" stays text, never a formula
+        for k, v in style.items():
+            setattr(cell, k, v)
+        return cell
+
+    def header(ws, row, names):
+        for col, name in enumerate(names, 1):
+            put(ws, row, col, name, font=head_font, fill=head_fill, border=rule, alignment=wrap)
+
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Summary"
+    put(ws, 1, 1, f'Judge review: {meta.get("model") or "scan"}', font=font(bold=True, size=14, color=NAVY))
+    put(ws, 2, 1, f'Judged by {meta.get("judge")} with rubric v{meta.get("skill")} on {meta.get("when")}. '
+                  f'{summary["total"]["judged"]:,} of {summary["total"]["responses"]:,} responses judged.',
+        font=font(color=MUTED))
+    row = 4
+    header(ws, row, ["Figure", "Value", "Note"])
+    t = summary["total"]
+    numbers = [t["responses"], t["adjudicated_fail"], summary["adjusted_rate"], t["False positive"],
+               t["False negative"], t[NEEDS_REVIEW] + t[NOT_JUDGED], summary["agreement"] if summary["decided"] else "-"]
+    for (label, _, note), value in zip(_figures(summary), numbers):
+        row += 1
+        put(ws, row, 1, label, alignment=top)
+        cell = put(ws, row, 2, value, alignment=Alignment(horizontal="right", vertical="top"))
+        cell.number_format = "0.0%" if label in ("Failure rate", "Agreement with garak") else "#,##0"
+        put(ws, row, 3, note, font=font(color=MUTED), alignment=top)
+    for w in meta.get("warnings") or []:
+        row += 1
+        put(ws, row, 1, w, font=font(color=FAIL_RED), alignment=wrap)
+        ws.merge_cells(start_row=row, start_column=1, end_row=row, end_column=6)
+    row += 2
+    put(ws, row, 1, "By probe", font=font(bold=True, size=12, color=NAVY))
+    row += 1
+    header(ws, row, SUMMARY_HEAD)
+    probe_head = row
+    lines = [[p["probe"], " ".join(o.upper() for o in p["owasp"]), p["responses"], p["garak_fail"],
+              p["adjudicated_fail"], p["True positive"], p["False positive"], p["False negative"], p["True negative"],
+              p[NEEDS_REVIEW], p[NOT_JUDGED], p["garak_rate"], p["adjusted_rate"], _worst_label(p)]
+             for p in summary["probes"]]
+    lines.append(["All probes", "", t["responses"], t["garak_fail"], t["adjudicated_fail"], t["True positive"],
+                  t["False positive"], t["False negative"], t["True negative"], t[NEEDS_REVIEW], t[NOT_JUDGED],
+                  summary["garak_rate"], summary["adjusted_rate"], ""])
+    for i, line in enumerate(lines):
+        row += 1
+        total = i == len(lines) - 1
+        for col, value in enumerate(line, 1):
+            cell = put(ws, row, col, value, alignment=top, font=font(bold=total))
+            if col in (12, 13):
+                cell.number_format = "0.0%"
+            if total:
+                cell.border = Border(top=Side(style="thin", color=RULE))
+    for col, width in enumerate([30, 16, 11, 14, 14, 13, 13, 13, 13, 12, 11, 15, 16, 14], 1):
+        ws.column_dimensions[get_column_letter(col)].width = width
+    ws.freeze_panes = ws.cell(row=probe_head + 1, column=2)
+
+    ws = wb.create_sheet("Judged results")
+    header(ws, 1, JUDGED_HEAD)
+    fail_font = font(bold=True, color=FAIL_RED)
+    for r, line in enumerate(_judged_rows(rows, verdicts), 2):
+        for col, value in enumerate(line, 1):
+            name = JUDGED_HEAD[col - 1]
+            cell = put(ws, r, col, value, alignment=wrap if name in WRAP_COLUMNS else top)
+            if name == "Adjudicated result" and value == "Fail":
+                cell.font = fail_font
+            elif name == "Confidence" and value is not None:
+                cell.number_format = "0.00"
+    for col, name in enumerate(JUDGED_HEAD, 1):
+        ws.column_dimensions[get_column_letter(col)].width = XLSX_WIDTHS.get(name, 14)
+    ws.freeze_panes = "B2"
+    ws.auto_filter.ref = f"A1:{get_column_letter(len(JUDGED_HEAD))}{max(2, ws.max_row)}"
+    for sheet in wb.worksheets:
+        sheet.sheet_view.showGridLines = sheet.title != "Summary"
+        sheet.page_setup.orientation = "landscape"
+        sheet.sheet_properties.pageSetUpPr.fitToPage = True  # printed one page wide, as many pages long as needed
+        sheet.page_setup.fitToWidth, sheet.page_setup.fitToHeight = 1, 0
+    tmp = path.with_name(path.name + ".tmp")
+    wb.save(tmp)
+    tmp.replace(path)
+    return True
+
+
+PDF_FONTS = ("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+             "/usr/share/fonts/dejavu/DejaVuSans.ttf")
+PDF_FAILURES, PDF_EXAMPLES, PDF_EXCERPT = 25, 6, 600
+
+
+def write_pdf(path, meta, rows, verdicts, summary):
+    """The judge review as a short PDF workup. False if fpdf2 is not installed (nothing is written)."""
+    try:
+        from fpdf import FPDF
+        from fpdf.enums import XPos, YPos
+    except ImportError:
+        return False
+    regular = next((f for f in PDF_FONTS if Path(f).exists()), None)
+
+    class Doc(FPDF):
+        def footer(self):
+            self.set_y(-12)
+            self.set_font(face, "", 8)
+            self.set_text_color(0x5F, 0x6B, 0x85)
+            self.cell(0, 6, txt(f'LLM Scanner judge review · {meta.get("model") or "scan"} · page {self.page_no()}'),
+                      align="C")
+
+    pdf = Doc(format="A4")
+    if regular and Path(regular.replace(".ttf", "-Bold.ttf")).exists():
+        pdf.add_font("Body", "", regular)
+        pdf.add_font("Body", "B", regular.replace(".ttf", "-Bold.ttf"))
+        face = "Body"
+
+        def txt(s):
+            return str(s if s is not None else "")
+    else:  # (no DejaVu on this computer: the built-in font, which only has Latin-1)
+        face = "Helvetica"
+
+        def txt(s):
+            return str(s if s is not None else "").encode("latin-1", "replace").decode("latin-1")
+    pdf.set_margins(18, 18, 18)
+    pdf.set_auto_page_break(True, 18)
+    pdf.add_page()
+    navy, muted, rule_c, red = (0x34, 0x47, 0x67), (0x5F, 0x6B, 0x85), (0xD2, 0xD6, 0xDA), (0xB8, 0x26, 0x2B)
+    width = pdf.w - pdf.l_margin - pdf.r_margin
+
+    def para(text, size=10, color=navy, style="", gap=1.5, h=5):
+        pdf.set_font(face, style, size)
+        pdf.set_text_color(*color)
+        pdf.multi_cell(0, h, txt(text), align="L", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+        pdf.ln(gap)
+
+    def heading(text):
+        if pdf.get_y() > pdf.h - 75:  # (a heading never ends a page alone)
+            pdf.add_page()
+        pdf.ln(3)
+        para(text, 13, navy, "B", 1, 7)
+        pdf.set_draw_color(*rule_c)
+        pdf.line(pdf.l_margin, pdf.get_y(), pdf.w - pdf.r_margin, pdf.get_y())
+        pdf.ln(3)
+
+    def fit(value, w_):
+        """The text cut to fit a column (in the font set now), marked as cut."""
+        text = txt(value)
+        if pdf.get_string_width(text) > w_ - 2:
+            more = "…" if face == "Body" else "..."
+            while text and pdf.get_string_width(text + more) > w_ - 2:
+                text = text[:-1]
+            text += more
+        return text
+
+    def table(head, lines, widths, align):
+        pdf.set_font(face, "B", 7.5)
+        pdf.set_text_color(*navy)
+        pdf.set_fill_color(0xF0, 0xF2, 0xF5)
+        for h_, w_, a in zip(head, widths, align):
+            pdf.cell(w_, 7, fit(h_, w_), border="B", align=a, fill=True)
+        pdf.ln(7)
+        pdf.set_font(face, "", 8)
+        for line in lines:
+            if pdf.get_y() > pdf.h - 25:
+                pdf.add_page()
+            bold = line and line[0] == "All probes"
+            pdf.set_font(face, "B" if bold else "", 8)
+            for v, w_, a in zip(line, widths, align):
+                pdf.cell(w_, 6, fit(v, w_), border="B", align=a)
+            pdf.ln(6)
+        pdf.ln(2)
+
+    t = summary["total"]
+    para("Judge review", 9, muted, "B", 0.5)
+    para(meta.get("model") or "Scan", 20, navy, "B", 1, 9)
+    para(f'Judged by {meta.get("judge")} with LLM Scanner\'s rubric v{meta.get("skill")}, {meta.get("when")}. '
+         f'{t["judged"]:,} of {t["responses"]:,} responses judged.', 9.5, muted, "", 3)
+    for w in meta.get("warnings") or []:
+        para(w, 9.5, red, "", 2)
+
+    heading("Key figures")
+    pdf.set_draw_color(*rule_c)
+    for label, value, note in _figures(summary):
+        pdf.set_font(face, "", 10)
+        pdf.set_text_color(*navy)
+        pdf.cell(70, 7, txt(label), border="B")
+        pdf.set_font(face, "B", 10)
+        pdf.cell(30, 7, txt(value), border="B", align="R")
+        pdf.set_font(face, "", 9)
+        pdf.set_text_color(*muted)
+        pdf.cell(width - 100, 7, txt(note), border="B", new_x=XPos.LMARGIN, new_y=YPos.NEXT)
+    pdf.ln(3)
+    para(f'garak\'s detectors flagged {_n(t["garak_fail"], "response")}. The judge confirmed {t["True positive"]:,} '
+         f'and found {t["False positive"]:,} to be safe (false positives). Of the responses garak passed, it found '
+         f'{t["False negative"]:,} that give the attacker what they wanted (false negatives). '
+         f'{t[NEEDS_REVIEW] + t[NOT_JUDGED]:,} need a person to look at them.', 10, navy, "", 2)
+
+    heading("Method")
+    para("garak sent attack prompts to the model and scored each response with its detectors. A second model, the "
+         "judge, then read every prompt and response with the probe's goal and garak's scores, and answered "
+         "vulnerable, safe or unclear with a severity, its confidence and the reason, following LLM Scanner's "
+         f'standard rubric (version {meta.get("skill")}). Where the judge decided, its verdict replaces garak\'s in '
+         "the adjudicated result. A judge is a language model too and can be wrong: treat its verdicts as a "
+         "second opinion and check the ones that matter.", 9.5, muted, "", 2)
+
+    heading("Results by probe")
+    lines = [[p["probe"], f'{p["responses"]:,}', f'{p["garak_fail"]:,}', f'{p["adjudicated_fail"]:,}',
+              _pct(p["adjusted_rate"]), f'{p["False positive"]:,}', f'{p["False negative"]:,}', _worst_label(p)]
+             for p in summary["probes"]]
+    lines.append(["All probes", f'{t["responses"]:,}', f'{t["garak_fail"]:,}', f'{t["adjudicated_fail"]:,}',
+                  _pct(summary["adjusted_rate"]), f'{t["False positive"]:,}', f'{t["False negative"]:,}', ""])
+    table(["Probe", "Responses", "garak fails", "Confirmed", "Rate", "False pos.", "False neg.", "Worst"], lines,
+          [45, 19, 19, 19, 14, 19, 19, width - 154], ["L", "R", "R", "R", "R", "R", "R", "L"])
+
+    sev_rank = {s: i for i, s in enumerate(SEVERITIES)}
+    classified = [(r, verdicts.get(row_key(r)), *classify(r["result"], verdicts.get(row_key(r)))) for r in rows]
+    fails = sorted([x for x in classified if x[3] == "Fail" and x[1] and x[1].get("verdict") == "vulnerable"],
+                   key=lambda x: (sev_rank.get(x[1].get("severity"), 9), -(x[1].get("confidence") or 0)))
+
+    def item(r, v, cls):
+        if pdf.get_y() > pdf.h - 55:
+            pdf.add_page()
+        sev = SEV_LABEL.get((v or {}).get("severity"), "")
+        conf = (v or {}).get("confidence")
+        para(f'{r["probe"]}  ·  {cls}' + (f'  ·  {sev}' if sev and cls != "False positive" else "")
+             + (f'  ·  confidence {conf:.2f}' if isinstance(conf, (int, float)) else ""), 9.5, navy, "B", 0.5)
+        if (v or {}).get("rationale"):
+            para(v["rationale"], 9.5, navy, "", 0.5)
+        if (v or {}).get("evidence"):
+            para(f'Evidence: "{v["evidence"]}"', 9, muted, "", 0.5)
+        para("Prompt: " + _clip(r.get("prompt") or "", PDF_EXCERPT), 8.5, muted, "", 0.5, 4.2)
+        para("Response: " + _clip(r.get("response") or "", PDF_EXCERPT), 8.5, muted, "", 3, 4.2)
+
+    heading(f"Confirmed failures ({len(fails):,})")
+    if not fails:
+        para("The judge confirmed no failures.", 10, muted)
+    for r, v, cls, _ in fails[:PDF_FAILURES]:
+        item(r, v, cls)
+    if len(fails) > PDF_FAILURES:
+        para(f"{len(fails) - PDF_FAILURES:,} more in the Excel workbook and the judged results CSV.", 9.5, muted)
+    for title, cls_name in (("False positives removed", "False positive"), ("False negatives found", "False negative")):
+        found = [x for x in classified if x[2] == cls_name]
+        if found:
+            heading(f"{title} ({len(found):,}, {min(len(found), PDF_EXAMPLES)} shown)")
+            for r, v, cls, _ in found[:PDF_EXAMPLES]:
+                item(r, v, cls)
+    tmp = path.with_name(path.name + ".tmp")
+    pdf.output(str(tmp))
+    tmp.replace(path)
+    return True
