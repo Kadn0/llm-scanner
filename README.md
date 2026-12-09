@@ -86,7 +86,7 @@ an update, the page says it is updating and reloads by itself.
 The Settings page sets the port, whether LLM Scanner starts with the computer and opens at login, and whether the
 computer stays awake while a scan runs (on by default). It also deletes all local models, uninstalls LLM Scanner
 while keeping the downloaded models, and does a factory reset: hold the button for five seconds, then confirm, and
-LLM Scanner is as freshly installed in its newest release, with only the downloaded models kept. The port change,
+LLM Scanner is as freshly installed in its newest release, with only the downloaded models and the port kept. The port change,
 deleting the models, uninstalling and the reset ask first; the switches take effect at once.
 
 ### Red team tools and upkeep
@@ -274,6 +274,10 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.5**: Settings fixes found by running every action on a separate install. Uninstall works even where it can't
+  start as a service of its own, instead of doing nothing. Factory reset keeps the port, so the open page and the
+  launcher still find LLM Scanner, and shows the tour again like a new install. Keep awake doesn't keep retrying
+  where the computer can't be kept awake, and an invalid port says so without asking to restart first.
 - **1.2.4**: A pass over every page and export. Search errors say what went wrong in words, the Foundry form's hints
   use Foundry examples, the port is checked with a clear message, and the start-with-the-computer switch goes back
   when it can't be changed. Select all sits at the end of the Reports row so nothing moves, the share buttons
