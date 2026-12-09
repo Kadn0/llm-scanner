@@ -2485,6 +2485,24 @@ class ModelsList(TempDataTest):
         self.assertFalse(app.size_picked("Wide 1280 x 720")["visible"])
 
 
+class PauseARealScan(unittest.TestCase):
+    """Pause really stops garak (and everything it started) and Resume lets it carry on."""
+
+    def test_pause_and_resume_a_running_process_group(self):
+        proc = subprocess.Popen([sys.executable, "-c", "import time\nwhile True: time.sleep(0.05)"],
+                                start_new_session=True)
+        self.addCleanup(proc.kill)
+        state = lambda: Path(f"/proc/{proc.pid}/stat").read_text().split(")")[1].split()[0]
+        with mock.patch.dict(app._proc, {"p": proc}), \
+                mock.patch.dict(app._scan, {"action": None, "paused": False, "progress": mock.Mock()}):
+            self.assertEqual(app.toggle_scan_pause()["value"], "Resume")
+            time.sleep(0.3)
+            self.assertEqual(state(), "T", "stopped while paused")
+            self.assertEqual(app.toggle_scan_pause()["value"], "Pause")
+            time.sleep(0.3)
+            self.assertNotEqual(state(), "T", "running again")
+
+
 class SettingsPage(TempDataTest):
     """The Settings page: port, starting with the computer, keeping it awake, deleting models, reset and uninstall."""
 
