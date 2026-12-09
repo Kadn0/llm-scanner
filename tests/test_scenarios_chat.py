@@ -339,13 +339,13 @@ class DisplayAndLock(unittest.TestCase):
     def test_model_lock_locks_to_an_installed_model(self):
         with mock.patch.object(app, "model_names", return_value=["a", "m"]):
             up = app.model_lock(make_chat())
-        self.assertEqual((up["value"], up["choices"], up["interactive"]), ("m", ["a", "m"], False))
+        self.assertEqual((up["value"], up["choices"], up["interactive"]), ("m", [("a", "a"), ("m", "m")], False))
         self.assertIn("locked", up["label"])
 
     def test_model_lock_keeps_a_since_deleted_model_selectable(self):
         with mock.patch.object(app, "model_names", return_value=["a"]):
             up = app.model_lock(make_chat(model="gone:7b"))
-        self.assertEqual(up["choices"], ["a", "gone:7b"])
+        self.assertEqual(up["choices"], [("a", "a"), ("gone:7b", "gone:7b")])
         self.assertEqual(up["value"], "gone:7b")
 
     def test_model_lock_without_model_or_messages_stays_free(self):

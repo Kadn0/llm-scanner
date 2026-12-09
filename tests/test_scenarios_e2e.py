@@ -6,6 +6,7 @@ Run from the app folder:  .venv/bin/python -m unittest discover -s tests -p test
 import html
 import importlib.util
 import json
+import zipfile
 import os
 import re
 import shutil
@@ -976,7 +977,7 @@ class Scenarios(unittest.TestCase):
         self.assertIn("Incomplete run", summary)
         self.assertIn("stopped before garak wrote its report", view)
         self.assertIn("start_run setup", raw)
-        names = json.dumps(files, default=str)
+        names = " ".join(zipfile.ZipFile(files["path"]).namelist())  # (Download all results: one zip)
         for f in ("beta_20260917-100000.report.jsonl", "beta_20260917-100000.report.txt",
                   "beta_20260917-100000.hitlog.jsonl"):
             self.assertIn(f, names)
@@ -1008,7 +1009,7 @@ class Scenarios(unittest.TestCase):
         self.assertIn("stopped before garak wrote its report", view)
         self.assertIn("start_run setup", raw)
         self.assertNotIn('"entry_type": "eval"', raw)
-        self.assertIn("delta_20260917-120000.report.jsonl", json.dumps(files, default=str))
+        self.assertIn("delta_20260917-120000.report.jsonl", zipfile.ZipFile(files["path"]).namelist())
         _, _, again, _ = self.call("/view_report", "no such report", FULL)
         self.assertEqual(again, raw, "an unknown name keeps the report on screen")
 
