@@ -835,6 +835,25 @@
   let filterTimer = null;
   new MutationObserver(() => { clearTimeout(filterTimer); filterTimer = setTimeout(filterModels, 50); })
     .observe(document.body, {subtree: true, childList: true});
+  // Copy summary (Reports): the shown report as text, for an email, a chat or a ticket.
+  document.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button.share-copy');
+    if (!btn) return;
+    const text = btn.dataset.text || '';
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (err) { /* no clipboard access: the old way */ }
+    if (!ok) {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.appendChild(area);
+      area.select();
+      try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+      area.remove();
+    }
+    btn.textContent = ok ? 'Copied' : 'Copy failed';
+    setTimeout(() => { btn.textContent = 'Copy summary'; }, 1600);
+  });
   // A running scan's progress card carries a heartbeat that changes every second. If it stops changing, the page
   // lost its connection to LLM Scanner (sleep, network, server restart) and only looks like the scan is stuck.
   let beat = null, beatSince = Date.now();

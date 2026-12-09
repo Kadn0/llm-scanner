@@ -397,7 +397,8 @@ class AppPages(unittest.TestCase):
 
         box, note = self.call("/save_hf_token", "hf_the_wrong_token")  # the fake Hugging Face rejects it
         self.assertIn("rejected", note)
-        self.assertFalse(settings.exists(), "a token Hugging Face refuses is not saved")
+        saved = lambda: json.loads(settings.read_text()) if settings.exists() else {}
+        self.assertNotIn("hf_token", saved(), "a token Hugging Face refuses is not saved")
 
         box, note = self.call("/save_hf_token", "  hf_a_valid_test_token  ")
         self.assertIn("test-account", note)
@@ -408,7 +409,7 @@ class AppPages(unittest.TestCase):
 
         box, note = self.call("/remove_hf_token")
         self.assertIn("No token set", note)
-        self.assertEqual(json.loads(settings.read_text()), {})
+        self.assertNotIn("hf_token", saved(), "the rest of the settings stay")
 
     def test_saving_an_empty_token_is_refused(self):
         _, note = self.call("/save_hf_token", "   ")

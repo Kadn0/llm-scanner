@@ -9,7 +9,9 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-REPORT_FORMAT = "4"  # bump to regenerate existing summaries after layout changes
+REPORT_FORMAT = "5"  # bump to regenerate existing summaries after layout changes
+EXAMPLE_NOTE = ("Example made from sample data: no model was scanned or judged. It shows what a report looks like; "
+                "delete it from the Reports list when you no longer need it.")
 SEVERITY = {1: "Critical", 2: "High", 3: "Medium", 4: "Low", 5: "Pass"}
 
 # The report is shown inside an iframe; in-page links must scroll within it instead of navigating the frame.
@@ -119,6 +121,7 @@ def parse(report_jsonl):
     meta["model"] = setup.get("plugins.target_name", "")
     meta["generations"] = setup.get("run.generations")
     meta["probespec"] = _probespec(setup)
+    meta["example"] = bool(setup.get("llm_scanner.example"))  # the example report LLM Scanner ships
     meta["complete"] = bool(meta.get("end")) and digest is not None
     if digest:
         meta["calibration"] = digest.get("meta", {}).get("calibration", {})
@@ -271,6 +274,7 @@ h3 { font-size:16px; margin:18px 0 8px; }
 .eyebrow { color:var(--muted); font-size:12px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; }
 .meta { color:var(--muted); font-size:13.5px; margin-top:6px; } .meta b { color:var(--text); font-weight:500; }
 .card { background:var(--card); border:none; border-radius:16px; padding:24px; margin-top:18px; box-shadow:var(--shadow); }
+.example-note { background:var(--fixbg); border:1px solid var(--fixline); border-radius:10px; padding:10px 14px; margin:16px 0 0; font-size:14px; }
 .tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-top:18px; }
 .tile { background:var(--card); border:none; border-radius:16px; padding:16px 18px; box-shadow:var(--shadow); }
 .tile .k { color:var(--muted); font-size:12.5px; } .tile .v { font-size:26px; font-weight:600; margin-top:2px; }
@@ -329,6 +333,8 @@ def render_html(data):
                f'{f" &nbsp;·&nbsp; <b>{len(parts)}</b> parts" if len(parts) > 1 else ""}'
                f' &nbsp;·&nbsp; garak <b>{_e(m.get("garak"))}</b>'
                f'{"" if m.get("complete") else " &nbsp;·&nbsp; <b style=color:var(--high)>Incomplete run</b>"}</div>')
+    if m.get("example"):
+        out.append(f'<div class="example-note">{_e(EXAMPLE_NOTE)}</div>')
 
     # KPIs
     out.append('<div class="tiles">'

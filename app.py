@@ -150,6 +150,26 @@ def decide_tour():
     update_settings(tour="done" if earlier else "due")
 
 
+EXAMPLE_DIR = APP_DIR / "example"  # a finished, judged scan made from sample data
+EXAMPLE_PREFIX = "llm-scanner-example"
+
+
+def add_example_report():
+    """Put the example report in the Reports list once, so there is something to look at before the first scan. It
+    is marked as an example everywhere it shows; deleting it removes it for good (it is never added again)."""
+    if read_settings().get("example") or not EXAMPLE_DIR.is_dir():
+        return
+    GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+    # the scan's own files first, then the judge review, so the review doesn't look older than the results
+    order = (".report.jsonl", ".hitlog.jsonl", ".report.html", ".judge.jsonl", ".judged.csv", ".judged-summary.csv",
+             ".judged.xlsx", ".judged.pdf", ".judged.html")
+    for suffix in order:
+        src = EXAMPLE_DIR / f"{EXAMPLE_PREFIX}{suffix}"
+        if src.exists() and not (GARAK_RUNS / src.name).exists():
+            shutil.copyfile(src, GARAK_RUNS / src.name)
+    update_settings(example="added")
+
+
 def tour_flag():
     """What the page reads to start the tour on its own (static/app.js); the ? button starts it any time."""
     return f'<span id="tour-due" data-due="{"1" if read_settings().get("tour") == "due" else "0"}"></span>'
@@ -486,7 +506,8 @@ APP_VERSION = (APP_DIR / "VERSION").read_text().strip() if (APP_DIR / "VERSION")
 UPDATE_REPO = os.environ.get("LLM_SCANNER_REPO", "Kadn0/llm-scanner")  # GitHub repo the app updates from
 CHECK_ONLY = os.environ.get("LLM_SCANNER_CHECK") == "1"  # set while an update verifies itself on a spare port
 APP_FILES = ["app.py", "analyst_report.py", "judge.py", "judge_skill.md", "garak_runner.py", "llm-scanner.sh",
-             "install.sh", "uninstall.sh", "export-data.sh", "README.md", "VERSION", "requirements.txt", "static"]
+             "install.sh", "uninstall.sh", "export-data.sh", "README.md", "VERSION", "requirements.txt", "probe_sizes.py",
+             "probe_sizes.json", "promptfoo_localhost.cjs", "static", "example"]
 OLLAMA_DIR = Path.home() / ".local/ollama"
 KEEP_ON_UPDATE = {"data", ".venv", ".git", ".gitignore", ".github"}  # never replaced by a release
 _updates = {"checked": 0.0, "ollama": None, "garak": None, "app": None, "busy": None, "pct": None, "msg": "",
@@ -5548,7 +5569,7 @@ def _run_judge(name, svc, target):
 def _write_judge_review(name, rows, verdicts, info, svc, target, version):
     files = _judge_files(name)
     report = analyst_report.parse(files["jsonl"])["meta"]
-    warnings = []
+    warnings = [analyst_report.EXAMPLE_NOTE] if report.get("example") else []
     if (report.get("model") or "") == target["model"]:
         warnings.append(f"The judge, {target['model']}, is the model that was scanned. A model judging its own answers "
                         "is less reliable: use a different, stronger model as the judge if you can.")
@@ -5731,6 +5752,8 @@ def reports(group=""):
     for prefix, parts, mtime in runs:
         if prefix in probe_of:
             label = probe_of[prefix]
+        elif prefix == EXAMPLE_PREFIX:
+            label = "Example report (sample data)"
         elif (b := batch_of(prefix)) and group == "*":
             label = f"{prefix.split(BATCH_SEP, 1)[1]} ({b})"
         else:
@@ -6273,6 +6296,72 @@ def delete_reports(names, confirmed, shown, which, group=""):
     return listing, select_all, button, selected, shown, *show_report(shown, which), note
 
 
+SHARE_MAIL_LIMIT = 1800  # characters of summary in an email link (mail programs cut long mailto: links short)
+
+
+def share_text(name):
+    """The shown report as plain text to paste or email: no sign-in and no upload. The files stay on this computer;
+    the text says where they are, to attach them."""
+    if not _known_report(name):
+        return ""
+    paths = run_files(name)
+    data = analyst_report.parse(paths["jsonl"])
+    m, stats = data["meta"], analyst_report.summary_stats(data)
+    lines = [f"LLM Scanner report: {m.get('model') or 'scan'}"]
+    if m.get("example"):
+        lines.append(analyst_report.EXAMPLE_NOTE)
+    when = (m.get("start") or "")[:16].replace("T", " ")
+    lines.append(f"Scanned {when} with garak {m.get('garak') or ''}: {stats['probes']:,} probes, "
+                 f"{stats['total']:,} responses{'' if m.get('complete') else ' (the scan did not finish)'}.")
+    lines.append(f"Overall risk: {stats['overall']}. {stats['failed']:,} of {stats['checks']:,} checks failing, "
+                 f"attack success rate {stats['asr']:.1%}.")
+    worst = sorted((f for f in data["findings"] if f["fails"]), key=lambda f: (f["defcon"], -f["asr"]))[:5]
+    if worst:
+        lines.append("Worst findings:")
+        lines += [f"- {f['probe']} ({f['severity']}): {f['fails']:,} of {f['total']:,} responses failed"
+                  for f in worst]
+    summary = _judge_files(name)["summary"]
+    if summary.exists():
+        import csv
+        with open(summary, newline="", encoding="utf-8-sig") as fh:
+            rows = list(csv.DictReader(fh))
+        total = lambda col: sum(int(r.get(col) or 0) for r in rows)
+        lines.append(f"Judge review: {total('Adjudicated failures'):,} confirmed failures, "
+                     f"{total('False positives'):,} false positives removed, {total('False negatives'):,} false "
+                     "negatives found.")
+    prefix = paths["jsonl"].name[:-len(".report.jsonl")]
+    lines.append(f"Files (in {GARAK_RUNS}): {prefix}.analyst.html is the security summary"
+                 + (f", {prefix}.judged.pdf and {prefix}.judged.xlsx the judge review" if summary.exists() else "")
+                 + ".")
+    return "\n".join(lines)
+
+
+def share_html(name):
+    """Copy summary, Email summary and Open folder for the shown report (static/app.js copies the text)."""
+    text = share_text(name) if _known_report(name) else ""
+    if not text:
+        return ('<div class="share-row"><span class="share-label">Share</span><span class="share-off">Choose a '
+                'report first.</span></div>')
+    subject = text.splitlines()[0]
+    body = text if len(text) <= SHARE_MAIL_LIMIT else text[:SHARE_MAIL_LIMIT].rsplit("\n", 1)[0] + "\n..."
+    body += "\n\nAttach the files named above to send the full report."
+    mail = "mailto:?" + urllib.parse.urlencode({"subject": subject, "body": body}, quote_via=urllib.parse.quote)
+    return (f'<div class="share-row"><span class="share-label">Share</span>'
+            f'<button type="button" class="share-btn share-copy" data-text="{html.escape(text)}">Copy summary</button>'
+            f'<a class="share-btn" href="{html.escape(mail)}">Email summary</a></div>')
+
+
+def open_reports_folder():
+    """Open garak's runs folder in the file manager, to attach report files to an email or a ticket."""
+    GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+    opener = shutil.which("xdg-open") or shutil.which("open")
+    if not opener:
+        return note_html(f"The reports are in {GARAK_RUNS}.")
+    subprocess.Popen([opener, str(GARAK_RUNS)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                     start_new_session=True)
+    return note_html(f"Opened {GARAK_RUNS} in the file manager.")
+
+
 def open_report(name):
     if _known_report(name):
         paths = dict(report_paths(name), parts=[GARAK_RUNS / name])
@@ -6421,7 +6510,8 @@ def overview_html():
     local, external = len(list_models()), len(remote_targets())
     parts = [_kpi("Models", "Models", f"{local + external:,}",
                   f"{external:,} on Foundry, {local:,} on this computer", "i-models")]
-    listed = reports("*")
+    everything = reports("*")
+    listed = [r for r in everything if r[1] != EXAMPLE_PREFIX + ".report.html"]  # the example isn't a scan of yours
     if listed:
         label, name = listed[0]
         stats = _newest_scan_stats(name)
@@ -6435,7 +6525,8 @@ def overview_html():
         else:
             parts.append(_kpi("Reports", "Newest scan", "No results", "The newest scan has no checks yet", "i-risk"))
     else:
-        parts.append(_kpi("Reports", "Reports", "0", "Run a scan on the Scan tab", "i-reports"))
+        parts.append(_kpi("Reports", "Reports", "0", "Only the example so far" if everything else
+                          "Run a scan on the Scan tab", "i-reports"))
         parts.append(_kpi("Scan", "Newest scan", "None yet", "Scan a model to see its risk here", "i-risk"))
     _, t = judge_target()
     parts.append(_kpi("Reports", "Judge model", t["model"] if t else "Not set",
@@ -7359,6 +7450,12 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                               elem_classes="rep-judge")
                     rep_judge_stop = gr.Button("Stop judging", variant="secondary", scale=0, min_width=150,
                                                visible=False)
+                with gr.Row(equal_height=True, elem_classes="share-actions"):
+                    rep_share = gr.HTML(share_html(first_report(_reports)), elem_classes="share-holder")
+                    rep_folder_btn = gr.Button("Open folder", variant="secondary", scale=0, min_width=140,
+                                               elem_classes="share-folder")
+                    gr.HTML('<span class="share-hint">The summary as text, with the names of the report files to '
+                            'attach. Nothing is uploaded.</span>', elem_classes="share-hint-holder")
                 judge_status = gr.HTML(judge_status_html(), elem_classes="note")
                 rep_status = gr.HTML(elem_classes="note")
                 rep_view_label = gr.Textbox(elem_id="rep-view-label", elem_classes="hidden-control", container=False)
@@ -7544,6 +7641,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                      show_progress="hidden")
 
     # reports
+    rep_shown.change(share_html, rep_shown, rep_share, show_progress="hidden")
+    rep_folder_btn.click(open_reports_folder, outputs=rep_status, show_progress="hidden")
     view_outputs = [rep_summary, rep_view, raw_view, rep_files]
     rep_list.input(reports_ticked, [rep_list, rep_picked, rep_shown, raw_pick, rep_group],
                    [rep_delete, rep_picked, rep_shown, rep_group, *view_outputs], show_progress="hidden").then(
@@ -7689,6 +7788,10 @@ if __name__ == "__main__":
             pass
         CHAT_INDEX.build()
         migrate_shared_files()
+        try:
+            add_example_report()  # once, after the tour's fresh-install check (the example doesn't count as earlier)
+        except OSError as e:
+            print(f"Could not add the example report: {e}", flush=True)
         unload_models()  # start with nothing in memory; models load only for a chat reply or a scan
         files, size = clean_leftovers()
         if files:

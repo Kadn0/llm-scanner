@@ -8,6 +8,7 @@ import html
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -2440,6 +2441,51 @@ class ModelsList(TempDataTest):
         self.assertEqual(app.image_dimensions("Wide 1280 x 720", 300, 300), (1280, 720), "presets ignore the fields")
         self.assertTrue(app.size_picked(app.CUSTOM_SIZE)["visible"])
         self.assertFalse(app.size_picked("Wide 1280 x 720")["visible"])
+
+
+class ExampleReport(TempDataTest):
+    """The example report: a judged scan made from sample data, in the Reports list once, marked everywhere."""
+    NAME = app.EXAMPLE_PREFIX + ".report.html"
+
+    def test_added_once_marked_as_an_example_and_gone_for_good_when_deleted(self):
+        app.add_example_report()
+        self.assertIn(("Example report (sample data)", self.NAME),
+                      [(" ".join(lbl.split()[:4]), n) for lbl, n in app.reports()])
+        summary, *_ = app.show_report(self.NAME)
+        self.assertIn("Example made from sample data", html.unescape(summary))
+        judged, _ = app.judge_view(self.NAME)
+        self.assertIn("Example made from sample data", html.unescape(judged))
+        self.assertNotIn("has new results since it was judged", judged, "the review is as new as the results")
+        self.assertIn("Only the example so far", app.overview_html(), "the stat cards count only real scans")
+        app.delete_reports([self.NAME], True, self.NAME, app.RAW_FULL)
+        self.assertEqual(list(app.GARAK_RUNS.glob(app.EXAMPLE_PREFIX + "*")), [])
+        app.add_example_report()
+        self.assertEqual(app.reports(), [], "never added again")
+
+    def test_the_shipped_files_name_no_local_address(self):
+        for f in app.EXAMPLE_DIR.iterdir():
+            if f.suffix in (".jsonl", ".html", ".csv"):
+                self.assertNotIn("127.0.0.1", f.read_text(encoding="utf-8"), f.name)
+
+    def test_share_text_and_email_link(self):
+        app.add_example_report()
+        text = app.share_text(self.NAME)
+        self.assertTrue(text.startswith("LLM Scanner report: gpt-4o"))
+        self.assertIn("Example made from sample data", text)
+        self.assertIn("Overall risk:", text)
+        self.assertIn("Worst findings:", text)
+        self.assertIn("Judge review:", text)
+        self.assertIn(str(app.GARAK_RUNS), text)
+        share = app.share_html(self.NAME)
+        self.assertIn('class="share-btn share-copy"', share)
+        mail = html.unescape(re.search(r'href="(mailto:[^"]+)"', share).group(1))
+        self.assertTrue(mail.startswith("mailto:?subject=LLM%20Scanner%20report"))
+        self.assertLess(len(mail), 6000, "short enough for mail programs")
+        self.assertIn("Choose a report first", app.share_html(None))
+        with mock.patch.object(app.shutil, "which", return_value="/usr/bin/xdg-open"), \
+                mock.patch.object(app.subprocess, "Popen") as popen:
+            self.assertIn("Opened", app.open_reports_folder())
+        self.assertEqual(popen.call_args[0][0], ["/usr/bin/xdg-open", str(app.GARAK_RUNS)])
 
 
 class FirstRunTour(TempDataTest):

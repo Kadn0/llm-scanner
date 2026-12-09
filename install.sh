@@ -158,13 +158,14 @@ ln -sf "$OLLAMA_DIR/bin/ollama" "$LOCAL_BIN/ollama"
 
 # ---------------------------------------------------------------- app + Python environment
 step "Installing the LLM Scanner app"
-mkdir -p "$APP_DIR/static" "$APP_DIR/data"
+mkdir -p "$APP_DIR/static" "$APP_DIR/example" "$APP_DIR/data"
 if [ "$SRC_DIR" != "$APP_DIR" ]; then
   for f in app.py analyst_report.py judge.py judge_skill.md garak_runner.py llm-scanner.sh install.sh uninstall.sh \
-           export-data.sh README.md VERSION requirements.txt; do
+           export-data.sh README.md VERSION requirements.txt probe_sizes.py probe_sizes.json promptfoo_localhost.cjs; do
     if [ -f "$SRC_DIR/$f" ]; then cp "$SRC_DIR/$f" "$APP_DIR/"; fi
   done
   cp "$SRC_DIR"/static/* "$APP_DIR/static/"
+  if [ -d "$SRC_DIR/example" ]; then cp "$SRC_DIR"/example/* "$APP_DIR/example/"; fi
 fi
 chmod +x "$APP_DIR"/*.sh
 info "App files copied to $APP_DIR"
