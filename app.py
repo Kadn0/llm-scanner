@@ -6401,18 +6401,16 @@ def share_text(name):
 
 
 def share_html(name):
-    """Copy summary, Email summary and Open folder for the shown report (static/app.js copies the text)."""
+    """The Share label, and what Copy summary and Email summary use (static/app.js reads #share-data)."""
     text = share_text(name) if _known_report(name) else ""
     if not text:
-        return ('<div class="share-row"><span class="share-label">Share</span><span class="share-off">Choose a '
-                'report first.</span></div>')
+        return '<span class="share-label">Share</span><span id="share-data" hidden></span>'
     subject = text.splitlines()[0]
     body = text if len(text) <= SHARE_MAIL_LIMIT else text[:SHARE_MAIL_LIMIT].rsplit("\n", 1)[0] + "\n..."
     body += "\n\nAttach the files named above to send the full report."
     mail = "mailto:?" + urllib.parse.urlencode({"subject": subject, "body": body}, quote_via=urllib.parse.quote)
-    return (f'<div class="share-row"><span class="share-label">Share</span>'
-            f'<button type="button" class="share-btn share-copy" data-text="{html.escape(text)}">Copy summary</button>'
-            f'<a class="share-btn" href="{html.escape(mail)}">Email summary</a></div>')
+    return (f'<span class="share-label">Share</span><span id="share-data" hidden data-text="{html.escape(text)}" '
+            f'data-mail="{html.escape(mail)}"></span>')
 
 
 def open_reports_folder():
@@ -6959,7 +6957,8 @@ def pyrit_html():
     v = pyrit_version()
     docs = f'<a href="{PYRIT_DOCS}" target="_blank" rel="noopener">PyRIT documentation</a>'
     if not v:
-        return f'<p class="sub">PyRIT is not installed on this computer (it goes in ~/.local/pyrit). {docs}</p>'
+        return (f'<p class="sub">PyRIT\'s own web interface, for red-team runs against your models. It runs on this '
+                f'computer only and only while started here. {docs}</p>')  # (the line below says it isn't installed)
     return (f'<p class="sub">PyRIT {html.escape(v)}\'s own web interface. It runs on this computer only, uses PyRIT\'s '
             'settings in <code>~/.pyrit</code>, and only runs while started here. It takes about half a minute to '
             f'start. {docs}</p>')
@@ -7644,7 +7643,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 gr.HTML('<h2>Activity</h2>')
                 scan_progress = gr.HTML(IDLE_PROGRESS, elem_classes="scanprog-holder")
                 scan_log = gr.Code(show_label=False, language=None, lines=22, max_lines=22,
-                                   value="No scan running.", elem_classes="log")
+                                   value="The scan's output appears here once it starts.", elem_classes="log")
 
         # ---------------- Reports
         with gr.Tab("Reports"):
@@ -7681,8 +7680,6 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                            info="This run has a report for each probe. Pick one to see its results.")
                 rep_batch = gr.HTML(elem_classes="note batch-holder")
                 with gr.Row(equal_height=True, elem_classes="report-actions"):
-                    rep_all = gr.Checkbox(label="Select all", value=False, scale=0, min_width=130,
-                                          elem_classes="select-all")
                     rep_open = gr.Button("Open summary in browser", variant="secondary", scale=0, min_width=220,
                                          elem_classes="rep-open")
                     rep_delete = gr.Button("Delete reports", variant="stop", scale=0, min_width=170, interactive=False,
@@ -7691,8 +7688,13 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                               elem_classes="rep-judge")
                     rep_judge_stop = gr.Button("Stop judging", variant="secondary", scale=0, min_width=150,
                                                visible=False)
+                    # last: it shows only while a report is ticked, and nothing after it may move
+                    rep_all = gr.Checkbox(label="Select all", value=False, scale=0, min_width=130,
+                                          elem_classes="select-all")
                 with gr.Row(equal_height=True, elem_classes="share-actions"):
                     rep_share = gr.HTML(share_html(first_report(_reports)), elem_classes="share-holder")
+                    gr.Button("Copy summary", variant="secondary", scale=0, min_width=150, elem_classes="share-copy")
+                    gr.Button("Email summary", variant="secondary", scale=0, min_width=150, elem_classes="share-mail")
                     rep_folder_btn = gr.Button("Open folder", variant="secondary", scale=0, min_width=140,
                                                elem_classes="share-folder")
                     gr.HTML('<span class="share-hint">The summary as text, with the names of the report files to '

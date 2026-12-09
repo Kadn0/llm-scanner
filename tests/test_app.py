@@ -2659,11 +2659,11 @@ class ExampleReport(TempDataTest):
         self.assertIn("Judge review:", text)
         self.assertIn(str(app.GARAK_RUNS), text)
         share = app.share_html(self.NAME)
-        self.assertIn('class="share-btn share-copy"', share)
-        mail = html.unescape(re.search(r'href="(mailto:[^"]+)"', share).group(1))
+        self.assertIn('id="share-data"', share)
+        mail = html.unescape(re.search(r'data-mail="(mailto:[^"]+)"', share).group(1))
         self.assertTrue(mail.startswith("mailto:?subject=LLM%20Scanner%20report"))
         self.assertLess(len(mail), 6000, "short enough for mail programs")
-        self.assertIn("Choose a report first", app.share_html(None))
+        self.assertNotIn("data-text", app.share_html(None), "nothing to copy without a report")
         with mock.patch.object(app.shutil, "which", return_value="/usr/bin/xdg-open"), \
                 mock.patch.object(app.subprocess, "Popen") as popen:
             self.assertIn("Opened", app.open_reports_folder())

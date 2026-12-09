@@ -61,6 +61,8 @@
     document.querySelectorAll('.page-title, .crumb-page').forEach((el) => { if (el.textContent !== name) el.textContent = name; });
     const sub = document.querySelector('.page-sub');
     if (sub && PAGE_SUBS[name] && sub.textContent !== PAGE_SUBS[name]) sub.textContent = PAGE_SUBS[name];
+    const title = `${name} · LLM Scanner`;  // the browser tab says which page this is
+    if (document.title !== title) document.title = title;
   };
   new MutationObserver(showPageName).observe(document.body, {subtree: true, attributes: true, attributeFilter: ['aria-selected']});
   showPageName();
@@ -848,6 +850,14 @@
   let filterTimer = null;
   new MutationObserver(() => { clearTimeout(filterTimer); filterTimer = setTimeout(filterModels, 50); })
     .observe(document.body, {subtree: true, childList: true});
+  // Email summary: opens the computer's mail program with the summary filled in (attachments can't go in a link).
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('button.share-mail');
+    if (!btn) return;
+    const mail = document.querySelector('#share-data')?.dataset.mail;
+    if (mail) window.location.href = mail;
+    else { btn.textContent = 'Choose a report'; setTimeout(() => { btn.textContent = 'Email summary'; }, 1600); }
+  });
   // Start promptfoo / Start PyRIT: a tab opens at once (a click may open one; a page that opens it later is blocked)
   // saying the tool is starting, and moves to the tool's page when its Open link appears. If it fails, the tab closes.
   document.addEventListener('click', (e) => {
@@ -1011,7 +1021,8 @@
   document.addEventListener('click', async (e) => {
     const btn = e.target.closest('button.share-copy');
     if (!btn) return;
-    const text = btn.dataset.text || '';
+    const text = document.querySelector('#share-data')?.dataset.text || '';
+    if (!text) { btn.textContent = 'Choose a report'; setTimeout(() => { btn.textContent = 'Copy summary'; }, 1600); return; }
     let ok = false;
     try { await navigator.clipboard.writeText(text); ok = true; } catch (err) { /* no clipboard access: the old way */ }
     if (!ok) {

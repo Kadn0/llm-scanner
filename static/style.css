@@ -5,6 +5,7 @@
    9 for fills), so risk still reads as risk. static/app.js puts .dark on the body for dark mode (the default follows
    the computer's setting). */
 :root {
+  --input-line:#323945;
   --overlay:rgba(17,20,24,.72);
   --hold-1:#2f9e44; --hold-2:#f5c400; --hold-3:#e03131; --hold-inv-1:#d061bb; --hold-inv-2:#0a3bff;
   --hold-inv-3:#1fcece; --danger-fill:#c62a2f; --on-danger:#ffffff;
@@ -30,6 +31,7 @@
   color-scheme:dark;
 }
 body:not(.dark) {
+  --input-line:#d2d6da;
   --overlay:rgba(52,71,103,.45);
   --hold-1:#2f9e44; --hold-2:#f5c400; --hold-3:#e03131; --hold-inv-1:#d061bb; --hold-inv-2:#0a3bff;
   --hold-inv-3:#1fcece; --danger-fill:#c62a2f; --on-danger:#ffffff;
@@ -299,6 +301,7 @@ button.card-gear:hover { opacity:1; background-color:var(--gray-4) !important; }
 .models-table .mt-row > button { justify-self:end; }
 .mt-image .mt-cells .mt-cell:first-child { font-family:inherit; font-size:14px; font-weight:500; }
 .mt-cells .mt-cell:nth-child(4) { color:var(--text-2); font-size:13px; }
+.mt-cells .mt-cell:nth-child(5), .mt-cells .mt-cell:nth-child(3) { white-space:nowrap; overflow-wrap:normal; }
 .models-filter { max-width:420px; margin:0 auto 4px 0 !important; align-self:flex-start; width:100%; }
 .mt-no-match-holder:has(.mt-no-match[hidden]), .models-table .mt-row.mt-filtered { display:none !important; }
 .models-disk { color:var(--text-2); font-size:13px; margin:2px 0 0; }
@@ -692,7 +695,7 @@ a.mt-model-name:hover { color:var(--accent) !important; text-decoration:underlin
    report being viewed (Open in browser). */
 /* (hidden but keeping its place, so the buttons after it don't move) */
 .card:has(.report-list input:checked) .report-actions .rep-open { visibility:hidden !important; }
-.card:has(.report-list):not(:has(.report-list input:checked)) .report-actions .select-all { display:none !important; }
+.card:has(.report-list):not(:has(.report-list input:checked)) .report-actions .select-all { visibility:hidden !important; }
 .report-list label { cursor:pointer; }
 .report-list label.viewing { box-shadow:inset 3px 0 0 var(--accent); }
 .report-list label.viewing:not(:has(input:checked)) { background:var(--gray-3) !important; }
@@ -1077,12 +1080,12 @@ button.nav-tour { --glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.or
 button.nav-tour:hover { --glyph-color:var(--icon-yellow); }
 button.nav-refresh { --glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8'/%3E%3Cpath d='M21 3v5h-5'/%3E%3Cpath d='M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16'/%3E%3Cpath d='M8 16H3v5'/%3E%3C/svg%3E"); }
 button.nav-refresh:hover { --glyph-color:var(--icon-red); }
-button.nav-refresh:hover::before { animation:nav-spin 1s linear infinite; }
+button.nav-refresh:hover::before { animation:nav-spin 1.2s linear infinite; }
 button.nav-updates { --glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 7-7 7 7'/%3E%3Cpath d='M12 19V5'/%3E%3C/svg%3E"); --glyph-color:var(--text-2); }
 body.has-updates button.nav-updates, body.has-updates .gradio-container .contain button.nav-updates {
         --glyph-color:var(--icon-green); }  /* an update waits (static/app.js) */
-button.nav-updates:hover::before { animation:nav-bounce .8s ease-in-out infinite; }
-button.nav-tour:hover::before { animation:nav-wiggle .7s ease-in-out; }
+button.nav-updates:hover::before { animation:nav-bounce 1.2s ease-in-out infinite; }
+button.nav-tour:hover::before { animation:nav-wiggle 1.2s ease-in-out infinite; }
 .theme-toggle[data-mode="dark"]:hover::after { transform:rotate(-18deg); }
 .theme-toggle[data-mode="light"]:hover::before { transform:rotate(45deg); }
 body.reduce-motion .theme-toggle[data-mode="dark"]:hover::after, body.reduce-motion .theme-toggle[data-mode="light"]:hover::before,
@@ -1094,9 +1097,9 @@ body.reduce-motion .gradio-container .contain .theme-toggle[data-mode="light"]:h
 .theme-toggle[data-mode="light"]::after { transform:translateY(150%); opacity:0; }
 .theme-toggle[data-mode="dark"]:hover { --glyph-color:var(--icon-white); }
 .theme-toggle[data-mode="light"]:hover { --glyph-color:var(--icon-yellow); }
-@keyframes nav-wiggle { 0%, 100% { transform:rotate(0); } 25% { transform:rotate(-14deg); } 75% { transform:rotate(14deg); } }
+@keyframes nav-wiggle { 0%, 60%, 100% { transform:rotate(0); } 15% { transform:rotate(-14deg); } 30% { transform:rotate(12deg); } 45% { transform:rotate(-5deg); } }  /* (a wiggle, then a rest) */
 @keyframes nav-spin { to { transform:rotate(360deg); } }
-@keyframes nav-bounce { 0%, 100% { transform:translateY(0); } 45% { transform:translateY(-3px); } 70% { transform:translateY(1px); } }
+@keyframes nav-bounce { 0%, 60%, 100% { transform:translateY(0); } 25% { transform:translateY(-3px); } 45% { transform:translateY(1px); } }  /* (a hop, then a rest) */
 body.reduce-motion .statusrow > button.nav-icon::before, body.reduce-motion .theme-toggle::before,
 body.reduce-motion .theme-toggle::after, body.reduce-motion .gradio-container .contain .statusrow > button.nav-icon::before,
 body.reduce-motion .gradio-container .contain .theme-toggle::before,
@@ -1212,16 +1215,9 @@ body.reduce-motion .gradio-container .contain .theme-toggle::after { animation:n
 
 /* Reports: share the shown report without signing in to anything (static/app.js copies the text) */
 .share-actions { align-items:center !important; flex-wrap:wrap !important; gap:8px !important; }
-.share-holder { flex:0 1 auto !important; width:auto !important; min-width:0 !important; }
+.share-holder { flex:0 0 auto !important; width:auto !important; min-width:0 !important; align-self:center; }
 .share-hint-holder { flex:1 1 240px !important; min-width:0 !important; }
-.share-row { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 .share-label { color:var(--text-2); font-size:12.5px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; margin-right:4px; }
-.share-actions button.share-folder { height:38px !important; min-height:38px !important; padding:0 16px !important; }
-.share-btn { display:inline-flex; align-items:center; height:38px; padding:0 16px; border-radius:8px; border:none; cursor:pointer;
-        background:var(--card); color:var(--text-1); box-shadow:var(--tile-shadow); font:600 13px "Open Sans",sans-serif;
-        text-decoration:none !important; text-transform:uppercase; letter-spacing:.02em; }
-.share-btn:hover { background:var(--gray-3); color:var(--text-strong); }
-.share-btn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .share-hint, .share-off { color:var(--text-2); font-size:13px; }
 
 /* Settings page */
@@ -1257,3 +1253,9 @@ body.reduce-motion .gradio-container .contain .theme-toggle::after { animation:n
         -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m16 12-4-4-4 4'/%3E%3Cpath d='M12 16V8'/%3E%3C/svg%3E") center / contain no-repeat; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m16 12-4-4-4 4'/%3E%3Cpath d='M12 16V8'/%3E%3C/svg%3E") center / contain no-repeat; animation:updating-rise 1.6s ease-in-out infinite; }
 @keyframes updating-rise { 0%, 100% { transform:translateY(0); } 50% { transform:translateY(-5px); } }
 body.reduce-motion .updating-icon, body.reduce-motion .gradio-container .contain .updating-icon { animation:none; }
+
+/* text boxes without a label box (search and filter fields) keep an outline, so they read as fields on a white card */
+.block:not(.padded):not(#chat-input):not(#img-prompt):not(.hidden-control) label.show_textbox_border :is(input, textarea) {
+        border:1px solid var(--input-line) !important; border-radius:8px !important; }
+.block:not(.padded):not(#chat-input):not(#img-prompt):not(.hidden-control) label.show_textbox_border :is(input, textarea):focus {
+        border-color:var(--accent) !important; }
