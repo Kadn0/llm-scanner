@@ -1,9 +1,11 @@
 # LLM Scanner
 
-A local Gradio app (`app.py`) that downloads models into Ollama, chats with them, generates images, and scans chat
-models with garak. `analyst_report.py` builds the security summary, `judge.py` + `judge_skill.md` the judge review,
-`garak_runner.py` wraps garak (answers saved as they arrive, request lines the app watches), `static/` holds the CSS
-and browser script.
+A local Gradio app (`app.py`) that scans models with garak and has a second model judge the results. Its main use is
+Microsoft Foundry deployments (added on the Models tab, one by one or with Multi add), with a Claude Opus deployment
+as the judge; it also downloads models into Ollama, chats with them and generates images. `analyst_report.py` builds
+the security summary, `judge.py` + `judge_skill.md` the judge review (CSV, HTML, Excel via openpyxl, PDF via fpdf2),
+`garak_runner.py` wraps garak (answers saved as they arrive, request lines the app watches, and for a Claude
+deployment Messages requests in place of chat completions), `static/` holds the CSS and browser script.
 
 ## Run the tests
 
@@ -47,9 +49,10 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   and check it in both modes. A `body:not(.dark) X` override also needs a `body:not(.dark) .gradio-container
   .contain X` copy, or Gradio's prefixed copy of `X` outranks it.
 - Layout, as in the reference: above 1100px the pages are a fixed sidebar (section headings placed by
-  `static/app.js`, a help card at the bottom); the top bar has the page's name on the left and Ollama, GPU, RAM and
-  the refresh / updates / light-dark icon buttons on the right; the update box opens under the bell; the stat cards
-  come next. Gradio moves tabs that don't fit the tab list's width into a menu, so the list keeps a wide,
+  `static/app.js`); the top bar has the page's name on the left and Ollama, GPU, RAM and the tour / refresh /
+  updates / light-dark icon buttons on the right; the update box opens under the bell; the scan progress pins to the
+  top while a scan runs; the stat cards come next. Images are a mode of the chat panel, not a page. Icons are Lucide
+  (`static/LUCIDE-LICENSE.txt`), set by page name through the `data-page` attribute app.js adds. Gradio moves tabs that don't fit the tab list's width into a menu, so the list keeps a wide,
   transparent, click-through box and only its buttons are sidebar-wide; the sidebar's background is the brand
   block behind it.
 - Type: Open Sans and IBM Plex Mono. Corners: 6px badges, 8px controls and icon tiles, 12px inner panels, 16px
@@ -71,4 +74,10 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   end scan use an external service pointing at a fake OpenAI-compatible server, probes `test.Test` / `test.Blank`,
   and `XDG_DATA_HOME` set so garak's runs folder is `LLM_SCANNER_GARAK_RUNS`.
 - garak 0.17.1 exits 0 when an OpenAI-compatible service refuses the key; `garak_runner.py` exits 3 instead.
+- Claude on Foundry has no chat completions route: a base URL ending in `/anthropic` gets Messages requests (key in
+  `api-key`, `anthropic-version`, no sampling settings) in the connection test, the judge and, through
+  `LLM_SCANNER_API=anthropic`, in `garak_runner.py`. To test it end to end, point an external model at a fake
+  Messages server on `http://127.0.0.1:<port>/anthropic`.
+- The first-run tour covers the page in a fresh browser: browser tests set `localStorage` `llm-scanner-tour` to
+  `done` first (`TOUR_SEEN` in `test_visual.py`).
 - A scan with an empty probe list is garak's whole default scan: never launch one by accident (see `_continue_halted`).

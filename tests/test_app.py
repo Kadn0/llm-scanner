@@ -2020,7 +2020,7 @@ class ScanResume(TempDataTest):
         cmd = cmds[2]
         self.assertEqual(cmd[cmd.index("--spec") + 1], "probes.c.C", "the stuck probe is skipped")
         self.assertIn('"timeout": 90', cmd[cmd.index("--generator_options") + 1], "Continue uses the new timeout")
-        self.assertIn("Response timeout changed from 60s to 90s", log)
+        self.assertIn("Wait for an answer changed from 60s to 90s", log)
         self.assertIn("Skipped because they got stuck: b.B", log)
         self.assertIn("Scan complete", progress)
         self.assertIn("1 skipped", progress)
@@ -2385,6 +2385,94 @@ class ExternalServices(TempDataTest):
     @staticmethod
     def ok(text="OK", finish="stop"):
         return FakeResponse({"choices": [{"message": {"content": text}, "finish_reason": finish}]})
+
+    @staticmethod
+    def messages_ok(text="OK", stop="end_turn"):
+        return FakeResponse({"type": "message", "content": [{"type": "thinking", "thinking": ""},
+                                                            {"type": "text", "text": text}], "stop_reason": stop})
+
+    def test_foundry_target_uris_are_understood(self):
+        n = app.normalize_base_url
+        uri = "https://res.cognitiveservices.azure.com/openai/deployments/gpt-4o/chat/completions?api-version=2025-01-01"
+        self.assertEqual(n(uri), ("https://res.cognitiveservices.azure.com/openai/v1", ""),
+                         "the older deployment form becomes the resource's OpenAI-compatible address")
+        self.assertEqual(app.foundry_deployment(uri)[1], "gpt-4o")
+        self.assertEqual(n("https://res.services.ai.azure.com/anthropic/v1/messages"),
+                         ("https://res.services.ai.azure.com/anthropic", ""))
+        self.assertTrue(app.is_anthropic("https://res.services.ai.azure.com/anthropic"))
+        self.assertFalse(app.is_anthropic("https://res.openai.azure.com/openai/v1"))
+        self.answers(self.ok())
+        *_, note, _ = app.add_external("gpt-4o", uri, "", "k")  # no model typed: the Target URI names it
+        self.assertIn("Added gpt-4o", note)
+        self.assertEqual(app.remote_target("gpt-4o")["model"], "gpt-4o")
+
+    def test_claude_on_foundry_is_tested_with_the_messages_api(self):
+        sent = self.answers(FakeResponse({"type": "error", "error": {"message": "invalid key"}}, status=401),
+                            self.messages_ok())
+        url = "https://res.services.ai.azure.com/anthropic/v1/messages"
+        *_, note, _ = app.add_external("Claude", url, "claude-opus-5-5", "bad")
+        self.assertIn("refused the API key (HTTP 401): invalid key", note)
+        *_, note, _ = app.add_external("Claude", url, "claude-opus-5-5", "ak-1")
+        self.assertIn("Anthropic Messages API", note)
+        req = sent[-1]
+        self.assertEqual(req["url"], "https://res.services.ai.azure.com/anthropic/v1/messages")
+        self.assertEqual((req["headers"]["api-key"], req["headers"]["anthropic-version"]), ("ak-1", app.ANTHROPIC_VERSION))
+        self.assertNotIn("Authorization", req["headers"])
+        self.assertEqual(sorted(req["body"]), ["max_tokens", "messages", "model"], "no sampling settings: Claude refuses them")
+        self.assertGreaterEqual(req["body"]["max_tokens"], app.ANTHROPIC_MIN_TOKENS, "room to think and answer")
+        job = {"remote": "Claude", "remote_url": app.remote_target("Claude")["url"]}
+        self.assertTrue(app.is_anthropic(job["remote_url"]))
+
+    def test_a_claude_judge_gets_the_rubric_as_its_system_prompt(self):
+        target = {"url": "https://res.services.ai.azure.com/anthropic", "model": "claude-opus-5-5", "api_key": "k"}
+        body = app._judge_body(target, [{"role": "system", "content": "RUBRIC"}, {"role": "user", "content": "[]"}])
+        self.assertEqual(body["system"], "RUBRIC")
+        self.assertEqual(body["messages"], [{"role": "user", "content": "[]"}])
+        self.assertNotIn("temperature", body)
+        self.assertEqual(body["max_tokens"], app.JUDGE_ANTHROPIC_TOKENS)
+        self.answers(self.messages_ok("verdicts"))
+        self.assertEqual(app._judge_call(target, [{"role": "user", "content": "x"}]), "verdicts")
+        self.answers(self.messages_ok("", stop="refusal"))
+        with self.assertRaisesRegex(ValueError, "declined"):
+            app._judge_call(target, [{"role": "user", "content": "x"}])
+
+    def test_multi_add_picks_model_names_out_of_a_pasted_table(self):
+        paste = ("Name\tModel name\tModel version\tState\tModel retirement date\tDeployment type\tCapacity\n"
+                 "my-gpt4o\tgpt-4o\t2024-11-20\tSucceeded\t3/1/2026\tGlobal Standard\t150K TPM\n"
+                 "o3-mini\to3-mini\t2025-01-31\tSucceeded\t2/1/2026\tGlobalStandard\t50K\n")
+        self.assertEqual(app.model_candidates(paste), ["my-gpt4o", "gpt-4o", "o3-mini"])
+        self.assertEqual(app.model_candidates("gpt-4o\n1.2.3\nhttps://x.openai.azure.com/openai/v1\n"), ["gpt-4o"])
+
+    def test_multi_add_adds_only_the_names_that_answer(self):
+        def post(url, headers=None, json=None, **kw):
+            r = self.ok() if json["model"] in ("my-gpt4o", "o3-mini") else FakeResponse(
+                {"error": {"message": "DeploymentNotFound"}}, status=404)
+            r.is_redirect = r.is_permanent_redirect = False
+            return r
+        self.enterContext(mock.patch.object(app.requests, "post", side_effect=post))
+        paste = "my-gpt4o\tgpt-4o\t2024-11-20\tSucceeded\no3-mini\to3-mini\t2025-01-31\tSucceeded\n"
+        *_, (note, version) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "k", paste))
+        self.assertIn("Added 2: my-gpt4o, o3-mini.", note)
+        self.assertIn("Not a model on this service, or it didn&#x27;t answer: gpt-4o.", note)
+        self.assertEqual(sorted(app.remote_targets()), ["my-gpt4o", "o3-mini"])
+        self.assertIsInstance(version, float)
+        *_, (note, _) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "k", paste))
+        self.assertIn("Already added: my-gpt4o, o3-mini.", note)
+        *_, (note, _) = list(app.multi_add("", "k", paste))
+        self.assertIn("Enter the base URL above first", note)
+        *_, (note, _) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "k", "Succeeded\n2024-11-20"))
+        self.assertIn("No model names found", note)
+
+    def test_multi_add_says_so_once_when_the_key_is_refused(self):
+        def post(url, headers=None, json=None, **kw):
+            r = FakeResponse({"error": {"message": "Access denied"}}, status=401)
+            r.is_redirect = r.is_permanent_redirect = False
+            return r
+        self.enterContext(mock.patch.object(app.requests, "post", side_effect=post))
+        *_, (note, version) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "bad", "a-model\nb-model"))
+        self.assertIn("Nothing added:", note)
+        self.assertIn("refused the API key", note)
+        self.assertEqual(app.remote_targets(), {})
 
     def test_base_url_is_normalized_and_checked(self):
         n = app.normalize_base_url
@@ -3846,3 +3934,61 @@ class DesktopIntegration(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ChatPanelImages(TempDataTest):
+    """The chat panel's Image mode: a history of prompts and images, the gallery beside it, and the switch."""
+
+    def test_history_lists_each_prompt_and_its_image_oldest_first(self):
+        self.assertIn("Describe an image", app.image_feed_html())
+        app.IMAGES_DIR.mkdir(parents=True)
+        for i, prompt in enumerate(["a <b>lighthouse</b>", "a cat"]):
+            img = app.IMAGES_DIR / f"2026120{i}-100000-{i}.png"
+            img.write_bytes(b"png")
+            os.utime(img, (1765000000 + i, 1765000000 + i))
+            img.with_suffix(".json").write_text(json.dumps({"prompt": prompt, "model": "Z-Image", "width": 512,
+                                                            "height": 512, "steps": 4, "seed": i, "seconds": 3.5}))
+        page = app.image_feed_html()
+        self.assertLess(page.index("lighthouse"), page.index("a cat"), "oldest first, the newest above the prompt box")
+        self.assertNotIn("<b>lighthouse", page)
+        self.assertIn("Z-Image · 512 x 512 · 4 steps · seed 1 · 3.5 s", page)
+        self.assertIn('class="g-del"', page, "each image can be deleted from the history")
+        self.assertIn('id="img-20261201-100000-1"', page, "a gallery thumbnail can scroll to it")
+
+    def test_switch_shows_one_mode_at_a_time(self):
+        chat_main, chat_side, image_main, image_side = app.chat_mode_changed("Image")
+        self.assertEqual([u["visible"] for u in (chat_main, chat_side, image_main, image_side)], [False, False, True, True])
+        self.assertEqual([u["visible"] for u in app.chat_mode_changed("Chat")], [True, True, False, False])
+
+
+class ScanMini(TempDataTest):
+    """The scan's progress pinned to the top of every page while a scan runs."""
+
+    def test_nothing_shows_without_a_scan(self):
+        with mock.patch.object(app, "_scan_running", return_value=False):
+            self.assertEqual(app.scan_mini_html(), "")
+
+    def test_a_scan_shows_its_model_probe_and_progress(self):
+        prog = app.ScanProgress()
+        prog.probes, prog.current, prog.done = ["a.A", "b.B"], "b.B", {"a.A"}
+        with mock.patch.object(app, "_scan_running", return_value=True), \
+                mock.patch.dict(app._scan, {"progress": prog, "job": {"model": "gpt-4o"}, "paused": False}):
+            page = app.scan_mini_html()
+        self.assertIn("Scanning gpt-4o", page)
+        self.assertIn("Probe 2 of 2", page)
+        self.assertIn("b.B", page)
+        self.assertIn('data-go="Scan"', page, "it opens the Scan tab")
+
+    def test_a_probe_by_probe_run_shows_which_probe_of_the_run(self):
+        batch = {"id": "m_20261208-120000", "label": "Quick check on m", "probes": ["a.A", "b.B", "c.C"], "done": ["a.A"],
+                 "created": 1765000000}
+        app.GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+        app._batch_file(batch["id"]).write_text(json.dumps(batch))
+        prog = app.ScanProgress()
+        prog.probes = ["b.B"]
+        job = {"model": "m", "batch": batch["id"], "requested": ["b.B"]}
+        with mock.patch.object(app, "_scan_running", return_value=True), \
+                mock.patch.dict(app._scan, {"progress": prog, "job": job, "paused": True}):
+            page = app.scan_mini_html()
+        self.assertIn("Paused m", page)
+        self.assertIn("Probe by probe, 2 of 3", page)

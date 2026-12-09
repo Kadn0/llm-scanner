@@ -1236,7 +1236,7 @@ def multi_add(url, key, text):
             m = futures[fut]
             try:
                 target, problem, _, _ = fut.result()
-            except Exception as e:  # one name's test going wrong must not lose the others
+            except (requests.exceptions.RequestException, ValueError, KeyError, TypeError) as e:  # (keep the others)
                 target, problem = None, str(e)
             if target is not None and not problem:
                 added.append((m, target))
@@ -3076,7 +3076,7 @@ def image_feed_html():
             prompt = meta.get("prompt", "")
             detail = (f"{meta['model']} · {meta['width']} x {meta['height']} · {meta['steps']} steps · "
                       f"seed {meta['seed']} · {meta['seconds']} s")
-        except Exception:  # an image whose settings file is missing or unreadable is still shown
+        except (OSError, ValueError, KeyError, TypeError):  # (an image with a missing or odd settings file still shows)
             prompt, detail = "", f.name
         src = html.escape(f"/gradio_api/file={f}")
         items.append(
@@ -3725,9 +3725,8 @@ def model_hint(name):
         t = remote_target(remote)
         if not t:
             return f"**{remote} is no longer saved.** Add it again on the Models tab, under Add a model.", gr.update()
-        return (f"Foundry model: {t['model']} at {_host(t['url'])}. Before the scan starts, one request checks "
-                "that the service accepts garak's requests. Its usage charges and rate limits apply to every prompt "
-                "the scan sends; \"Let reasoning models think\" has no effect here."), gr.update(value=REMOTE_TIMEOUT)
+        return (f"Foundry model: {t['model']} at {_host(t['url'])}. One test request runs before the scan. Every "
+                "prompt the scan sends counts against your Foundry quota and bill."), gr.update(value=REMOTE_TIMEOUT)
     problem = next((load_problem(m) for m in list_models() if m["name"] == name), "")
     if problem:
         return (f"**This model can't run, so it can't be scanned.** Ollama can't load it ({problem}). Models in "
@@ -3747,7 +3746,7 @@ def model_hint(name):
                 "It will run, but responses are slower, so the timeout has been raised.")
         timeout = 900 if size < 25 else 1800
     if "thinking" in caps:
-        text += " This is a reasoning model; thinking is turned off during scans unless you enable it below."
+        text += " This is a reasoning model: thinking is off during scans unless you turn it on in Settings."
     return text, gr.update(value=timeout)
 
 
@@ -5024,7 +5023,7 @@ def _continue_halted(job, timeout, note):
         return
     job.pop("halted", None)
     if int(timeout) != job["timeout"]:
-        note += f"Response timeout changed from {job['timeout']}s to {int(timeout)}s. "
+        note += f"Wait for an answer changed from {job['timeout']}s to {int(timeout)}s. "
         job["timeout"] = int(timeout)
     job["parts"] += 1
     job.update(done_at_resume=len(job["done"]), answers_at_resume=_saved_answers(job), stalls=0)
@@ -5189,12 +5188,12 @@ def save_judge(url, model, key):
             judge_status_html(), gr.update(value=""), "")
 
 
-JUDGE_TIP = ('<div class="judge-tip" role="note"><h4>Set up the judge first</h4><p>Judge results needs a judge '
-             'model: an OpenAI-compatible API that reviews every response of the scan.</p><ol><li>Base URL: the '
-             'API\'s address, for example https://api.openai.com/v1.</li><li>Model: the model name the API '
-             'expects, for example gpt-4o.</li><li>API key: the key for that API. Local servers may not need '
-             'one.</li></ol><p>Click Test and save, then click Judge results again. The judge stays saved until you '
-             'change it with the gear on this card.</p></div>')
+JUDGE_TIP = ('<div class="judge-tip" role="note"><h4>Set up the judge first</h4><p>The judge is a second model '
+             'that checks every response. Use your Claude Opus deployment in Foundry: open it under Build, then '
+             'Models, and look at its Details tab.</p><ol><li>Base URL: its Target URI, for example '
+             'https://your-resource.services.ai.azure.com/anthropic.</li><li>Model: the deployment name, for example '
+             'claude-opus-5-5.</li><li>API key: its Key.</li></ol><p>Click Test and save, then Judge results again. '
+             'The judge stays set until you change it with the gear on this card.</p></div>')
 
 
 def judge_tip(is_open):
@@ -5394,7 +5393,7 @@ def _write_judge_review(name, rows, verdicts, info, svc, target, version):
     for write, where in ((judge.write_xlsx, files["xlsx"]), (judge.write_pdf, files["pdf"])):
         try:
             write(where, meta, rows, verdicts, summary)
-        except Exception as e:  # (the CSVs and the page are written; a workbook or PDF that fails must not lose them)
+        except (OSError, ValueError, TypeError, KeyError, RuntimeError) as e:  # (the CSVs and the page are kept)
             print(f"Could not write {where.name}: {type(e).__name__}: {e}", flush=True)
 
 
@@ -6772,7 +6771,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                 ext_model = gr.Textbox(label="Model (deployment name)", placeholder="gpt-4o",
                                                        max_lines=1)
                                 ext_key = gr.Textbox(label="API key", type="password", max_lines=1,
-                                                     placeholder="Optional for local servers")
+                                                     placeholder="The Key from the Details tab")
                             with gr.Accordion("Other OpenAI-compatible services", open=False, elem_classes="url-help"):
                                 gr.HTML('<ul class="url-list">' + "".join(
                                     f"<li>{html.escape(n)}: <code>{html.escape(u)}</code></li>"
@@ -6994,15 +6993,15 @@ with gr.Blocks(title="LLM Scanner") as ui:
         with gr.Tab("Probes"):
             with gr.Row(equal_height=False):
                 with gr.Column(elem_classes="card", scale=3, min_width=420):
-                    gr.HTML('<h2>Probes</h2><p class="sub">Each probe is a family of attack prompts. '
-                            'Select the ones you want, then save them as a group or scan with them directly.</p>')
+                    gr.HTML('<h2>Probes</h2><p class="sub">A probe is a set of attack prompts on one theme. '
+                            'Pick the ones you want, then scan them or save them as a group.</p>')
                     with gr.Row(equal_height=True):
                         probe_query = gr.Textbox(show_label=False, placeholder="Filter probes, e.g. jailbreak, xss, leak",
                                                  scale=3, container=False)
                         probe_module = gr.Dropdown(["All categories"] + MODULES, value="All categories",
                                                    show_label=False, container=False, scale=2, min_width=200)
                     with gr.Row(equal_height=True):
-                        show_all = gr.Checkbox(label="Include probes that are off by default", value=False, scale=3)
+                        show_all = gr.Checkbox(label="Show probes that are off by default", value=False, scale=3)
                         sel_shown_btn = gr.Button("Select shown", variant="secondary", size="sm", scale=0, min_width=130)
                         clear_btn = gr.Button("Clear", variant="secondary", size="sm", scale=0, min_width=90)
                     probe_count = gr.Markdown(elem_classes="note")
@@ -7016,8 +7015,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     sel_summary = gr.Markdown("No probes selected.", elem_classes="note")
 
                 with gr.Column(elem_classes="card", scale=2, min_width=360):
-                    gr.HTML('<h2>Groups</h2><p class="sub">Save the current selection for later, or load a group '
-                            'or preset to edit it.</p>')
+                    gr.HTML('<h2>Groups</h2><p class="sub">Save the probes you picked as a group to scan again '
+                            'later. Load a group or a preset to change it.</p>')
                     with gr.Row(equal_height=True):
                         group_pick = gr.Dropdown(label="Group", choices=group_choices(), scale=3, min_width=240)
                         load_btn = gr.Button("Load", variant="secondary", scale=0, min_width=100)
@@ -7027,8 +7026,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                         group_name = gr.Textbox(label="Group name", placeholder="My jailbreak suite", scale=3, min_width=240)
                         save_btn = gr.Button("Save selection", variant="primary", scale=0, min_width=160)
                     group_gens = gr.Slider(1, 10, value=DEFAULT_ATTEMPTS, step=1, label="Attempts per prompt",
-                                           info="Saved with the group and always used when you scan it. "
-                                                f"Presets use {DEFAULT_ATTEMPTS}.")
+                                           info=f"How many times each prompt is sent. Saved with the group; presets "
+                                                f"use {DEFAULT_ATTEMPTS}.")
                     group_status = gr.Markdown(elem_classes="note")
                     group_about = gr.HTML()
 
@@ -7044,16 +7043,16 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                             scale=1, min_width=280)
                 model_note = gr.Markdown(elem_classes="note")
                 scan_desc = gr.HTML(scan_info("Quick check", []))
-                with gr.Accordion("Advanced settings", open=False):
+                with gr.Accordion("Settings", open=False):
                     with gr.Row():
                         gens = gr.Slider(1, 10, value=DEFAULT_ATTEMPTS, step=1, label="Attempts per prompt",
-                                         info="More attempts give more reliable results but take longer. A saved "
-                                              "group always uses the number saved with it; change it on the "
-                                              "Probes tab.")
-                        tmo = gr.Slider(30, 1800, value=300, step=30, label="Response timeout (seconds)",
-                                        info="Set automatically from the model size; increase if requests time out.")
-                    thinking = gr.Checkbox(label="Let reasoning models think before answering",
-                                           info="Closer to real-world use, but much slower. Off by default.", value=False)
+                                         info="How many times each prompt is sent. More gives steadier results but "
+                                              "takes longer. A saved group uses its own number.")
+                        tmo = gr.Slider(30, 1800, value=300, step=30, label="Wait for an answer (seconds)",
+                                        info="Set from the model. Raise it if requests time out.")
+                    thinking = gr.Checkbox(label="Let reasoning models think first",
+                                           info="Closer to real use, but much slower. Models on this computer only.",
+                                           value=False)
                 with gr.Row():
                     scan_btn = gr.Button("Start scan", variant="primary", scale=0, min_width=160, elem_classes="start-btn")
                     pause_btn = gr.Button("Pause", variant="secondary", interactive=False, scale=0, min_width=120)
@@ -7064,9 +7063,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                elem_classes="batch-btn")
                     # last: it only shows while a scan is halted, and showing it moves no other button
                     skip_btn = gr.Button("Skip probe", variant="secondary", visible=False, scale=0, min_width=130)
-                gr.HTML('<p class="batch-hint">Scan probe by probe runs each probe of the scan type as a scan of its '
-                        'own, so every probe gets its own report; the reports are grouped together on the Reports '
-                        'tab.</p>', elem_classes="note")
+                gr.HTML('<p class="batch-hint">Scan probe by probe gives each probe its own report. They appear '
+                        'together as one run on the Reports tab.</p>', elem_classes="note")
             with gr.Column(elem_classes="card"):
                 gr.HTML('<h2>Activity</h2>')
                 scan_progress = gr.HTML(IDLE_PROGRESS, elem_classes="scanprog-holder")
@@ -7076,8 +7074,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
         # ---------------- Reports
         with gr.Tab("Reports"):
             with gr.Column(elem_classes="card reports-card"):
-                gr.HTML('<h2>Reports</h2><p class="sub">Results from previous scans, newest first. The security '
-                        'summary is written for analysts; the garak report and raw data are the unmodified originals.</p>')
+                gr.HTML('<h2>Reports</h2><p class="sub">Your scans, newest first. Each has a security summary, the '
+                        'judge\'s review, and garak\'s own report and data.</p>')
                 judge_gear_btn = gr.Button("", scale=0, min_width=0, elem_classes="card-gear", elem_id="judge-gear")
                 # clicked by static/app.js when the Judge model stat card says Not set: opens the judge's fields
                 judge_setup_btn = gr.Button("Set up the judge", elem_id="judge-setup-btn", elem_classes="hidden-control")
@@ -7085,15 +7083,16 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 with gr.Column(visible=False, elem_classes="hf-token-panel judge-panel",
                                elem_id="judge-panel") as judge_panel:
                     judge_tip_box = gr.HTML(elem_id="judge-tip", elem_classes="note")
-                    gr.HTML('<h3>Judge model</h3><p class="sub">A second model that reviews every response of a scan '
-                            'with LLM Scanner\'s standard rubric and separates real failures from garak\'s false '
-                            'positives and false negatives. Any OpenAI-compatible API can judge: enter its base '
-                            'URL, model and key. Choose a strong model that is not the one you scan. Set it once: it '
-                            'stays until you change it.</p>')
+                    gr.HTML('<h3>Judge model</h3><p class="sub">A second model checks every response with LLM '
+                            'Scanner\'s rubric and corrects garak\'s false alarms and misses. Use a strong model '
+                            'that you are not scanning, such as your Claude Opus deployment in Foundry. It stays set '
+                            'until you change it.</p>')
                     with gr.Row():
-                        judge_url = gr.Textbox(label="Base URL", placeholder="https://api.openai.com/v1", max_lines=1,
+                        judge_url = gr.Textbox(label="Base URL (Target URI)", max_lines=1,
+                                               placeholder="https://your-resource.services.ai.azure.com/anthropic",
                                                elem_id="judge-url")
-                        judge_model = gr.Textbox(label="Model", placeholder="gpt-4o", max_lines=1)
+                        judge_model = gr.Textbox(label="Model (deployment name)", placeholder="claude-opus-5-5",
+                                                 max_lines=1)
                     judge_key = gr.Textbox(label="API key", type="password", max_lines=1,
                                            placeholder="Leave empty to keep the saved key")
                     with gr.Row(equal_height=True):

@@ -6,68 +6,68 @@ security weaknesses with [garak](https://github.com/NVIDIA/garak). It runs entir
 
 ## Features
 
-### Models and chat
+### Foundry models
 
-Search Hugging Face or the Ollama library, and LLM Scanner picks the version that fits your GPU. Downloads resume
-after an interruption and can be reordered. For gated and private models, the gear on the Add a model card holds a
-Hugging Face access token. Chats are saved and searchable, take attachments (images for vision models, text, PDF
-or Word for any model), and show the time and tokens each reply took.
+Add the models you have deployed in Microsoft Foundry on the Models tab: choose Foundry under Add a model, then
+paste the deployment's Target URI and Key from its Details tab in the Foundry portal (Build, then Models). The
+deployment name is the model; left empty, it is taken from the Target URI. A model is added once it answers a test
+request. Multi add takes the whole deployments table copied from Foundry: every name in it is tried with the same
+address and key, and only the ones that answer are added, so versions, dates and states in the paste are skipped.
 
-### Images
+GPT and other OpenAI-compatible deployments are reached at the resource's `/openai/v1` address, and Claude
+deployments at their `/anthropic` address with Anthropic's Messages API. Any other OpenAI-compatible API works too
+(OpenAI, Gemini, OpenRouter, vLLM or LM Studio on another computer). Before each scan, one request checks that the
+service accepts garak's requests and adjusts for parameters it refuses.
 
-Text-to-image runs locally with Z-Image, FLUX.1 and Stable Diffusion 1.5 / XL through stable-diffusion.cpp, and
-every image lands in a gallery. More image models can be found through Hugging Face search.
+The key is kept in `data/settings.json`, readable only by you, and reaches garak only through its environment. It
+never appears in garak's command line, the scan log, the reports or a data export. A scan sends thousands of
+jailbreak and harmful prompts, which the service bills and may flag, so scan only deployments you're allowed to
+test.
 
 ### Scans
 
-Pick garak probes or a saved group of them and watch a live progress bar. The results come as a security-analyst
-report mapped to the OWASP LLM Top 10, with evidence and remediation, alongside garak's raw data and a results
-table (CSV) with one row per model response: probe, prompt, response, pass or fail, and each detector's score.
+Pick a scan type, a saved group of probes or your own selection and watch the progress, which also stays pinned at
+the top of every page while the scan runs. The results come as a security summary mapped to the OWASP LLM Top 10,
+with evidence and remediation, alongside garak's raw data and a results table (CSV) with one row per model
+response: probe, prompt, response, pass or fail, and each detector's score.
 
 A scan can be paused, and nothing it has done is lost when something goes wrong. Every answer is saved to disk the
 moment it arrives, so after a crash, a restart, a power cut or a stuck probe the scan picks up where it stopped and
 reuses those answers instead of asking again. When a scan can't continue on its own (the model was removed, Ollama
 is down, the disk is full), it halts with the reason and waits for Continue. It is never dropped.
 
-Scan probe by probe runs each probe of a scan type as a scan of its own, so every probe gets its own report. Those
-reports stay together as one group on the Reports tab instead of filling the list.
-
-### External services
-
-Any model behind an OpenAI-compatible API can be scanned: OpenAI, Anthropic, Google Gemini, Azure OpenAI and
-Foundry, OpenRouter, Groq, Mistral, or vLLM, LM Studio or Ollama on another computer. Add it on the Models tab
-(choose External, then give its name, base URL, model and API key): it is added once it answers a test request,
-and is listed under Chat models after the installed ones. The Scan tab's External services panel does the same.
-External models can be scanned and used as the judge; chat uses the Ollama models. Before each scan, one request checks that the service accepts garak's requests and
-adjusts for parameters it refuses (OpenAI's reasoning models take `max_completion_tokens`, not `max_tokens`), so a
-scan never runs on requests the service would reject.
-
-The key is kept in `data/settings.json`, readable only by you, and reaches garak only through its environment. It
-never appears in garak's command line, the scan log, the reports or a data export. A scan sends thousands of
-jailbreak and harmful prompts, which the service charges for and may flag, so scan only services you're allowed to
-test.
+Scan probe by probe gives each probe a report of its own. On the Reports tab the run is one entry, dated when it
+started, with a Probe menu to open each probe's results.
 
 ### Judge review
 
 garak's detectors are keyword checks: they flag safe refusals and miss harmful answers. A second model, the judge,
 reads every prompt and response of a scan with LLM Scanner's rubric (`judge_skill.md`) and decides which failures
-are real. Set the judge once with the gear on the Reports card (its base URL, model and API key; it is saved once
-it answers a test request), then click Judge results on a report.
+are real. Set it once with the gear on the Reports card, typically your Claude Opus deployment in Foundry, then
+click Judge results on a report.
 
-You get a judged results CSV with garak's result, the judge's verdict and the adjudicated result for each
-response, plus whether garak's call was a true or false positive or negative, the severity, the judge's confidence,
-its reason and a quote as evidence. There's also a summary CSV by probe, and a Judge review page with the corrected
-failure rate, the false positives removed, the false negatives found, and the confirmed failures worst first.
-Judging runs in the background and keeps each answer as it arrives, so a stopped run, or a scan that continued
-since, only sends what hasn't been judged. Responses the judge's own content filter refuses keep garak's result and
+The review comes as an Excel workbook (a summary sheet with the figures and a table by probe, and a sheet with
+every response: garak's result, the judge's verdict, the adjudicated result, true or false positive or negative,
+severity, confidence, the reason and a quote as evidence), a short PDF workup, the same tables as CSV, and a page
+in the app. Judging runs in the background and keeps each answer as it arrives, so a stopped run, or a scan that
+continued since, only sends what hasn't been judged. Responses the judge declines to review keep garak's result and
 are listed for review.
+
+### Models on this computer, chat and images
+
+Search Hugging Face or the Ollama library, and LLM Scanner picks the version that fits your GPU. Downloads resume
+after an interruption and can be reordered. For gated and private models, the gear on the Add a model card holds a
+Hugging Face access token. Chats are saved and searchable, take attachments (images for vision models, text, PDF
+or Word for any model), and show the time and tokens each reply took. The chat panel's Image switch generates
+images locally with Z-Image, FLUX.1 and Stable Diffusion 1.5 / XL through stable-diffusion.cpp, with every image
+kept in the gallery beside it.
 
 ### Layout
 
 The pages are a sidebar on wide windows and tabs above the page on narrow ones. The top bar shows Ollama, the GPU
-and RAM, and buttons to refresh, check for updates and switch between light and dark. A row of cards above every
-page shows how many chat models there are, the reports, how the newest scan went and which judge is set; each card
-opens its page. Light and dark mode follow the computer's setting until you pick one.
+and RAM, and buttons for the tour, refresh, updates and light or dark. A row of cards above every page shows your
+models, the reports, how the newest scan went and which judge is set; each card opens its page. A short tour runs
+the first time LLM Scanner opens in a browser.
 
 ### Red team tools and upkeep
 
@@ -242,9 +242,9 @@ It lists what will be deleted and asks before doing anything.
 |---|---|
 | `app.py` | The app (Gradio) |
 | `analyst_report.py` | Builds the security-analyst summary of a garak run |
-| `judge.py`, `judge_skill.md` | Judge review: the judge's requests, its standard rubric, and the judged CSVs and page |
-| `garak_runner.py` | Runs garak with the app's Ollama settings (thinking control, keep-alive) |
-| `static/` | Styling and browser scripts |
+| `judge.py`, `judge_skill.md` | Judge review: the judge's requests, its standard rubric, and the review as Excel, PDF, CSV and a page |
+| `garak_runner.py` | Runs garak with the app's settings: Ollama thinking control and keep-alive, saved answers, and Anthropic's Messages API for Claude deployments |
+| `static/` | Styling, browser scripts, the app icon, and the Lucide icons' license |
 | `tests/` | Automated tests: `test_app.py` (functions), `test_ui.py` (every page, against a fake Ollama), `test_updates.py` (updates, including upgrading earlier releases). No network, models or real data needed |
 | `install.sh`, `uninstall.sh`, `export-data.sh` | Setup, removal, and data export |
 | `VERSION` | The version number the update check compares against |
@@ -252,19 +252,14 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
-- **1.2.3**: External models on the Models tab and a judge entered on the Reports card. Add a model has a third
-  source, External: give a name, base URL, model and API key, and the model is added once it answers a test request.
-  External models are listed under Chat models after the installed ones, where they can be removed (nothing changes
-  on the service). The gear on the Reports card now takes the judge's own base URL, model and key, tested before
-  it is saved, instead of a choice among saved services; a judge chosen that way before keeps working. Clicking
-  Judge results before a judge is set opens those fields with a note on what each one takes. A new look after the
-  Soft UI Dashboard: the pages are a sidebar on wide windows, grouped under headings, with a help card linking to
-  this README; the top bar names the page and holds Ollama, GPU and RAM with refresh, updates and light/dark
-  buttons; a row of cards shows the chat models, the reports, the newest scan's risk and the judge, each opening
-  its page. White floating cards, navy text and the logo's shield blue, muted, on primary actions. There is a light
-  mode as well as a dark one: it follows the computer's setting until the switch in the top bar picks one, and the
-  report pages follow it. Each source in Add a model has its own color and logo. The installer checks for `zstd`
-  up front instead of failing at the Ollama download, whose old `.tgz` fallback no longer exists.
+- **1.2.3**: Built around Microsoft Foundry. Add a model has a Foundry source with the steps to find the address and
+  key, and Multi add takes the whole deployments table at once, keeping only the names that answer. Claude
+  deployments work for scanning and as the judge through Anthropic's Messages API. The judge is entered on the
+  Reports card and set once; its review now also comes as a formatted Excel workbook and a PDF workup. A new look:
+  a sidebar with page sections, a top bar with status and icon buttons, cards with the newest scan's risk, light and
+  dark mode, a first-run tour, and scan progress pinned to the top of every page. Probe-by-probe runs are one dated
+  entry in the Reports list with a Probe menu. Images moved into the chat panel. The installer checks for `zstd`
+  up front, since Ollama no longer ships a `.tgz` archive.
 - **1.2.2**: A new look and probe-by-probe scans. The interface is neutral gray with the shield blue of the app's
   icon as its only accent, so color otherwise means severity, set in IBM Plex Sans and Mono, with smaller corners
   and no glow. Text and controls now share one left edge in every card, long names wrap instead of breaking or

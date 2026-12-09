@@ -548,12 +548,21 @@ PDF_FAILURES, PDF_EXAMPLES, PDF_EXCERPT = 25, 6, 600
 
 
 def write_pdf(path, meta, rows, verdicts, summary):
-    """The judge review as a short PDF workup. False if fpdf2 is not installed (nothing is written)."""
+    """The judge review as a short PDF workup. False if fpdf2 is not installed (nothing is written); fpdf2's own
+    errors are raised as RuntimeError."""
     try:
-        from fpdf import FPDF
-        from fpdf.enums import XPos, YPos
+        from fpdf.errors import FPDFException
     except ImportError:
         return False
+    try:
+        return _write_pdf(path, meta, rows, verdicts, summary)
+    except FPDFException as e:
+        raise RuntimeError(f"the PDF could not be laid out: {e}") from e
+
+
+def _write_pdf(path, meta, rows, verdicts, summary):
+    from fpdf import FPDF
+    from fpdf.enums import XPos, YPos
     regular = next((f for f in PDF_FONTS if Path(f).exists()), None)
 
     class Doc(FPDF):

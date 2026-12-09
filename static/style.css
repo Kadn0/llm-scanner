@@ -1065,7 +1065,7 @@ body:not(.dark) .statusrow > button.nav-tour, body:not(.dark) .gradio-container 
 
 /* the tour (static/app.js): the part being explained stays lit, the rest dims, and a card says what it is for */
 .tour-spot { position:fixed; z-index:2147483600; border-radius:16px; pointer-events:none;
-        box-shadow:0 0 0 9999px rgba(17,20,24,.55); transition:left .25s ease, top .25s ease, width .25s ease, height .25s ease; }
+        box-shadow:0 0 0 9999px rgba(17,20,24,.55); transition:left .25s ease, top .25s ease, width .25s ease, height .25s ease; }  /* unslop-ignore: the dimmed page around the tour's spotlight, not a glow */
 .tour-spot.center { border-radius:50%; }
 .tour-card { position:fixed; z-index:2147483601; width:min(360px, calc(100vw - 32px)); background:var(--card);
         color:var(--text-1); border-radius:16px; padding:18px 20px 16px; box-shadow:0 20px 40px rgba(0,0,0,.25);
@@ -1130,7 +1130,7 @@ body:not(.dark) .statusrow > button.nav-tour, body:not(.dark) .gradio-container 
 /* the short how-to above the Foundry fields */
 .foundry-steps { margin:0 0 6px; padding-left:20px; color:var(--text-1); font-size:14px; line-height:1.6; }
 .foundry-steps li { margin:2px 0; }
-.foundry-steps a { color:var(--accent) !important; font-weight:600; }
+.foundry-steps a { color:var(--accent) !important; font-weight:600; padding:0 !important; margin:0 !important; }
 
 /* the chat panel's Chat / Image switch, and Image mode: the history where the conversation is, the gallery where
    the chat list is, the prompt where the message box is */

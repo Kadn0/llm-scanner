@@ -683,8 +683,8 @@ class ModelInfoAndHint(unittest.TestCase):
                 mock.patch.object(app, "model_info", return_value=(4.0, ["completion", "thinking"])), \
                 mock.patch.object(app, "gpu_live", return_value=("RTX", 1.0, 1.0, 12.0, 40.0, 50.0)):
             text, upd = app.model_hint("m")
-        self.assertEqual(text, "4.0 GB model, runs fully on the GPU. This is a reasoning model; thinking is turned off "
-                               "during scans unless you enable it below.")
+        self.assertEqual(text, "4.0 GB model, runs fully on the GPU. This is a reasoning model: thinking is off "
+                               "during scans unless you turn it on in Settings.")
         self.assertEqual(upd["value"], 300)
 
     def test_model_hint_without_gpu_runs_from_system_memory(self):
@@ -1228,7 +1228,7 @@ class ResumeAndContinue(ScanStateTest):
             out = list(app.recover_scan(90))
         self.assertEqual(out, [("followed",)])
         job, note = launch.call_args.args
-        self.assertEqual(note, "Continuing the scan from b.B. Response timeout changed from 60s to 90s. This part is "
+        self.assertEqual(note, "Continuing the scan from b.B. Wait for an answer changed from 60s to 90s. This part is "
                                "saved as m_20260101-000000_part2.\n")
         self.assertNotIn("halted", job)
         saved = app._load_scan_job()

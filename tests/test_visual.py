@@ -352,6 +352,52 @@ class Interactions(AppInBrowser):
         self.assertReadable(page, "button", ".hf-token-panel")
         self.assertReadable(page, "text", ".hf-token-panel")
 
+    def test_first_run_tour_steps_are_readable_and_it_shows_once(self):
+        for scheme in SCHEMES:
+            page = self.fresh(scheme, tour=True)
+            page.wait_for_selector(".tour-card", state="visible", timeout=10000)
+            steps = int(page.locator(".tour-count").text_content().split(" of ")[1])  # (shown in capitals)
+            for i in range(steps):
+                page.wait_for_timeout(700)
+                self.assertReadable(page, "text", ".tour-card")
+                self.assertReadable(page, "button", ".tour-card")
+                if i == 2:
+                    self.shot(page, f"tour-step-3-{scheme}")
+                page.locator(".tour-next").click()
+            page.wait_for_timeout(300)
+            self.assertEqual(page.locator(".tour-card").count(), 0, "Done closes the tour")
+            self.assertEqual(page.evaluate("localStorage.getItem('llm-scanner-tour')"), "done")
+            page.reload()
+            page.wait_for_timeout(2500)
+            self.assertEqual(page.locator(".tour-card").count(), 0, "the tour shows only the first time")
+            page.locator("button.nav-tour").click()
+            page.wait_for_selector(".tour-card", state="visible")
+            page.keyboard.press("Escape")
+
+    def test_judge_card_opens_the_judge_fields_when_none_is_set(self):
+        page = self.fresh()
+        page.locator(".kpi[data-action=judge-setup]").click()
+        page.wait_for_selector("#judge-panel .judge-tip", state="visible", timeout=10000)
+        self.assertEqual(page.locator(".main-tabs [role=tab][aria-selected=true]").first.inner_text().strip(), "Reports")
+        self.assertReadable(page, "text", "#judge-panel")
+
+    def test_image_mode_and_the_foundry_form_are_readable(self):
+        for scheme in SCHEMES:
+            page = self.fresh(scheme)
+            page.locator(".mode-switch label", has_text="Image").click()
+            page.wait_for_selector(".image-feed", state="visible")
+            page.wait_for_timeout(500)
+            self.shot(page, f"image-mode-{scheme}")
+            self.assertReadable(page, "text", ".chat-card")
+            self.assertReadable(page, "button", ".chat-card")
+            page.locator(".source-switch label", has_text="Foundry").click()
+            page.locator("button.multi-add-btn").click()
+            page.wait_for_selector(".multi-add-panel", state="visible")
+            page.wait_for_timeout(400)
+            self.shot(page, f"foundry-form-{scheme}")
+            self.assertReadable(page, "text", ".add-model-card")
+            self.assertReadable(page, "button", ".add-model-card")
+
     def test_probe_time_tag_hover_is_readable(self):
         page = self.fresh()
         self.open_tab(page, "Probes")
@@ -370,7 +416,7 @@ class Interactions(AppInBrowser):
     def test_every_time_tag_level_is_readable(self):
         page = self.fresh()
         self.open_tab(page, "Probes")
-        page.locator("label", has_text="Include probes that are off by default").first.click()
+        page.locator("label", has_text="Show probes that are off by default").first.click()
         page.wait_for_timeout(1000)
         levels = page.evaluate("[...new Set([...document.querySelectorAll('.probe-cost')].map(t => t.className))]")
         self.assertGreaterEqual(len(levels), 4, levels)
@@ -404,7 +450,7 @@ class Interactions(AppInBrowser):
     def test_scan_advanced_settings_are_readable(self):
         page = self.fresh()
         self.open_tab(page, "Scan")
-        page.locator("button", has_text="Advanced settings").first.click()
+        page.locator("button", has_text="Settings").first.click()
         page.wait_for_timeout(500)
         self.shot(page, "scan-advanced")
         self.assertReadable(page, "text")
