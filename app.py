@@ -139,6 +139,26 @@ def save_pref(name, value):
             write_settings({**settings, "prefs": {**prefs, name: value}})
 
 
+def decide_tour():
+    """The first-run tour is for a fresh install only. Decided once, at the first start of a version that has it:
+    anything left by an earlier install (settings, reports, chats, probe groups, images) marks it done, so people who
+    update never get it. Stored in settings.json as "tour": "due" until it is finished or skipped, then "done"."""
+    if read_settings().get("tour") in ("due", "done"):
+        return
+    earlier = SETTINGS_FILE.exists() or any(
+        d.exists() and any(d.iterdir()) for d in (CHATS_DIR, GARAK_RUNS, IMAGES_DIR)) or GROUPS_FILE.exists()
+    update_settings(tour="done" if earlier else "due")
+
+
+def tour_flag():
+    """What the page reads to start the tour on its own (static/app.js); the ? button starts it any time."""
+    return f'<span id="tour-due" data-due="{"1" if read_settings().get("tour") == "due" else "0"}"></span>'
+
+
+def tour_finished():
+    update_settings(tour="done")
+
+
 # The variables Hugging Face's own tools read, so a login already set up on this machine is picked up.
 HF_TOKEN_ENV = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_TOKEN")
 
@@ -6905,6 +6925,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                     elem_classes="nav-icon nav-refresh")
             check_updates_btn = gr.Button("", variant="secondary", size="sm", scale=0, min_width=0,
                                           elem_classes="nav-icon nav-updates")
+            tour_state = gr.HTML(elem_classes="hidden-control")  # static/app.js starts the tour when it is due
+            tour_done_btn = gr.Button("tour done", elem_id="tour-done-btn", elem_classes="hidden-control")
             gr.HTML('<button type="button" class="theme-toggle" data-mode="dark" data-bubble="Dark mode" '
                     'aria-label="Dark mode. Switch to light mode"></button>', elem_classes="theme-holder")  # static/app.js
             # last in the row: it comes and goes, and nothing after it may move
@@ -7570,6 +7592,9 @@ with gr.Blocks(title="LLM Scanner") as ui:
     py_start.click(start_pyrit, outputs=py_outputs, show_progress="hidden")
     py_stop.click(stop_pyrit, outputs=py_outputs, show_progress="hidden")
     ui.load(pyrit_view, outputs=py_outputs, show_progress="hidden")
+    ui.load(tour_flag, outputs=tour_state, show_progress="hidden")
+    tour_done_btn.click(tour_finished, show_progress="hidden", queue=False)
+
     # every choice below is remembered (settings.json) and put back on the next page load
     for comp, name in ((scan_type, "scan_type"), (scan_model, "scan_model"), (thinking, "thinking"),
                        (scan_by_probe, "scan_by_probe"), (gens, "attempts"), (chat_mode, "chat_mode"),
@@ -7653,6 +7678,10 @@ def ensure_desktop_integration():
 
 
 if __name__ == "__main__":
+    try:
+        decide_tour()  # before the page can load (also in a check run, so the tests see the same)
+    except OSError as e:
+        print(f"Could not record whether to show the tour: {e}", flush=True)
     if not CHECK_ONLY:
         try:
             ensure_desktop_integration()

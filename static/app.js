@@ -120,15 +120,16 @@
   });
   window.addEventListener('scroll', hideBubble, true);
 
-  // The tour: shown once, the first time LLM Scanner opens in this browser, and again from the ? button in the top
-  // bar. Each step lights up one part of the page and says what it is for.
+  // The tour: shown once on a fresh install (LLM Scanner decides that, in #tour-due: never after an update), and again
+  // from the ? button in the top bar. Each step lights up one part of the page and says what it is for. Finishing or
+  // skipping it tells LLM Scanner, so it doesn't come back in another browser either.
   const TOUR_KEY = 'llm-scanner-tour';
   const TOUR = [
-    {title: 'Welcome to LLM Scanner', text: 'It runs AI models on this computer and tests them for security problems with garak. This tour shows where everything is; it takes about a minute.'},
-    {sel: '.main-tabs > .tab-wrapper > [role="tablist"]', page: 'Models', title: 'The pages',
-     text: 'Models is where you add models, chat with them and make images. Probes, Scan and Reports are for testing a model and reading the results. Red team tools runs promptfoo for more testing.'},
+    {title: 'Welcome to LLM Scanner', text: 'It tests AI models for security problems with garak: your Microsoft Foundry deployments, or models running on this computer. This tour shows where everything is; it takes about a minute.'},
+    {sel: '.main-tabs > .tab-wrapper > [role="tablist"] > button[role="tab"]', all: true, page: 'Models', title: 'The pages',
+     text: 'Models is where you add models, chat with them and make images. Probes, Scan and Reports are for testing a model and reading the results. Red team tools runs promptfoo and PyRIT for more testing.'},
     {sel: '.add-model-card', page: 'Models', title: 'Add a model',
-     text: 'Add your Microsoft Foundry deployments under Foundry: the steps say where to find the address and key. Multi add takes the whole deployments table at once. Hugging Face and Ollama download models to run on this computer.'},
+     text: 'Add your Microsoft Foundry deployments under Foundry: the steps say where to find the address and key. Multi add takes the whole deployments table at once. Hugging Face and Ollama download models to run on this computer, and Image models finds models for making images.'},
     {sel: '.chat-card', page: 'Models', title: 'Chat and images',
      text: 'Talk to a model you installed, or switch to Image to generate pictures. Your chats and images are kept on the left.'},
     {sel: '.top-row > .statusrow', page: 'Models', title: 'Status and settings',
@@ -147,16 +148,26 @@
   const closeTour = (done) => {
     tourAt = -1;
     Object.values(tourEls).forEach((el) => el.remove());
-    if (done) localStorage.setItem(TOUR_KEY, 'done');
+    if (done) {
+      localStorage.setItem(TOUR_KEY, 'done');
+      document.querySelector('#tour-done-btn')?.click();
+    }
   };
   const placeTour = () => {
     if (tourAt < 0) return;
     const step = TOUR[tourAt];
-    const target = step.sel && [...document.querySelectorAll(step.sel)].find((el) => el.offsetParent || el.getClientRects().length);
+    // the part to light up: its first visible match, or with all: the box around every visible match (the page
+    // buttons, not the wide and invisible list that holds them)
+    const shown = step.sel ? [...document.querySelectorAll(step.sel)].filter((el) => el.offsetParent || el.getClientRects().length) : [];
+    const target = step.all ? (shown.length ? shown : null) : shown[0];
     const {spot, card} = tourEls;
     const pad = 8;
     if (target) {
-      const r = target.getBoundingClientRect();
+      const rects = (step.all ? target : [target]).map((el) => el.getBoundingClientRect());
+      const r = {left: Math.min(...rects.map((x) => x.left)), top: Math.min(...rects.map((x) => x.top)),
+                 right: Math.max(...rects.map((x) => x.right)), bottom: Math.max(...rects.map((x) => x.bottom))};
+      r.width = r.right - r.left;
+      r.height = r.bottom - r.top;
       Object.assign(spot.style, {display: 'block', left: `${r.left - pad}px`, top: `${r.top - pad}px`,
                                  width: `${r.width + 2 * pad}px`, height: `${r.height + 2 * pad}px`});
       spot.classList.remove('center');
@@ -219,7 +230,15 @@
   window.addEventListener('resize', placeTour);
   window.addEventListener('scroll', placeTour, true);
   document.addEventListener('click', (e) => { if (e.target.closest('button.nav-tour')) startTour(); });
-  if (localStorage.getItem(TOUR_KEY) !== 'done') setTimeout(startTour, 1500);
+  if (localStorage.getItem(TOUR_KEY) !== 'done') {
+    let waited = 0;
+    const tourDue = setInterval(() => {  // (the flag arrives with the page's first update)
+      const flag = document.querySelector('#tour-due');
+      waited += 250;
+      if (flag || waited > 20000) clearInterval(tourDue);
+      if (flag && flag.dataset.due === '1') setTimeout(startTour, 1200);
+    }, 250);
+  }
 
   // Image mode: a thumbnail in the gallery scrolls the image history to that image.
   document.addEventListener('click', (e) => {

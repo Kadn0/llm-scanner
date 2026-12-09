@@ -2442,6 +2442,34 @@ class ModelsList(TempDataTest):
         self.assertFalse(app.size_picked("Wide 1280 x 720")["visible"])
 
 
+class FirstRunTour(TempDataTest):
+    """The tour is for a fresh install only, decided by LLM Scanner the first time it starts with the tour."""
+
+    def test_a_fresh_install_gets_the_tour_until_it_is_done(self):
+        app.decide_tour()
+        self.assertEqual(app.read_settings()["tour"], "due")
+        self.assertIn('data-due="1"', app.tour_flag())
+        app.tour_finished()
+        self.assertIn('data-due="0"', app.tour_flag())
+        app.decide_tour()
+        self.assertEqual(app.read_settings()["tour"], "done", "decided once")
+
+    def test_an_update_over_an_earlier_install_never_shows_it(self):
+        for earlier in (lambda: app.write_settings({"hf_token": "x"}),
+                        lambda: (app.GARAK_RUNS.mkdir(parents=True, exist_ok=True),
+                                 (app.GARAK_RUNS / "m.report.jsonl").write_text("")),
+                        lambda: (app.CHATS_DIR.mkdir(parents=True, exist_ok=True), (app.CHATS_DIR / "c.json").write_text("{}")),
+                        lambda: app.GROUPS_FILE.write_text("{}")):
+            for f in (app.SETTINGS_FILE, app.GROUPS_FILE):
+                f.unlink(missing_ok=True)
+            for d in (app.GARAK_RUNS, app.CHATS_DIR):
+                shutil.rmtree(d, ignore_errors=True)
+            earlier()
+            app.decide_tour()
+            self.assertEqual(app.read_settings()["tour"], "done")
+            self.assertIn('data-due="0"', app.tour_flag())
+
+
 class Preferences(TempDataTest):
     """What was picked last is saved in settings.json (which updates keep) and put back on the next page load."""
 

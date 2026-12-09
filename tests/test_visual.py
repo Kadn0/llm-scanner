@@ -188,6 +188,7 @@ AUDIT_JS = r"""
 
 
 def seed_data(data, runs, sd):
+    (data / "settings.json").write_text('{"tour": "due"}')  # as on a fresh install (the tests see the tour once)
     """What a used install has: two reports, a chat, an image, a probe group and an installed image model."""
     write_run(runs, "hf.co_x_tiny_20260917-100000")
     write_run(runs, "tiny_20260917-110000", complete=False)
@@ -375,14 +376,26 @@ class Interactions(AppInBrowser):
         self.assertReadable(page, "text", ".hf-token-panel")
 
     def test_first_run_tour_steps_are_readable_and_it_shows_once(self):
-        for scheme in SCHEMES:
+        """On a fresh install (seed_data records that) the tour starts by itself. Once it is done, LLM Scanner
+        knows: a new browser doesn't get it again, and the ? button still shows it."""
+        for n, scheme in enumerate(SCHEMES):
             page = self.fresh(scheme, tour=True)
+            if n:
+                page.wait_for_timeout(3000)
+                self.assertEqual(page.locator(".tour-card").count(), 0, "done once is done in every browser")
+                self.assertEqual(page.locator("#tour-due").get_attribute("data-due"), "0")
+                page.locator("button.nav-tour").click()
             page.wait_for_selector(".tour-card", state="visible", timeout=10000)
             steps = int(page.locator(".tour-count").text_content().split(" of ")[1])  # (shown in capitals)
             for i in range(steps):
                 page.wait_for_timeout(700)
                 self.assertReadable(page, "text", ".tour-card")
                 self.assertReadable(page, "button", ".tour-card")
+                if i == 1:  # the pages: the box around the sidebar's buttons, not the wide list that holds them
+                    spot = page.locator(".tour-spot").bounding_box()
+                    tabs = page.locator(".main-tabs [role=tablist] > button[role=tab]")
+                    widest = max(tabs.nth(k).bounding_box()["width"] for k in range(tabs.count()))
+                    self.assertLess(spot["width"], widest + 40, "the spotlight fits the page buttons")
                 if i == 2:
                     self.shot(page, f"tour-step-3-{scheme}")
                 page.locator(".tour-next").click()
