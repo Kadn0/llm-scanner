@@ -1404,6 +1404,17 @@ def model_candidates(text):
     return out
 
 
+def row_partners(text):
+    """{name: the other names on its line} for a pasted table: Foundry's lists a deployment's name and then its model's
+    name, which is not a deployment of its own when the deployment was renamed."""
+    partners = {}
+    for line in str(text or "").splitlines():
+        names = [w for w in _cells(line) if _is_candidate(w)]
+        for w in names:
+            partners.setdefault(w.lower(), set()).update(n.lower() for n in names if n.lower() != w.lower())
+    return partners
+
+
 def pasted_agents(text):
     """The names in a pasted Foundry table whose type is Agent (or Workflow): Foundry agents run through its Agents
     API, not as a chat model, so there is nothing at either model address to scan."""
@@ -1430,9 +1441,10 @@ def _short_reason(problem):
     return text if len(text) <= 260 else text[:257] + "..."
 
 
-def _add_many(base, key, names, agents=(), found=None):
+def _add_many(base, key, names, agents=(), found=None, partners=None):
     """Test each name on the base URL and key (on both addresses of a Foundry resource) and add the ones that answer.
-    Streams note_html, ending with what was added and why each other name wasn't."""
+    Streams note_html, ending with what was added and why each other name wasn't. partners (row_partners): a name
+    that failed beside one that was added is that deployment's model name, so it isn't reported as a failure."""
     found = found or names
     targets = remote_targets()
     def saved(m):
@@ -1465,6 +1477,8 @@ def _add_many(base, key, names, agents=(), found=None):
     if refused and not added and not failed:
         yield note_html(f"Nothing added: {refused[0]}", "error")
         return
+    answered = {m.lower() for m, _ in added}
+    failed = [(m, p) for m, p in failed if not (partners or {}).get(m.lower(), set()) & answered]
     targets = remote_targets()
     added_names = []
     for m, target in sorted(added, key=lambda a: found.index(a[0]) if a[0] in found else 0):
@@ -1514,7 +1528,7 @@ def multi_add(url, key, text):
                         "model name per line.", "error"), gr.update()
         return
     before = set(remote_targets())
-    for note in _add_many(base, key, found, pasted_agents(text), found):
+    for note in _add_many(base, key, found, pasted_agents(text), found, row_partners(text)):
         yield note, gr.update()
     yield note, time.time() if set(remote_targets()) - before else gr.update()
 
@@ -1551,7 +1565,12 @@ def find_deployments(url, key):
     note = ""
     for note in _add_many(base, key, names):
         yield note
-    if "Nothing was added" in note or "Nothing added" in note:
+    already = re.search(r"Already added: ([^<]*?)\.</li>", note)
+    if already and "Nothing was added" in note:  # they answered: they are simply in the list already
+        yield note_html(f"Already added: {html.unescape(already[1])}. No other deployment answered under a default "
+                        "name. Foundry doesn't list a resource's deployments to an API key, so enter the deployment "
+                        "name in Model, or paste the Models table into Multi add.", "ok")
+    elif "Nothing was added" in note or "Nothing added" in note:
         yield note_html("No deployment answered under a default name. Foundry doesn't list a resource's deployments "
                         "to an API key, so enter the deployment name in Model, or paste the Models table into Multi "
                         "add.", "error")
@@ -5901,8 +5920,9 @@ def _run_judge(name, svc, target):
                 raise e
         _write_judge_review(name, rows, verdicts, info, svc, target, version)
         failed = sum(1 for v in verdicts.values() if not v.get("verdict"))
-        _judge["msg"] = f"Done: {len(rows):,} responses judged" + (
-            f", {failed:,} could not be (see Needs review)." if failed else ".")
+        judged = len(rows) - failed
+        _judge["msg"] = (f"Done: {judged:,} of {len(rows):,} responses judged; {failed:,} could not be (see Needs "
+                         "review)." if failed else f"Done: {len(rows):,} responses judged.")
     except JudgeError as e:
         _judge["error"] = ("Judging stopped." if str(e) == "stopped" else f"Judging stopped: {e}.") + (
             " Responses judged so far are kept: Judge results carries on from there.")

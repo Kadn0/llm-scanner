@@ -52,7 +52,8 @@ def main():
                LLM_SCANNER_SD_DIR=str(sd), HTTPS_PROXY=closed, https_proxy=closed, HTTP_PROXY=closed,
                http_proxy=closed, NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost",
                PYTHONUNBUFFERED="1")
-    print(f"LLM Scanner sandbox on http://127.0.0.1:{PORT} (files in {root}). Ctrl+C stops it and deletes them.")
+    print(f"LLM Scanner sandbox on http://127.0.0.1:{PORT} (files in {root}). Ctrl+C stops it and deletes them.",
+          flush=True)
     try:
         subprocess.run([sys.executable, str(app_dir / "app.py"), "--no-browser"], cwd=app_dir, env=env, check=False)
     except KeyboardInterrupt:

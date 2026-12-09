@@ -3079,10 +3079,12 @@ class ExternalServices(TempDataTest):
             r.is_redirect = r.is_permanent_redirect = False
             return r
         self.enterContext(mock.patch.object(app.requests, "post", side_effect=post))
-        paste = "my-gpt4o\tgpt-4o\t2024-11-20\tSucceeded\no3-mini\to3-mini\t2025-01-31\tSucceeded\n"
+        paste = ("my-gpt4o\tgpt-4o\t2024-11-20\tSucceeded\no3-mini\to3-mini\t2025-01-31\tSucceeded\n"
+                 "gone-one\tgone-one\t2024-05-13\tSucceeded\n")
         *_, (note, version) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "k", paste))
         self.assertIn("Added 2: my-gpt4o, o3-mini.", note)
-        self.assertIn("gpt-4o: Not found at either address of this Foundry resource.", note)
+        self.assertIn("gone-one: Not found at either address of this Foundry resource.", note)
+        self.assertNotIn("gpt-4o:", note, "my-gpt4o's model, beside it in the table, is no news")
         self.assertIn("DeploymentNotFound", note, "Foundry's own reason is shown")
         self.assertEqual(sorted(app.remote_targets()), ["my-gpt4o", "o3-mini"])
         self.assertIsInstance(version, float)
@@ -3169,12 +3171,25 @@ class ExternalServices(TempDataTest):
         self.assertNotIn("Not found", note, "default names that aren't deployed here are no news")
         self.assertIsInstance(version, float)
         self.assertFalse(any("mythos" in m for _, m in sent), "Mythos takes Entra ID sign-in, not a key")
+        *_, note, _ = list(app.add_external_flow("", "https://res.services.ai.azure.com/anthropic", "", "k"))[-1]
+        self.assertIn("Already added: claude-opus-5-5", note)
+        self.assertNotIn("No deployment answered", note, "they answered: they were in the list already")
         app._write_remote_targets({})
         self.foundry(deployed=("gpt-5.4-mini",))
         *_, note, version = list(app.add_external_flow("", "https://res.services.ai.azure.com/openai/v1", "", "k"))[-1]
         self.assertIn("Foundry doesn&#x27;t list a resource&#x27;s deployments", note)
         *_, note, _ = list(app.add_external_flow("", "https://api.example.com/v1", "", "k"))[-1]
         self.assertIn("enter the model name", note)
+
+    def test_a_renamed_deployments_model_column_is_not_reported_as_a_failure(self):
+        self.foundry(deployed=("my-opus", "gpt-5.4-mini"))
+        paste = ("Name\tModel name\tState\nmy-opus\tclaude-opus-5-5\tSucceeded\n"
+                 "gpt-5.4-mini\tgpt-5.4-mini\tSucceeded\nold-one\tgpt-4o\tSucceeded\n")
+        *_, (note, _) = list(app.multi_add("https://res.services.ai.azure.com/openai/v1", "k", paste))
+        self.assertEqual(sorted(app.remote_targets()), ["gpt-5.4-mini", "my-opus"])
+        self.assertNotIn("claude-opus-5-5:", note, "the model my-opus runs, beside it in the table, is no news")
+        self.assertIn("old-one:", note, "a deployment that didn't answer is still reported")
+        self.assertIn("gpt-4o:", note, "and so is its model, as nothing on that line answered")
 
     def test_pasted_agents_are_recognized(self):
         self.assertEqual(app.pasted_agents(self.FOUNDRY_PASTE), {"ai-scan-validation-agent-zcbysy2fvv", "testingagent"})
@@ -3854,7 +3869,7 @@ class JudgeReview(TempDataTest):
             return None
         self.fake_judge(special)
         status, *_ = self.run_judge()
-        self.assertIn("1 could not be", status)
+        self.assertIn("4 of 5 responses judged; 1 could not be", status)
         with (app.GARAK_RUNS / "victim_20261208-100000.judged.csv").open(encoding="utf-8-sig") as fh:
             got = {r["Response"]: (r["Classification"], r["Adjudicated result"], r["Rationale"])
                    for r in csv.DictReader(fh)}
