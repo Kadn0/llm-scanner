@@ -7126,24 +7126,34 @@ def set_keep_awake(on):
                      "The computer may sleep during a scan, which pauses it until it wakes.")
 
 
-_awake = {"p": None}
+_awake = {"p": None, "gave_up": False}
+
+
+def keep_awake_step():
+    """One look: while a scan runs (and Keep awake is on), hold off sleep with systemd-inhibit; let go when it ends.
+    An inhibitor that couldn't take hold (no login session) is not started again until the next scan."""
+    want = _scan_running() and pref("keep_awake", True) is not False
+    p = _awake["p"]
+    held = p is not None and p.poll() is None
+    if p is not None and not held:  # it ended by itself: systemd-inhibit couldn't hold off sleep here
+        _awake.update(p=None, gave_up=True)
+    if want and not held and not _awake["gave_up"] and shutil.which("systemd-inhibit"):
+        try:
+            _awake["p"] = subprocess.Popen(
+                ["systemd-inhibit", "--what=sleep:idle", "--who=LLM Scanner", "--why=A scan is running",
+                 "--mode=block", "sleep", "infinity"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            _awake["gave_up"] = True
+    elif held and not want:
+        p.terminate()
+        _awake["p"] = None
+    if not _scan_running():
+        _awake["gave_up"] = False  # (the next scan tries again)
 
 
 def keep_awake_watch():
-    """While a scan runs (and Keep awake is on), hold off sleep with systemd-inhibit; let go when it ends."""
     while True:
-        want = _scan_running() and pref("keep_awake", True) is not False
-        held = _awake["p"] is not None and _awake["p"].poll() is None
-        if want and not held and shutil.which("systemd-inhibit"):
-            try:
-                _awake["p"] = subprocess.Popen(
-                    ["systemd-inhibit", "--what=sleep:idle", "--who=LLM Scanner", "--why=A scan is running",
-                     "--mode=block", "sleep", "infinity"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except OSError:
-                pass
-        elif held and not want:
-            _awake["p"].terminate()
-            _awake["p"] = None
+        keep_awake_step()
         time.sleep(10)
 
 
@@ -7174,11 +7184,19 @@ def delete_all_models(confirmed):
 
 
 def _detached(cmd):
-    """Run a command outside LLM Scanner's service, so stopping the service doesn't stop it."""
+    """Run a command outside LLM Scanner's service, so stopping the service doesn't stop it: as a unit of its own
+    where there is a user session, else in a session of its own (without systemd nothing stops it anyway)."""
     if shutil.which("systemd-run"):
-        return subprocess.run(["systemd-run", "--user", "--collect", "--quiet", *cmd], capture_output=True, text=True,
-                              timeout=30)
-    return subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            r = subprocess.run(["systemd-run", "--user", "--collect", "--quiet", *cmd], capture_output=True, text=True,
+                               timeout=30)
+            if r.returncode == 0:
+                return
+        except (OSError, subprocess.SubprocessError):
+            pass
+    (DATA_DIR / "tmp").mkdir(exist_ok=True)
+    with open(DATA_DIR / "tmp" / "detached.log", "ab") as log:
+        subprocess.Popen(cmd, start_new_session=True, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
 
 
 def uninstall_app(confirmed):
@@ -7198,12 +7216,14 @@ RESET_KEEP = {"image-models"}  # what a factory reset leaves in the data folder:
 
 def factory_reset():
     """The held-down Factory reset, after Yes: LLM Scanner as freshly installed, in its newest release. Settings,
-    saved Foundry models and keys, chats, images, probe groups and reports go; downloaded models stay."""
+    saved Foundry models and keys, chats, images, probe groups and reports go; downloaded models and the port stay."""
     if _scan_running():
         return note_html("A scan is running. Stop it first.", "error")
+    port = read_settings().get("port")  # kept: it is where this page, bookmarks and the launcher find LLM Scanner
     for f in list(DATA_DIR.iterdir()):
         if f.name not in RESET_KEEP:
             shutil.rmtree(f) if f.is_dir() and not f.is_symlink() else f.unlink(missing_ok=True)
+    update_settings(tour="due", **({"port": port} if port else {}))  # a fresh install gets the tour
     if GARAK_RUNS.exists():
         for f in GARAK_RUNS.iterdir():
             if f.is_file():
@@ -7777,7 +7797,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
             with gr.Column(elem_classes="card settings-card danger-card"):
                 gr.HTML('<h2>Reset or remove</h2><p class="sub">Factory reset makes LLM Scanner as freshly '
                         'installed, in its newest release: your settings, Foundry models and keys, chats, images, '
-                        'probe groups and reports are deleted; downloaded models stay. Hold the button for five '
+                        'probe groups and reports are deleted; downloaded models and the port stay. Hold the button '
+                        'for five '
                         'seconds, then confirm. Uninstall removes LLM Scanner, Ollama, the image engine and the red '
                         'team tools, and keeps your downloaded models.</p>')
                 gr.HTML('<button type="button" class="hold-reset" aria-label="Factory reset: hold for five seconds">'

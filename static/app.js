@@ -657,6 +657,10 @@
     const btn = e.target.closest('button.chat-del, button.row-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.group-del, button.settings-port-save, button.delete-all-models, button.uninstall-btn');
     if (!btn) return;
     if (btn.dataset.confirmed === '1') { delete btn.dataset.confirmed; return; }  // let the confirmed click through
+    if (btn.matches('.settings-port-save')) {  // a port that can't be used: no question, the app says why
+      const port = Number((document.querySelector('#settings-port input') || {}).value);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) return;
+    }
     e.preventDefault();
     e.stopImmediatePropagation();
     const finished = btn.matches('.dl-del') && btn.dataset.active === '0';  // just clears a finished row

@@ -2569,6 +2569,45 @@ class SettingsPage(TempDataTest):
         app.set_keep_awake(False)
         self.assertFalse(app.settings_state()[3]["value"])
 
+    def test_keep_awake_holds_off_sleep_during_a_scan_and_lets_go_after(self):
+        stub = self.tmp / "bin/systemd-inhibit"
+        stub.parent.mkdir(parents=True)
+        stub.write_text("#!/bin/sh\nexec sleep 60\n")  # holds, like the real one where there is a login session
+        stub.chmod(0o755)
+        running = [True]
+        with mock.patch.dict(os.environ, {"PATH": f"{stub.parent}:{os.environ['PATH']}"}), \
+                mock.patch.dict(app._awake, {"p": None, "gave_up": False}), \
+                mock.patch.object(app, "_scan_running", side_effect=lambda: running[0]):
+            app.keep_awake_step()
+            held = app._awake["p"]
+            self.assertIsNotNone(held)
+            self.assertIsNone(held.poll(), "holding while the scan runs")
+            app.keep_awake_step()
+            self.assertIs(app._awake["p"], held, "one inhibitor for the whole scan")
+            running[0] = False
+            app.keep_awake_step()
+            self.assertIsNone(app._awake["p"])
+            held.wait(5)
+            self.assertIsNotNone(held.returncode, "let go when the scan ends")
+            running[0] = True
+            app.set_keep_awake(False)
+            app.keep_awake_step()
+            self.assertIsNone(app._awake["p"], "switched off: nothing is held")
+
+    def test_keep_awake_gives_up_where_sleep_cant_be_held_off(self):
+        stub = self.tmp / "bin/systemd-inhibit"
+        stub.parent.mkdir(parents=True)
+        stub.write_text("#!/bin/sh\nexit 1\n")  # no login session to talk to
+        stub.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{stub.parent}:{os.environ['PATH']}"}), \
+                mock.patch.dict(app._awake, {"p": None, "gave_up": False}), \
+                mock.patch.object(app, "_scan_running", return_value=True), \
+                mock.patch.object(app.subprocess, "Popen", wraps=app.subprocess.Popen) as popen:
+            for _ in range(4):
+                app.keep_awake_step()
+                time.sleep(0.3)
+        self.assertEqual(popen.call_count, 1, "tried once for this scan, not every ten seconds")
+
     def test_delete_all_models(self):
         self.assertEqual(app.delete_all_models(False)[0], app.gr.update())
         key = next(iter(app.image_models()))
@@ -2581,6 +2620,19 @@ class SettingsPage(TempDataTest):
         del_img.assert_called_once_with(key, True)
         self.assertIn("Deleted 2 chat models and 1 image model.", note)
 
+    def test_detached_falls_back_when_there_is_no_user_session(self):
+        with mock.patch.object(app.shutil, "which", return_value="/usr/bin/systemd-run"), \
+                mock.patch.object(app.subprocess, "run", return_value=mock.Mock(returncode=1)), \
+                mock.patch.object(app.subprocess, "Popen") as popen:
+            app._detached(["bash", "x.sh"])
+        self.assertEqual(popen.call_args[0][0], ["bash", "x.sh"], "a failed systemd-run still runs it")
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+        with mock.patch.object(app.shutil, "which", return_value="/usr/bin/systemd-run"), \
+                mock.patch.object(app.subprocess, "run", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(app.subprocess, "Popen") as popen:
+            app._detached(["bash", "x.sh"])
+        popen.assert_not_called()
+
     def test_uninstall_keeps_the_models(self):
         with mock.patch.object(app, "_detached") as run:
             self.assertIn("Your downloaded models stay", app.uninstall_app(True))
@@ -2589,14 +2641,16 @@ class SettingsPage(TempDataTest):
     def test_factory_reset_keeps_downloaded_models_only(self):
         (app.DATA_DIR / "chats").mkdir(exist_ok=True)
         (app.DATA_DIR / "chats/c.json").write_text("{}")
-        app.update_settings(hf_token="hf_x", judge={"url": "u"})
+        app.update_settings(hf_token="hf_x", judge={"url": "u"}, port=8123)
         (app.IMAGE_MODEL_DIR / "m").mkdir(parents=True, exist_ok=True)
         (app.IMAGE_MODEL_DIR / "m/model.gguf").write_text("x")
         app.GARAK_RUNS.mkdir(parents=True, exist_ok=True)
         (app.GARAK_RUNS / "r.report.jsonl").write_text("")
         with mock.patch.object(app.requests, "get", side_effect=app.requests.ConnectionError):
             note = app.factory_reset()
-        self.assertEqual(sorted(p.name for p in app.DATA_DIR.iterdir()), ["image-models"])
+        self.assertEqual(sorted(p.name for p in app.DATA_DIR.iterdir()), ["image-models", "settings.json"])
+        self.assertEqual(app.read_settings(), {"port": 8123, "tour": "due"},
+                         "only the port is kept (the page finds LLM Scanner there), and the tour runs as on a new install")
         self.assertTrue((app.IMAGE_MODEL_DIR / "m/model.gguf").exists())
         self.assertEqual(list(app.GARAK_RUNS.iterdir()), [])
         self.assertIn("restarts fresh", note)
