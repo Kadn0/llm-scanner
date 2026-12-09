@@ -74,7 +74,7 @@ class TempDataTest(unittest.TestCase):
             "GROUP_ATTEMPTS_FILE": data / "probe_group_attempts.json", "DOWNLOADS_FILE": data / "downloads.json",
             "GARAK_RUNS": self.tmp / "garak_runs", "CHAT_INDEX": app.ChatIndex(), "SCAN_JOB": data / "scan_job.json",
             "OLLAMA_BLOBS": self.tmp / "ollama-blobs", "PULL_LAYERS_FILE": data / "pull_layers.json",
-            "SETTINGS_FILE": data / "settings.json",
+            "SETTINGS_FILE": data / "settings.json", "PREVIEW_FILE": data / "preview.json",
         }
         for name, value in patches.items():
             p = mock.patch.object(app, name, value)
@@ -2331,18 +2331,24 @@ class ProbeByProbe(TempDataTest):
         delete, selected, shown, group, *view = app.reports_ticked([run], [], None, app.RAW_FULL)
         self.assertEqual((shown, group), (run, batch["id"]), "choosing the run shows the whole run")
         self.assertEqual(delete["value"], "Delete 4 reports")
-        menu, group, overview = app.run_menu(group, shown)
-        self.assertTrue(menu["visible"])
-        self.assertEqual(menu["choices"][0], (app.WHOLE_RUN, run))
-        self.assertEqual(menu["value"], run)
-        self.assertEqual([n for _, n in menu["choices"][1:]], names, "then the run's probes, in order")
-        picked, *view = app.probe_picked(names[2], app.RAW_FULL)
-        self.assertEqual(picked, names[2])
+        group, overview = app.run_menu(group, shown)
+        self.assertEqual(group, batch["id"])
+        data = re.search(r'data-rows="([^"]*)"', overview).group(1)
+        rows = json.loads(html.unescape(data))
+        self.assertEqual((rows[0]["name"], rows[0]["value"], rows[0]["shown"]), (app.WHOLE_RUN, run, True),
+                         "under the open run: the whole run first, the one shown")
+        self.assertEqual([r["value"] for r in rows[1:]], names, "then the run's probes, in order")
+        self.assertIn(f'data-label="Quick check on m probe by probe, 4 probes {when}"', overview,
+                      "it names the list entry it goes under")
+        shown, group, *view = app.view_report(names[2], run, app.RAW_FULL)
+        self.assertEqual((shown, group), (names[2], batch["id"]), "a probe's row shows its own report")
+        rows = json.loads(html.unescape(re.search(r'data-rows="([^"]*)"', app.run_menu(group, shown)[1]).group(1)))
+        self.assertEqual([r["shown"] for r in rows], [False, False, False, True, False])
         shown, group, *view = app.view_report(f"Quick check on m   probe by probe, 4 probes   {when}", None,
                                               app.RAW_FULL)
         self.assertEqual((shown, group), (run, batch["id"]), "clicking the run's name opens it the same way")
         self.assertEqual(app.first_report(), run, "the newest report shown first is the whole run")
-        self.assertFalse(app.run_menu("", None)[0]["visible"], "no Probe menu for a scan run on its own")
+        self.assertEqual(app.run_menu("", None), ("", ""), "no rows under a scan run on its own")
         self.assertTrue(app._known_report(names[0]), "a group's report can be shown and judged")
 
         app.delete_reports(names[:1], True, names[0], app.RAW_FULL, batch["id"])
@@ -2368,7 +2374,7 @@ class ProbeByProbe(TempDataTest):
         self.assertEqual(setup["transient.active_probes"], [f"probes.{p}" for p in quick])
         summary, garak_view, raw, files = app.show_report(run)
         self.assertIn("iframe", summary)
-        self.assertIn("Pick the probe in the Probe menu", garak_view)
+        self.assertIn("listed under the run in the Reports list", garak_view)
         with zipfile.ZipFile(files) as z:
             zipped = z.namelist()
         self.assertEqual([n for n in zipped if n.startswith("probes/")], [f"probes/{p}.csv" for p in quick],
@@ -2838,18 +2844,8 @@ class ExampleReport(TempDataTest):
             if f.suffix in (".jsonl", ".html", ".csv"):
                 self.assertNotIn("127.0.0.1", f.read_text(encoding="utf-8"), f.name)
 
-    def test_share_text_and_download_all_results(self):
+    def test_download_all_results(self):
         app.add_example_report()
-        text = app.share_text(self.NAME)
-        self.assertTrue(text.startswith("LLM Scanner report: gpt-4o"))
-        self.assertIn("Example made from sample data", text)
-        self.assertIn("Overall risk:", text)
-        self.assertIn("Worst findings:", text)
-        self.assertIn("Judge review:", text)
-        self.assertIn(str(app.GARAK_RUNS), text)
-        share = app.share_html(self.NAME)
-        self.assertIn('id="share-data"', share)
-        self.assertNotIn("mailto:", share, "no email button any more")
         with zipfile.ZipFile(app.show_report(self.NAME)[3]) as z:
             names = z.namelist()
         prefix = self.NAME[:-len(".report.html")]
@@ -2857,7 +2853,6 @@ class ExampleReport(TempDataTest):
                        ".hitlog.jsonl", ".judged.xlsx", ".judged.pdf"):
             self.assertIn(prefix + suffix, names)
         self.assertIsNone(app.results_zip(None))
-        self.assertNotIn("data-text", app.share_html(None), "nothing to copy without a report")
         with mock.patch.object(app.shutil, "which", return_value="/usr/bin/xdg-open"), \
                 mock.patch.object(app.subprocess, "Popen") as popen:
             self.assertIn("Opened", app.open_reports_folder())
@@ -3895,6 +3890,86 @@ class JudgeReview(TempDataTest):
         self.assertIn("Done: 5 responses judged.", self.run_judge()[0])
         self.assertEqual(len(sent), 2)
 
+    def test_a_rate_limited_judge_never_gives_up(self):
+        self.set_judge()
+        self.enterContext(mock.patch.object(app, "JUDGE_RETRY_WAITS", (0.01,)))
+        sent = self.fake_judge(lambda n, body: FakeResponse({"error": {"message": "slow down"}}, status=429)
+                               if n <= 9 else None)
+        self.assertIn("Done: 5 responses judged.", self.run_judge()[0])
+        self.assertEqual(len(sent), 10, "nine refusals (more than the old five tries), then the answer")
+
+    def test_stop_ends_an_endless_wait(self):
+        self.set_judge()
+        self.enterContext(mock.patch.object(app, "JUDGE_RETRY_WAITS", (0.01,)))
+
+        def special(n, body):
+            if n == 4:
+                app.stop_judging()
+            return FakeResponse({"error": {"message": "overloaded"}}, status=529)
+        self.fake_judge(special)
+        status, *_ = self.run_judge()
+        self.assertIn("Judging stopped.", status)
+
+    def test_rate_limit_headers(self):
+        self.assertEqual(app.rate_limit_wait({"Retry-After": "7"}, refused=True), 7)
+        self.assertEqual(app.rate_limit_wait({"retry-after-ms": "250", "Retry-After": "7"}, refused=True), 0.25)
+        self.assertIsNone(app.rate_limit_wait({"Retry-After": "7"}), "a Retry-After on an answer is not a hold")
+        self.assertIsNone(app.rate_limit_wait({"x-ratelimit-remaining-requests": "3",
+                                               "x-ratelimit-reset-requests": "20s"}))
+        self.assertEqual(app.rate_limit_wait({"x-ratelimit-remaining-tokens": "0", "x-ratelimit-reset-tokens": "1m30s",
+                                              "x-ratelimit-remaining-requests": "0",
+                                              "x-ratelimit-reset-requests": "250ms"}), 90)
+        soon = (app.datetime.now(app.timezone.utc) + __import__("datetime").timedelta(seconds=30)).isoformat().replace("+00:00", "Z")
+        wait = app.rate_limit_wait({"anthropic-ratelimit-output-tokens-remaining": "0",
+                                    "anthropic-ratelimit-output-tokens-reset": soon})
+        self.assertTrue(25 < wait <= 30, wait)
+        self.assertIsNone(app.rate_limit_wait({"retry-after": "soon"}, refused=True))
+        self.assertEqual(app._duration("1h2m3s"), 3723)
+
+    def test_the_gate_holds_every_worker_and_sends_fewer(self):
+        gate = app.JudgeGate(3)
+        go = lambda: False  # noqa: E731
+        self.assertTrue(gate.wait_turn(go) and gate.wait_turn(go) and gate.wait_turn(go))
+        gate.done(False, hold=0.3, refused=True)
+        self.assertEqual(gate.slots, 2, "a 429 lets one request fewer go at once")
+        self.assertGreater(gate.holding(), 0.2)
+        gate.done(True)
+        gate.done(True)  # the other two answer: nothing is in flight now
+        started = time.time()
+        self.assertTrue(gate.wait_turn(go), "waits for the hold to pass")
+        self.assertGreaterEqual(time.time() - started, 0.2)
+        gate.done(True)
+        for _ in range(app.JUDGE_RAMP):
+            gate.wait_turn(go)
+            gate.done(True)
+        self.assertEqual(gate.slots, 3, "answers in a row let it back up")
+        self.assertFalse(gate.wait_turn(lambda: True), "a stopped run is not let through")
+
+    def test_used_up_window_pauses_before_a_refusal(self):
+        self.set_judge()
+        self.enterContext(mock.patch.object(app, "JUDGE_WORKERS", 1))
+        holds = []
+        real = app.JudgeGate.done
+
+        def done(gate, ok, hold=None, refused=False):
+            holds.append(hold)
+            return real(gate, ok, hold, refused)
+        self.enterContext(mock.patch.object(app.JudgeGate, "done", done))
+
+        def special(n, body):
+            if n == 1:
+                user = body["messages"][-1]["content"]
+                items = json.loads(user[user.index("["):])
+                out = [{"id": i["id"], "verdict": "unclear", "confidence": 0.5, "rationale": "x", "evidence": "",
+                        "severity": "low"} for i in items]
+                return FakeResponse({"choices": [{"message": {"content": json.dumps(out)}}]},
+                                    headers={"x-ratelimit-remaining-requests": "0",
+                                             "x-ratelimit-reset-requests": "100ms"})
+            return None
+        self.fake_judge(special)
+        self.assertIn("Done: 5 responses judged.", self.run_judge()[0])
+        self.assertAlmostEqual(holds[0], 0.1)
+
     def test_a_refused_key_stops_the_run(self):
         self.set_judge()
         self.fake_judge(lambda n, body: FakeResponse({"error": {"message": "bad key"}}, status=401))
@@ -4832,3 +4907,26 @@ class ScanMini(TempDataTest):
         self.assertIn("Paused m", page)
         self.assertIn("Probe by probe, 2 of 3", page)
         self.assertIn("Sending attack prompts 37 of 256", page, "a long probe shows that it is moving")
+
+    def test_judging_shows_its_own_card_under_the_scan(self):
+        with mock.patch.object(app, "_scan_running", return_value=False), \
+                mock.patch.object(app, "_judging", return_value=False):
+            self.assertEqual(app.top_progress_html(), "", "nothing pinned when nothing runs")
+        judging = {"name": "victim_20261208-100000.report.html", "done": 30, "total": 120, "msg": "", "stop": False}
+        prog = app.ScanProgress()
+        prog.probes, prog.current = ["a.A"], "a.A"
+        with mock.patch.object(app, "_judging", return_value=True), mock.patch.dict(app._judge, judging), \
+                mock.patch.object(app, "_judge_gate", app.JudgeGate(3)):
+            with mock.patch.object(app, "_scan_running", return_value=False):
+                page = app.top_progress_html()
+            self.assertIn("judge-mini", page)
+            self.assertIn("30 of 120 responses", page)
+            self.assertIn('data-go="Reports"', page, "it opens the Reports tab")
+            self.assertIn("25%", page)
+            self.assertNotIn('data-go="Scan"', page)
+            app._judge_gate.until = time.time() + 42
+            with mock.patch.object(app, "_scan_running", return_value=True), \
+                    mock.patch.dict(app._scan, {"progress": prog, "job": {"model": "gpt-4o"}, "paused": False}):
+                page = app.top_progress_html()
+        self.assertLess(page.index('data-go="Scan"'), page.index('data-go="Reports"'), "both, the scan's first")
+        self.assertRegex(page, r"Waiting 4[12]s for the judge&#x27;s rate limit")

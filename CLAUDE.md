@@ -61,7 +61,8 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   shows the current mode as a moon or sun that slide past each other; reduced motion turns movement off); the
   update box opens under the arrow, and on page open slides in from the right, stays three seconds and slides out
   to the right; the
-  scan progress pins to the top while a scan runs; the stat cards come next. Pages: Models (robot icon; the Models
+  scan's and the judge's progress pin to the top while they run (one holder, `top_progress_html`, stacked when
+  both run); the stat cards come next. Pages: Models (robot icon; the Models
   stat card has the brain), Probes, Scan, Reports, Red team tools, Settings. There is no home page. Images are a mode of the chat panel, not a page. Icons are Lucide
   (`static/LUCIDE-LICENSE.txt`), set by page name through the `data-page` attribute app.js adds. Gradio moves tabs that don't fit the tab list's width into a menu, so the list keeps a wide,
   transparent, click-through box and only its buttons are sidebar-wide; the sidebar's background is the brand
@@ -87,6 +88,16 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   `/anthropic`, the rest at `/openai/v1`) and reports a reason per name; an empty Model tries the names it can find.
 - A report's files download as one zip (Download all results, `results_zip`, rebuilt only when a file changed);
   a probe-by-probe run adds a CSV per probe, and its results table download is a zip of them (`probe_csvs_zip`).
+  Download all results and Open folder are icons beside the Reports card's gear. The list's top row is Select all
+  (app.js, driving the hidden `rep_all`), and an open probe-by-probe run lists its probes under its row, from the
+  hidden `rep_batch` block's data (`batch_overview`); a probe's row sends the report name through `rep_view_label`.
+- The judge never gives up on a busy or rate-limited service: `JudgeGate` holds every worker for Retry-After or a
+  used-up window's reset (`rate_limit_wait`), drops one worker per 429 and adds one back after `JUDGE_RAMP` answers.
+  Only Stop, a refused key or a missing model end a run.
+- Previews: Settings > Preview installs the newest open pull request whose branch is in `UPDATE_REPO` itself (never
+  a fork's), at its exact commit, through `_update_app(preview=...)`. `data/preview.json` marks a preview (install.sh
+  writes it from a checkout of a branch other than main); while it is there the update box offers the newest release
+  whatever its number, and installing a release removes it.
 - The fresh-install tour asks for the Hugging Face token (Do later skips; the step is left out when a token is
   set, `tour_flag` `data-hf`).
 - Nothing downloads on its own: promptfoo and PyRIT install from their Install buttons, in their newest release.

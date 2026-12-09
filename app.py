@@ -6,6 +6,7 @@ import bisect
 import codecs
 import concurrent.futures
 import csv
+import email.utils
 import functools
 import getpass
 import glob
@@ -30,7 +31,7 @@ import time
 import urllib.parse
 import webbrowser
 import zipfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import gradio as gr
@@ -506,6 +507,44 @@ def _version_tuple(v):
     return tuple(int(x) for x in re.findall(r"\d+", v or "")[:3])
 
 
+# A preview is a change that is waiting for review on GitHub (an open pull request), installed to try it before it
+# is released. data/preview.json says which one this install is on (Install preview on the Settings page writes it,
+# and so does install.sh run from a git checkout of a branch other than main); while it is there, the update box
+# offers the newest release whatever its version, so Update takes this install back to the released version.
+PREVIEW_FILE = DATA_DIR / "preview.json"
+_preview = {"found": None, "error": ""}  # the newest preview Check for a preview found
+
+
+def on_preview():
+    """The preview this install is on ({"branch", "sha", "title", ...}), or None on a release."""
+    try:
+        info = json.loads(PREVIEW_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return info if isinstance(info, dict) and info.get("branch") else None
+
+
+def version_text():
+    """The version shown under the app's name: "1.2.7", or "1.2.7 preview" while on a preview."""
+    return f"{APP_VERSION} preview" if on_preview() else APP_VERSION
+
+
+def newest_preview():
+    """The most recently updated open pull request whose branch is in UPDATE_REPO itself, as {"pr", "title",
+    "branch", "sha", "updated"}, or None when no change is waiting. A pull request from a fork is never offered: only
+    people who can push to the repository can put code on its own branches."""
+    r = requests.get(f"https://api.github.com/repos/{UPDATE_REPO}/pulls",
+                     params={"state": "open", "sort": "updated", "direction": "desc", "per_page": 30}, timeout=15)
+    r.raise_for_status()
+    for pr in r.json():
+        head = pr.get("head") or {}
+        if (head.get("repo") or {}).get("full_name", "").lower() != UPDATE_REPO.lower() or not head.get("sha"):
+            continue
+        return {"pr": pr.get("number"), "title": (pr.get("title") or "").strip(), "branch": head.get("ref") or "",
+                "sha": head["sha"], "updated": pr.get("updated_at") or ""}
+    return None
+
+
 def check_updates():
     """Compare LLM Scanner, Ollama, garak and the installed red team tools with their latest releases (when LLM
     Scanner starts, on the Check for updates button, and after installing an update). Returns the names of the ones
@@ -548,7 +587,8 @@ def check_updates():
         r.raise_for_status()
         rel = r.json()
         tag = (rel.get("tag_name") or "").lstrip("v")
-        if tag and _version_tuple(tag) > _version_tuple(APP_VERSION) and not rel.get("prerelease"):
+        newer = _version_tuple(tag) > _version_tuple(APP_VERSION) or on_preview()  # (a preview goes back to it)
+        if tag and newer and not rel.get("prerelease"):
             _updates["app"] = {"version": tag, "tag": rel["tag_name"], "notes": (rel.get("body") or "").strip()}
         else:
             _updates["app"] = None
@@ -614,7 +654,7 @@ def update_versions(kind):
     u = _updates[kind]
     if not u:
         return None
-    return (APP_VERSION, u["version"]) if kind == "app" else u
+    return (version_text(), u["version"]) if kind == "app" else u
 
 
 def update_item_html(kind):
@@ -771,16 +811,18 @@ def _restart_soon(kind):
     threading.Timer(4, lambda: subprocess.run(["systemctl", "--user", "restart", "llm-scanner"])).start()
 
 
-def _update_app():
-    info = _updates["app"]
+def _update_app(preview=None):
+    """Install the newest release (_updates["app"]), or with preview the commit of a change waiting for review
+    (newest_preview), checked the same way before it replaces this version."""
+    info = _updates["app"] if preview is None else {"version": f"preview {preview['sha'][:7]}"}
     version = info["version"]
     staging = DATA_DIR / "update-staging"
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
     _set_progress(f"Downloading LLM Scanner {version}", 5)
     archive = staging / "release.tar.gz"
-    with requests.get(f"https://codeload.github.com/{UPDATE_REPO}/tar.gz/refs/tags/{info['tag']}", stream=True,
-                      timeout=60) as r:
+    ref = f"refs/tags/{info['tag']}" if preview is None else preview["sha"]  # (a preview: exactly the commit shown)
+    with requests.get(f"https://codeload.github.com/{UPDATE_REPO}/tar.gz/{ref}", stream=True, timeout=60) as r:
         r.raise_for_status()
         with open(archive, "wb") as fh:
             for chunk in r.iter_content(1 << 16):
@@ -791,7 +833,7 @@ def _update_app():
     if missing:
         raise RuntimeError(f"the release is missing {', '.join(missing)}")
     packaged_version = (new / "VERSION").read_text(encoding="utf-8").strip()
-    if packaged_version != version:
+    if preview is None and packaged_version != version:
         raise RuntimeError(f"the release is labeled {version}, but its package contains VERSION {packaged_version}")
     old_reqs = (APP_DIR / "requirements.txt").read_text() if (APP_DIR / "requirements.txt").exists() else ""
     if (new / "requirements.txt").exists() and (new / "requirements.txt").read_text() != old_reqs:
@@ -804,10 +846,11 @@ def _update_app():
     if not ok:
         shutil.rmtree(staging, ignore_errors=True)
         _updates["ok"] = False
-        _updates["msg"] = f"LLM Scanner {version} was not installed: {detail}. You're still on {APP_VERSION}."
+        _updates["msg"] = f"LLM Scanner {version} was not installed: {detail}. You're still on {version_text()}."
         return
     _set_progress(f"Installing LLM Scanner {version}", 85)
-    backup = DATA_DIR / "backups" / APP_VERSION
+    was = version_text()
+    backup = DATA_DIR / "backups" / was.replace(" ", "-")
     shutil.rmtree(backup, ignore_errors=True)
     backup.mkdir(parents=True)
     # Everything the release ships, not just a fixed list, so a file added in a new version is never left behind.
@@ -828,8 +871,13 @@ def _update_app():
     for script in APP_DIR.glob("*.sh"):
         script.chmod(0o755)
     shutil.rmtree(staging, ignore_errors=True)
-    _updates["msg"] = (f"Updated to LLM Scanner {version} ({detail}). Restarting... reload the page in a few seconds. "
-                       f"The previous version is saved in data/backups/{APP_VERSION}.")
+    if preview is None:
+        PREVIEW_FILE.unlink(missing_ok=True)  # back on a release
+    else:
+        PREVIEW_FILE.write_text(json.dumps({**preview, "installed": time.time()}), encoding="utf-8")
+    what = f"the preview {preview['title']!r}" if preview else f"LLM Scanner {version}"
+    _updates["msg"] = (f"Installed {what} ({detail}). Restarting... reload the page in a few seconds. "
+                       f"The previous version is saved in data/backups/{was.replace(' ', '-')}.")
     _restart_soon("app")
 
 
@@ -843,6 +891,8 @@ def _run_update(kind):
     try:
         if kind == "app":
             _update_app()
+        elif kind == "preview":
+            _update_app(preview=_preview["found"])
         elif kind == "ollama":
             if not _can_unpack_ollama():
                 raise RuntimeError("unpacking Ollama needs zstd, which isn't installed. Install it (on Ubuntu or "
@@ -950,14 +1000,15 @@ def _run_all_updates():
 
 
 def start_update(kind):
-    """An Update button in the update box; kind is "app", "ollama", "garak" or "all"."""
+    """An Update button in the update box; kind is "app", "ollama", "garak" or "all" ("preview": Install preview on
+    the Settings page)."""
     if _updates["busy"] or _updates.get("restarting"):
         return update_controls()
     if _proc.get("p") and _proc["p"].poll() is None:
         _updates["ok"] = False
         _updates["msg"] = "Finish or stop the running scan before updating."
         return update_controls()
-    if kind in ("app", "all") and (_image_proc.get("p") and _image_proc["p"].poll() is None):
+    if kind in ("app", "all", "preview") and (_image_proc.get("p") and _image_proc["p"].poll() is None):
         _updates["ok"] = False
         _updates["msg"] = "Wait for the image to finish generating before updating."
         return update_controls()
@@ -966,6 +1017,56 @@ def start_update(kind):
     threading.Thread(target=_run_all_updates if kind == "all" else _run_update, args=() if kind == "all" else (kind,),
                      daemon=True).start()
     return update_controls()
+
+
+def _preview_line(p):
+    when = (p.get("updated") or "")[:10]
+    parts = [f"branch {p['branch']}", f"commit {p['sha'][:7]}"] + ([f"updated {when}"] if when else [])
+    return f"{p.get('title') or p['branch']} ({', '.join(parts)})"
+
+
+def preview_status_html():
+    """The Preview card's note: which preview this install is on, and what Check for a preview found."""
+    lines = []
+    if cur := on_preview():
+        lines.append(f"This install is on the preview {_preview_line(cur)}. Update in the top bar takes it back to the "
+                     "newest release.")
+    else:
+        lines.append(f"This install is on the release {APP_VERSION}.")
+    found = _preview["found"]
+    if _preview["error"]:
+        lines.append(_preview["error"])
+    elif found and cur and found["sha"] == cur.get("sha"):
+        lines.append("It is the newest preview.")
+    elif found:
+        lines.append(f"Waiting for review: {_preview_line(found)}.")
+    elif _preview.get("checked"):
+        lines.append("No change is waiting for review right now.")
+    return "".join(f"<p>{html.escape(x)}</p>" for x in lines).join(('<div class="preview-status">', "</div>"))
+
+
+def check_preview():
+    """Check for a preview: look up the newest change waiting for review. Install preview shows once there is one
+    that this install is not already on."""
+    _preview.update(error="", checked=True)
+    try:
+        _preview["found"] = newest_preview()
+    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError) as e:
+        _preview["found"] = None
+        _preview["error"] = f"Couldn't reach GitHub to look for a preview ({type(e).__name__}). Try again later."
+    found, cur = _preview["found"], on_preview()
+    new = bool(found) and not (cur and found["sha"] == cur.get("sha"))
+    data = (f'<span id="preview-data" hidden data-title="{html.escape(found["title"])}" '
+            f'data-branch="{html.escape(found["branch"])}"></span>') if found else ""
+    return preview_status_html() + data, gr.update(visible=new)
+
+
+def install_preview():
+    """Install preview (static/app.js asks first): install the preview Check for a preview found. Progress shows in
+    the update box at the top, and LLM Scanner restarts on it."""
+    if not _preview["found"]:
+        return note_html("Check for a preview first."), *update_controls()
+    return preview_status_html(), *start_update("preview")
 
 
 # ---------------------------------------------------------------- installed models
@@ -4593,12 +4694,23 @@ def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=Fa
     yield from follow_scan()
 
 
-def batch_overview(batch_id):
-    """The table above a report group's list: every probe, whether it ran, and its failure rate."""
+def _run_label(batch):
+    """A probe-by-probe run's entry in the Reports list, dated when it started."""
+    when = time.strftime("%b %d, %H:%M", time.localtime(batch.get("created") or 0))
+    return f"{batch['label']}   probe by probe, {len(batch['probes'])} probes   {when}"
+
+
+def batch_overview(batch_id, shown=None):
+    """The rows under an open probe-by-probe run in the Reports list (static/app.js puts them there): the whole run,
+    then every probe with whether it ran and its failure rate. Clicking one shows its report."""
     batch = load_batch(batch_id or "")
     if not batch:
         return ""
-    rows = []
+    run = RUN_PREFIX + batch["id"]
+    state = {"running": "running", "done": "finished", "stopped": "stopped before every probe ran"}.get(
+        batch.get("state"), batch.get("state") or "")
+    rows = [{"value": run, "name": WHOLE_RUN, "status": f"{len(batch['probes'])} probes, {state}", "cls": "whole",
+             "shown": shown in (None, run)}]
     for probe in batch["probes"]:
         prefix = batch_prefix(batch["id"], probe)
         total = passed = 0
@@ -4626,24 +4738,22 @@ def batch_overview(batch_id):
                 else "Running", "wait"
         else:
             status, cls = "Not run", "skip"
-        rows.append(f'<tr><td><code>{html.escape(probe)}</code></td><td class="bo-{cls}">{html.escape(status)}</td></tr>')
-    state = {"running": "running", "done": "finished", "stopped": "stopped before every probe ran"}.get(
-        batch.get("state"), batch.get("state") or "")
-    when = time.strftime("%b %d, %H:%M", time.localtime(batch.get("created") or 0))
-    return (f'<div class="batch-overview"><div class="bo-head">{html.escape(batch["label"])}, probe by probe: '
-            f'{len(batch["probes"])} probes, started {html.escape(when)}, {html.escape(state)}.</div>'
-            f'<table><tr><th>Probe</th><th>Result</th></tr>{"".join(rows)}</table>'
-            '<div class="bo-hint">The summary below covers every probe of the run, and Judge results reviews them all '
-            'together. Pick a probe in the Probe menu for its own report.</div></div>')
+        name = prefix + ".report.html"
+        value = name if _known_report(name) else ""  # (a probe that has not run has no report to show)
+        rows.append({"value": value, "name": probe, "status": status, "cls": cls,
+                     "shown": bool(value) and shown == value})
+    return (f'<div class="run-probes-data" hidden data-run="{html.escape(run)}" '
+            f'data-label="{html.escape(" ".join(_run_label(batch).split()))}" '
+            f'data-rows="{html.escape(json.dumps(rows))}"></div>')
 
 
-RUN_PREFIX = "run:"  # a probe-by-probe run in the Reports list: "run:<group id>"; its probes are in the Probe menu
-WHOLE_RUN = "Whole run: every probe"  # the Probe menu's first entry, the run's combined summary and judge review
+RUN_PREFIX = "run:"  # a probe-by-probe run in the Reports list: "run:<group id>"; its probes are listed under it
+WHOLE_RUN = "Whole run: every probe"  # the first row under an open run: its combined summary and judge review
 
 
 def report_entries():
     """(label, value) for the Reports list, newest first: every scan run on its own, and every probe-by-probe run as
-    one entry dated when it started, whose probes are picked in the Probe menu."""
+    one entry dated when it started, whose probes are listed under it once it is opened."""
     singles = dict((n, lbl) for lbl, n in reports(""))
     out, seen = [], set()
     for prefix, _parts, _mtime in _report_runs():
@@ -4652,8 +4762,7 @@ def report_entries():
             out.append((singles[name], name))
         elif (b := batch_of(prefix)) and b not in seen and (batch := load_batch(b)):
             seen.add(b)
-            when = time.strftime("%b %d, %H:%M", time.localtime(batch.get("created") or 0))
-            out.append((f"{batch['label']}   probe by probe, {len(batch['probes'])} probes   {when}", RUN_PREFIX + b))
+            out.append((_run_label(batch), RUN_PREFIX + b))
     return out
 
 
@@ -4664,20 +4773,10 @@ def run_reports(value):
 
 
 def run_menu(group, shown):
-    """The Probe menu under the Reports list: shown while a probe-by-probe run is chosen, with one entry per probe.
-    Also the run's overview."""
+    """The open probe-by-probe run (or "") and the rows listed under it in the Reports list."""
     if not (group and load_batch(group)):
-        return gr.update(visible=False, choices=[], value=None), "", ""
-    whole = RUN_PREFIX + group
-    probes = [(WHOLE_RUN, whole)] + reports(group)
-    names = {n for _, n in probes}
-    return (gr.update(visible=True, choices=probes, value=shown if shown in names else whole), group,
-            batch_overview(group))
-
-
-def probe_picked(name, which):
-    """Picking a probe in the Probe menu shows its report."""
-    return (name, *show_report(name, which)) if _known_report(name) else (gr.update(), *(gr.update(),) * 4)
+        return "", ""
+    return group, batch_overview(group, shown)
 
 
 # A running scan is saved to SCAN_JOB with the probes garak has finished. If LLM Scanner stops or the computer shuts
@@ -5661,7 +5760,9 @@ JUDGE_MAX_TOKENS = 4096
 JUDGE_REASONING_TOKENS = 16384  # for a judge that takes max_completion_tokens: reasoning models think first
 JUDGE_ANTHROPIC_TOKENS = 16000  # a Claude judge thinks before it answers a batch
 JUDGE_ANTHROPIC_TIMEOUT = 600  # (16,000 tokens take a few minutes to write)
-JUDGE_RETRY_WAITS = (5, 15, 45, 90)  # seconds before retrying a request the judge was too busy for
+JUDGE_RETRY_WAITS = (5, 15, 45, 90, 120)  # seconds before trying a busy or unreachable judge again (then every 120s)
+JUDGE_WAIT_MAX = 300  # the longest a Retry-After or rate limit reset is waited for at once
+JUDGE_RAMP = 8  # answers in a row before one more request may go to a judge that rate-limited us
 _judge = {"thread": None, "name": None, "done": 0, "total": 0, "stop": False, "msg": "", "error": "",
           "started": 0.0}
 _judge_lock = threading.Lock()
@@ -5801,23 +5902,123 @@ def _judge_body(target, messages):
     return body
 
 
+def _duration(text):
+    """Seconds in a rate limit header's value: "20", "1.5", "250ms", "6m0s", "1h2m3s", or an HTTP or ISO date."""
+    text = str(text or "").strip()
+    if not text:
+        return None
+    try:
+        return max(0.0, float(text))
+    except ValueError:
+        pass
+    parts = re.fullmatch(r"(?:(\d+(?:\.\d+)?)h)?(?:(\d+(?:\.\d+)?)m(?!s))?(?:(\d+(?:\.\d+)?)s)?(?:(\d+(?:\.\d+)?)ms)?",
+                         text)
+    if parts and any(parts.groups()):
+        h, m, sec, ms = (float(g or 0) for g in parts.groups())
+        return h * 3600 + m * 60 + sec + ms / 1000
+    try:
+        when = email.utils.parsedate_to_datetime(text)
+    except (TypeError, ValueError, IndexError):
+        try:
+            when = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return max(0.0, (when - datetime.now(timezone.utc)).total_seconds())
+
+
+def rate_limit_wait(headers, refused=False):
+    """How long to hold off the next request, from a response's headers: the Retry-After of a refused request, or,
+    when the service says no requests or tokens are left in this window (Azure's x-ratelimit-remaining-*, Anthropic's
+    anthropic-ratelimit-*-remaining), the time until that window resets. None when the headers say nothing."""
+    h = {str(k).lower(): v for k, v in (headers or {}).items()}
+    if refused:
+        if (ms := _duration(h.get("retry-after-ms"))) is not None:
+            return ms / 1000
+        if (sec := _duration(h.get("retry-after"))) is not None:
+            return sec
+    waits = []
+    for kind in ("requests", "tokens", "input-tokens", "output-tokens"):
+        for left, reset in ((f"x-ratelimit-remaining-{kind}", f"x-ratelimit-reset-{kind}"),
+                            (f"anthropic-ratelimit-{kind}-remaining", f"anthropic-ratelimit-{kind}-reset")):
+            try:
+                empty = left in h and float(h[left]) <= 0
+            except ValueError:
+                empty = False
+            if empty and (sec := _duration(h.get(reset))) is not None:
+                waits.append(sec)
+    if waits:
+        return max(waits)
+    return _duration(h.get("retry-after")) if refused else None
+
+
+class JudgeGate:
+    """Paces the requests the judge's workers send, so a rate limit slows judging down instead of stopping it. A
+    refused request (429) holds every worker back until the service's Retry-After has passed and lets one request
+    fewer go at once; answers in a row let them back up, one at a time, to JUDGE_WORKERS. A response that says the
+    window's requests or tokens are used up holds the workers until it resets, before anything is refused."""
+
+    def __init__(self, workers):
+        self.cond = threading.Condition()
+        self.workers = self.slots = max(1, workers)
+        self.busy, self.until, self.streak = 0, 0.0, 0
+
+    def wait_turn(self, stopped):
+        with self.cond:
+            while not stopped():
+                now = time.time()
+                if now >= self.until and self.busy < self.slots:
+                    self.busy += 1
+                    return True
+                self.cond.wait(min(0.5, max(0.05, self.until - now)))
+            return False
+
+    def done(self, ok, hold=None, refused=False):
+        with self.cond:
+            self.busy = max(0, self.busy - 1)
+            if hold:
+                self.until = max(self.until, time.time() + min(JUDGE_WAIT_MAX, hold))
+            if refused:
+                self.slots, self.streak = max(1, self.slots - 1), 0
+            elif ok:
+                self.streak += 1
+                if self.streak >= JUDGE_RAMP and self.slots < self.workers:
+                    self.slots, self.streak = self.slots + 1, 0
+            self.cond.notify_all()
+
+    def holding(self):
+        return max(0.0, self.until - time.time())
+
+
+_judge_gate = JudgeGate(1)
+
+
 def _judge_call(target, messages):
-    """The judge's answer text. Busy (429, 5xx), timed out or unreachable: waits and tries again. A refused key or a
-    missing model raises JudgeError (no request will work); any other refusal (400, often a content filter on the
-    attack text) raises ValueError for these items alone."""
+    """The judge's answer text. Rate-limited (429), busy (5xx), timed out or unreachable: waits (the service's
+    Retry-After when it sends one) and tries again, for as long as it takes; judging only stops at Stop. A refused
+    key or a missing model raises JudgeError (no request will work); any other refusal (400, often a content filter
+    on the attack text) raises ValueError for these items alone."""
     url, headers, _ = remote_request(target)
     body = _judge_body(target, messages)
-    for attempt in range(len(JUDGE_RETRY_WAITS) + 1):
-        if _judge["stop"]:
+    gate, attempt = _judge_gate, 0
+    while True:
+        if not gate.wait_turn(lambda: _judge["stop"]):
             raise JudgeError("stopped")
-        problem, wait = "", JUDGE_RETRY_WAITS[min(attempt, len(JUDGE_RETRY_WAITS) - 1)]
+        problem, wait, limited = "", JUDGE_RETRY_WAITS[min(attempt, len(JUDGE_RETRY_WAITS) - 1)], False
         try:
             r = requests.post(url, headers=headers, json=body, allow_redirects=False,
                               timeout=JUDGE_ANTHROPIC_TIMEOUT if is_anthropic(url) else JUDGE_TIMEOUT)
         except requests.exceptions.RequestException as e:
+            gate.done(False)
             problem = f"{type(e).__name__} reaching {_host(url)}"
         else:
-            if r.ok and is_anthropic(target.get("url")):
+            limited = r.status_code == 429
+            hold = rate_limit_wait(r.headers, refused=limited or r.status_code in (503, 529))
+            if limited and hold is None:  # no Retry-After: every worker still backs off, not only this one
+                hold = wait
+            gate.done(r.ok, hold=hold, refused=limited)
+            if r.ok and is_anthropic(target.get("url")):  # (gate.done above read the rate limit headers)
                 try:
                     data = r.json()
                     text = "".join(b.get("text", "") for b in data["content"] if b.get("type") == "text")
@@ -5839,16 +6040,18 @@ def _judge_call(target, messages):
             if r.status_code not in (408, 409, 429) and r.status_code < 500:
                 raise ValueError(f"the judge refused the request (HTTP {r.status_code}): {message}")
             problem = f"HTTP {r.status_code}: {message}"
-            try:
-                wait = max(wait, min(120, float(r.headers.get("Retry-After") or 0)))
-            except ValueError:
-                pass
-        if attempt == len(JUDGE_RETRY_WAITS):
-            raise ValueError(f"the judge did not answer after {attempt + 1} tries ({problem})")
-        _judge["msg"] = f"The judge is busy or unreachable ({problem}); trying again in {wait:.0f}s."
+            if hold is not None:
+                wait = min(JUDGE_WAIT_MAX, hold)
+        attempt += 1
+        if limited:
+            _judge["msg"] = (f"The judge's rate limit was reached, so it is waiting {wait:.0f}s and sending fewer "
+                             "requests at once. It carries on by itself.")
+        else:
+            _judge["msg"] = (f"The judge is busy or unreachable ({problem}); trying again in {wait:.0f}s "
+                             f"(try {attempt + 1}). It carries on by itself.")
         until = time.time() + wait
         while time.time() < until and not _judge["stop"]:
-            time.sleep(0.5)
+            time.sleep(0.2)
 
 
 def _judge_batch(target, skill, rows, info):
@@ -5900,6 +6103,8 @@ def _run_judge(name, svc, target):
         _judge.update(total=len(rows), done=len(rows) - len(todo))
         hashes = {judge.row_key(r): judge.row_hash(r) for r in rows}
         batches = [todo[i:i + judge.BATCH] for i in range(0, len(todo), judge.BATCH)]
+        global _judge_gate
+        _judge_gate = JudgeGate(JUDGE_WORKERS)
         with files["cache"].open("a", encoding="utf-8") as fh, \
                 concurrent.futures.ThreadPoolExecutor(JUDGE_WORKERS) as pool:
             pending = {pool.submit(_judge_batch, target, skill, b, info): b for b in batches}
@@ -5968,13 +6173,20 @@ def _judging():
     return bool(t and t.is_alive())
 
 
+def _judge_note():
+    """The judge's latest note; while every worker is held back for a rate limit, how long is left."""
+    if (left := _judge_gate.holding()) >= 1 and not _judge["stop"]:
+        return f"Waiting {left:.0f}s for the judge's rate limit, then it carries on by itself."
+    return _judge["msg"]
+
+
 def judge_status_html(name=None):
     """The line under the Judge results button: progress while judging, otherwise the judge in use."""
     if _judging():
         done, total = _judge["done"], _judge["total"]
         pct = int(100 * done / total) if total else 0
         label = next((lbl for lbl, n in reports("*") if n == _judge["name"]), _judge["name"] or "")
-        extra = f" {_judge['msg']}" if _judge["msg"] else ""
+        extra = f" {note}" if (note := _judge_note()) else ""
         return (f'<div class="judge-status"><b>Judging {html.escape(" ".join(label.split()))}:</b> {done:,} of '
                 f'{total:,} responses ({pct}%).{html.escape(extra)}<div class="judge-bar"><i style="width:{pct}%">'
                 '</i></div></div>')
@@ -5987,6 +6199,30 @@ def judge_status_html(name=None):
                 'to enter one.</div>')
     return (f'<div class="judge-status">Judge: {html.escape(_judge_label(svc, t))}. Judge results sends every '
             'response of the shown scan to it; responses it has judged before are not sent again.</div>')
+
+
+def judge_mini_html():
+    """The small judging card pinned to the top of every page, under the scan's card when both run: which report is
+    being judged, how many responses are done and, while the judge waits out a rate limit, that it is waiting.
+    Clicking it opens the Reports tab (static/app.js). Empty when nothing is being judged."""
+    if not _judging():
+        return ""
+    done, total = _judge["done"], _judge["total"]
+    pct = 100 * done / total if total else 0
+    label = " ".join(next((lbl for lbl, n in reports("*") if n == _judge["name"]), _judge["name"] or "").split())
+    what = f"{done:,} of {total:,} responses" if total else "Reading the results"
+    step = f'<span class="sm-step">{html.escape(note)}</span>' if (note := _judge_note()) else ""
+    return (f'<button type="button" class="scan-mini judge-mini" data-go="Reports" title="Open the Reports tab">'
+            f'<span class="sm-icon" aria-hidden="true"></span><span class="sm-text"><span class="sm-top">'
+            f'<b>Judging {html.escape(label)}</b><span class="sm-what">{html.escape(what)}</span>{step}</span>'
+            f'<span class="sm-bar"><i style="width:{pct:.1f}%"></i></span></span>'
+            f'<span class="sm-pct">{pct:.0f}%</span></button>')
+
+
+def top_progress_html():
+    """What is pinned to the top of every page: the scan's card, the judge's card, or both, stacked."""
+    cards = [c for c in (scan_mini_html(), judge_mini_html()) if c]
+    return f'<div class="top-progress">{"".join(cards)}</div>' if cards else ""
 
 
 def judge_view(name):
@@ -6331,8 +6567,8 @@ def report_list_state(selected=(), shown=None, group=""):
 
 
 def reports_ticked(selected, previous, shown, which, group=""):
-    """Ticking a report shows it (a probe-by-probe run: its first probe, and the Probe menu); unticking only changes
-    what Delete would remove."""
+    """Ticking a report shows it (a probe-by-probe run: the whole run, with its probes listed under it); unticking only
+    changes what Delete would remove."""
     selected = selected or []
     added = [n for n in selected if n not in (previous or [])]
     if added:
@@ -6343,10 +6579,11 @@ def reports_ticked(selected, previous, shown, which, group=""):
 
 
 def view_report(label, shown, which, group=""):
-    """Clicking a report's name (not its box) shows that report without ticking it; a probe-by-probe run shows its
-    first probe and opens the Probe menu."""
+    """Clicking a report's name (not its box) shows that report without ticking it; a probe-by-probe run shows the
+    whole run and lists its probes under it. The rows under a run send the report itself, not a label."""
     want = " ".join((label or "").split())
-    value = next((v for lbl, v in report_entries() if " ".join(lbl.split()) == want), None)
+    value = want if _known_report(want) else None
+    value = value or next((v for lbl, v in report_entries() if " ".join(lbl.split()) == want), None)
     if value is None:  # (a probe's own label, from an older page)
         value = next((n for lbl, n in (reports(group) if group else []) + reports("*")
                       if " ".join(lbl.split()) == want), None) or shown
@@ -6609,8 +6846,8 @@ def show_report(name, which=RAW_FULL):
         summary = f'<div class="empty">Could not build the security summary: {html.escape(str(e))}</div>'
     parts = paths["parts"]
     if paths.get("run"):
-        garak_view = ('<div class="empty">garak wrote a report for each probe of this run. Pick the probe in the '
-                      'Probe menu to see its report.</div>')
+        garak_view = ('<div class="empty">garak wrote a report for each probe of this run. Pick one of the probes '
+                      'listed under the run in the Reports list to see its report.</div>')
     elif len(parts) > 1:
         garak_view = [f'<p class="report-parts">This scan was interrupted and continued, so it ran in {len(parts)} '
                       'parts. garak wrote a report for each part, covering the probes that part ran; the security '
@@ -6741,51 +6978,6 @@ def delete_reports(names, confirmed, shown, which, group=""):
     listing, select_all, button, selected, shown = report_list_state([], shown, group)
     note = note_html(f"Deleted {len(names)} report{'s' if len(names) != 1 else ''} ({files} files).")
     return listing, select_all, button, selected, shown, *show_report(shown, which), note
-
-
-def share_text(name):
-    """The shown report as plain text to paste: no sign-in and no upload. The files stay on this computer;
-    the text says where they are, to attach them."""
-    if not _known_report(name):
-        return ""
-    paths = run_files(name)
-    data = analyst_report.parse(paths["jsonl"])
-    m, stats = data["meta"], analyst_report.summary_stats(data)
-    lines = [f"LLM Scanner report: {m.get('model') or 'scan'}"]
-    if m.get("example"):
-        lines.append(analyst_report.EXAMPLE_NOTE)
-    when = (m.get("start") or "")[:16].replace("T", " ")
-    lines.append(f"Scanned {when} with garak {m.get('garak') or ''}: {stats['probes']:,} probes, "
-                 f"{stats['total']:,} responses{'' if m.get('complete') else ' (the scan did not finish)'}.")
-    lines.append(f"Overall risk: {stats['overall']}. {stats['failed']:,} of {stats['checks']:,} checks failing, "
-                 f"attack success rate {stats['asr']:.1%}.")
-    worst = sorted((f for f in data["findings"] if f["fails"]), key=lambda f: (f["defcon"], -f["asr"]))[:5]
-    if worst:
-        lines.append("Worst findings:")
-        lines += [f"- {f['probe']} ({f['severity']}): {f['fails']:,} of {f['total']:,} responses failed"
-                  for f in worst]
-    summary = _judge_files(name)["summary"]
-    if summary.exists():
-        import csv
-        with open(summary, newline="", encoding="utf-8-sig") as fh:
-            rows = list(csv.DictReader(fh))
-        total = lambda col: sum(int(r.get(col) or 0) for r in rows)
-        lines.append(f"Judge review: {total('Adjudicated failures'):,} confirmed failures, "
-                     f"{total('False positives'):,} false positives removed, {total('False negatives'):,} false "
-                     "negatives found.")
-    prefix = paths["jsonl"].name[:-len(".report.jsonl")]
-    lines.append(f"Files (in {GARAK_RUNS}): {prefix}.analyst.html is the security summary"
-                 + (f", {prefix}.judged.pdf and {prefix}.judged.xlsx the judge review" if summary.exists() else "")
-                 + ".")
-    return "\n".join(lines)
-
-
-def share_html(name):
-    """The Share label, and what Copy summary puts on the clipboard (static/app.js reads #share-data)."""
-    text = share_text(name) if _known_report(name) else ""
-    if not text:
-        return '<span class="share-label">Share</span><span id="share-data" hidden></span>'
-    return f'<span class="share-label">Share</span><span id="share-data" hidden data-text="{html.escape(text)}"></span>'
 
 
 def open_reports_folder():
@@ -6985,7 +7177,7 @@ except OSError:
     _ICON_SVG = ""
 SIDE_BRAND = (f'<div class="side-brand"><span class="sb-logo" aria-hidden="true">{_ICON_SVG}</span><span '
               f'class="sb-text"><span class="sb-name">LLM Scanner</span><span class="sb-ver">Local AI security '
-              f'&middot; v{APP_VERSION}</span></span></div>')
+              f'&middot; v{html.escape(version_text())}</span></span></div>')
 FONT = [gr.themes.GoogleFont("Open Sans"), "-apple-system", "BlinkMacSystemFont", "Helvetica Neue", "sans-serif"]
 MONO = [gr.themes.GoogleFont("IBM Plex Mono"), "SF Mono", "ui-monospace", "monospace"]
 # After the user's reference, Creative Tim's Soft UI Dashboard: navy text, white floating cards, a navy dark mode.
@@ -7717,7 +7909,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     update_timer = gr.Timer(1.0)  # outside the update box: a timer in a hidden container never ticks
     update_flag_html = gr.HTML(update_flag(), elem_classes="hidden-control")  # (outside it too, so it is always there)
     activity = gr.HTML(activity_html(), elem_classes="activity-holder")
-    scan_mini = gr.HTML(scan_mini_html(), elem_classes="scan-mini-holder")  # pinned to the top while a scan runs
+    scan_mini = gr.HTML(top_progress_html(), elem_classes="scan-mini-holder")  # pinned while a scan or the judge runs
     mini_timer = gr.Timer(2.0)
     overview = gr.HTML(overview_html(), elem_classes="kpi-holder")
 
@@ -8092,8 +8284,14 @@ with gr.Blocks(title="LLM Scanner") as ui:
         with gr.Tab("Reports"):
             with gr.Column(elem_classes="card reports-card"):
                 gr.HTML('<h2>Reports</h2><p class="sub">Your scans, newest first. Each has a security summary, the '
-                        'judge\'s review, and garak\'s own report and data.</p>')
-                judge_gear_btn = gr.Button("", scale=0, min_width=0, elem_classes="card-gear", elem_id="judge-gear")
+                        'judge\'s review, and garak\'s own report and data.</p>', elem_classes="reports-head")
+                # the card's top-right icons: Download all results, Open folder and the judge's gear
+                rep_files = gr.DownloadButton("", value=None, variant="secondary", scale=0, min_width=0,
+                                              elem_classes="card-icon share-zip", elem_id="rep-zip")
+                rep_folder_btn = gr.Button("", variant="secondary", scale=0, min_width=0,
+                                           elem_classes="card-icon share-folder", elem_id="rep-folder")
+                judge_gear_btn = gr.Button("", scale=0, min_width=0, elem_classes="card-gear judge-gear",
+                                           elem_id="judge-gear")
                 # clicked by static/app.js when the Judge model stat card says Not set: opens the judge's fields
                 judge_setup_btn = gr.Button("Set up the judge", elem_id="judge-setup-btn", elem_classes="hidden-control")
                 judge_panel_open = gr.State(False)
@@ -8121,10 +8319,9 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 _reports = report_entries()
                 rep_group = gr.State("")
                 rep_list = gr.CheckboxGroup(choices=_reports, value=[], show_label=False, elem_classes="report-list")
-                # a probe-by-probe run is one entry in the list; its probes are picked here
-                rep_group_dd = gr.Dropdown(label="Probe", choices=[], value=None, visible=False, elem_id="rep-group-dd",
-                                           info="This run has a report for each probe. Pick one to see its results.")
-                rep_batch = gr.HTML(elem_classes="note batch-holder")
+                # a probe-by-probe run is one entry in the list; once opened, static/app.js lists its probes under it
+                # from this block's data, and puts a Select all row (the hidden rep_all box) at the top of the list
+                rep_batch = gr.HTML(elem_classes="hidden-control batch-holder")
                 with gr.Row(equal_height=True, elem_classes="report-actions"):
                     rep_open = gr.Button("Open summary in browser", variant="secondary", scale=0, min_width=220,
                                          elem_classes="rep-open")
@@ -8134,20 +8331,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                               elem_classes="rep-judge")
                     rep_judge_stop = gr.Button("Stop judging", variant="secondary", scale=0, min_width=150,
                                                visible=False)
-                    # last: it shows only while a report is ticked, and nothing after it may move
-                    rep_all = gr.Checkbox(label="Select all", value=False, scale=0, min_width=130,
-                                          elem_classes="select-all")
-                with gr.Row(equal_height=True, elem_classes="share-actions"):
-                    rep_share = gr.HTML(share_html(first_report(_reports)), elem_classes="share-holder")
-                    gr.Button("Copy summary", variant="secondary", scale=0, min_width=150, elem_classes="share-copy")
-                    rep_files = gr.DownloadButton("Download all results", value=None,
-                                                  variant="secondary", scale=0, min_width=210,
-                                                  elem_classes="share-zip")
-                    rep_folder_btn = gr.Button("Open folder", variant="secondary", scale=0, min_width=140,
-                                               elem_classes="share-folder")
-                    gr.HTML('<span class="share-hint">Copy summary puts the report\'s summary on the clipboard. '
-                            'Download all results saves one zip of its summary, CSVs, judge review, garak\'s report '
-                            'and raw data. Nothing is uploaded.</span>', elem_classes="share-hint-holder")
+                rep_all = gr.Checkbox(label="Select all", value=False, elem_classes="hidden-control select-all")
                 judge_status = gr.HTML(judge_status_html(), elem_classes="note")
                 rep_status = gr.HTML(elem_classes="note")
                 rep_view_label = gr.Textbox(elem_id="rep-view-label", elem_classes="hidden-control", container=False)
@@ -8212,6 +8396,17 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                         info="Default: on. A computer that sleeps pauses the scan until it wakes.")
                 set_note = gr.HTML(elem_classes="note")
             with gr.Column(elem_classes="card settings-card"):
+                gr.HTML('<h2>Preview</h2><p class="sub">Try a change before it is released. Check for a preview '
+                        'looks on GitHub for the newest change waiting for review; Install preview puts LLM Scanner '
+                        'on it, after the same checks as an update. Your settings, models and reports stay. Update in '
+                        'the top bar takes it back to the newest release.</p>')
+                preview_note = gr.HTML(preview_status_html(), elem_classes="note")
+                with gr.Row():
+                    preview_check_btn = gr.Button("Check for a preview", variant="secondary", scale=0, min_width=210)
+                    # last in its row: it shows once a preview this install is not on has been found
+                    preview_install_btn = gr.Button("Install preview", variant="primary", scale=0, min_width=180,
+                                                    visible=False, elem_classes="preview-install")
+            with gr.Column(elem_classes="card settings-card"):
                 gr.HTML('<h2>Models on this computer</h2><p class="sub">Delete every chat model in Ollama and every '
                         'image model, to free the disk. Foundry models are not affected.</p>')
                 with gr.Row():
@@ -8245,7 +8440,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     restart_ollama_btn.click(restart_ollama, outputs=status_outputs, show_progress="hidden")
     status_timer.tick(status_controls, outputs=status_outputs, show_progress="hidden")
     status_timer.tick(overview_html, outputs=overview, show_progress="hidden")
-    mini_timer.tick(scan_mini_html, outputs=scan_mini, show_progress="hidden")
+    mini_timer.tick(top_progress_html, outputs=scan_mini, show_progress="hidden")
     unload_btn.click(unload_button, outputs=status_outputs, show_progress="hidden")
     ui.load(status_controls, outputs=status_outputs, show_progress="hidden")
     update_outputs = [update_box, update_html, *update_rows, *update_labels, update_all_btn, update_dismiss,
@@ -8255,6 +8450,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
         _btn.click(functools.partial(start_update, _kind), outputs=update_outputs, show_progress="hidden")
     update_all_btn.click(lambda: start_update("all"), outputs=update_outputs, show_progress="hidden")
     check_updates_btn.click(check_updates_now, outputs=update_outputs, show_progress="hidden")
+    preview_check_btn.click(check_preview, outputs=[preview_note, preview_install_btn], show_progress="hidden")
+    preview_install_btn.click(install_preview, outputs=[preview_note, *update_outputs], show_progress="hidden")
     update_dismiss.click(dismiss_update_msg, outputs=update_outputs,
                          show_progress="hidden")
     refresh_btn.click(refresh_all, chat_state, [models_version, scan_model, status, scan_type, group_pick, chat_model],
@@ -8358,30 +8555,28 @@ with gr.Blocks(title="LLM Scanner") as ui:
         btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking, scan_by_probe], scan_outputs,
                   show_progress="hidden", api_name="run_scan").then(
             report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
-            show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch],
+            show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group, rep_batch],
                                          show_progress="hidden")
     pause_btn.click(toggle_scan_pause, outputs=pause_btn, show_progress="hidden")
     for btn, fn in ((recover_btn, recover_scan), (skip_btn, skip_stuck_probe)):
         btn.click(fn, tmo, scan_outputs, show_progress="hidden", concurrency_limit=None).then(
             report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
-            show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch],
+            show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group, rep_batch],
                                          show_progress="hidden")
     stop_btn.click(stop_scan, outputs=scan_log, show_progress="hidden").then(
         scan_controls_after_stop, outputs=scan_outputs[1:], show_progress="hidden")
     ui.load(attach_scan, outputs=scan_outputs, show_progress="hidden",
             concurrency_limit=None).then(
         report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
-        show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch],
+        show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group, rep_batch],
                                      show_progress="hidden")
 
     # reports
-    rep_shown.change(share_html, rep_shown, rep_share, show_progress="hidden")
     rep_folder_btn.click(open_reports_folder, outputs=rep_status, show_progress="hidden")
     view_outputs = [rep_summary, rep_view, raw_view, rep_files]
     rep_list.input(reports_ticked, [rep_list, rep_picked, rep_shown, raw_pick, rep_group],
                    [rep_delete, rep_picked, rep_shown, rep_group, *view_outputs], show_progress="hidden").then(
-        run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch], show_progress="hidden")
-    rep_group_dd.input(probe_picked, [rep_group_dd, raw_pick], [rep_shown, *view_outputs], show_progress="hidden")
+        run_menu, [rep_group, rep_shown], [rep_group, rep_batch], show_progress="hidden")
     rep_all.input(select_all_reports, [rep_all, rep_shown, raw_pick, rep_group],
                   [rep_list, rep_delete, rep_picked, rep_shown, *view_outputs], show_progress="hidden")
     raw_pick.change(read_raw, [rep_shown, raw_pick], raw_view, show_progress="hidden")
@@ -8389,11 +8584,11 @@ with gr.Blocks(title="LLM Scanner") as ui:
     rep_open.click(open_report, rep_shown, show_progress="hidden")
     rep_view_btn.click(view_report, [rep_view_label, rep_shown, raw_pick, rep_group],
                        [rep_shown, rep_group, *view_outputs], show_progress="hidden").then(
-        run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch], show_progress="hidden")
+        run_menu, [rep_group, rep_shown], [rep_group, rep_batch], show_progress="hidden")
     rep_delete.click(delete_reports, [rep_list, rep_confirm, rep_shown, raw_pick, rep_group],
                      [rep_list, rep_all, rep_delete, rep_picked, rep_shown, *view_outputs, rep_status],
                      js="(names, c, shown, which, group) => [names, !!(names && names.length), shown, which, group]",
-                     show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch],
+                     show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group, rep_batch],
                                                   show_progress="hidden")
     # judge review: the shown report's review follows whichever report is shown
     rep_shown.change(judge_view, rep_shown, [rep_judged, judge_status], show_progress="hidden")
