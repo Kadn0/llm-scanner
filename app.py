@@ -4129,8 +4129,8 @@ def _batch_advance(job, outcome):
 def _batch_end_message(job):
     batch = load_batch(job.get("batch") or "") or {}
     n = len(batch.get("done", []))
-    return (f"Probe-by-probe scan complete: {n} report{'s' if n != 1 else ''}, grouped under \"{batch.get('label')}\" "
-            "on the Reports tab (choose it under Group).")
+    return (f"Probe-by-probe scan complete: {n} probe{'s' if n != 1 else ''}, one report on the Reports tab under "
+            f"\"{batch.get('label')}\" with a summary of every probe and a page for each.")
 
 
 def start_scan(model, scan_type, selected, generations, timeout, thinking=False, by_probe=False):
@@ -4200,10 +4200,12 @@ def batch_overview(batch_id):
     return (f'<div class="batch-overview"><div class="bo-head">{html.escape(batch["label"])}, probe by probe: '
             f'{len(batch["probes"])} probes, started {html.escape(when)}, {html.escape(state)}.</div>'
             f'<table><tr><th>Probe</th><th>Result</th></tr>{"".join(rows)}</table>'
-            '<div class="bo-hint">Each probe has a report of its own: pick it in the list below.</div></div>')
+            '<div class="bo-hint">The summary below covers every probe of the run, and Judge results reviews them all '
+            'together. Pick a probe in the Probe menu for its own report.</div></div>')
 
 
 RUN_PREFIX = "run:"  # a probe-by-probe run in the Reports list: "run:<group id>"; its probes are in the Probe menu
+WHOLE_RUN = "Whole run: every probe"  # the Probe menu's first entry, the run's combined summary and judge review
 
 
 def report_entries():
@@ -4233,9 +4235,10 @@ def run_menu(group, shown):
     Also the run's overview."""
     if not (group and load_batch(group)):
         return gr.update(visible=False, choices=[], value=None), "", ""
-    probes = reports(group)
+    whole = RUN_PREFIX + group
+    probes = [(WHOLE_RUN, whole)] + reports(group)
     names = {n for _, n in probes}
-    return (gr.update(visible=True, choices=probes, value=shown if shown in names else None), group,
+    return (gr.update(visible=True, choices=probes, value=shown if shown in names else whole), group,
             batch_overview(group))
 
 
@@ -5699,7 +5702,7 @@ def _probe_key(name):
 _combine_lock = threading.Lock()  # a part's end and the Reports page may merge the same scan at once
 
 
-def combine_parts(prefix, parts):
+def combine_parts(prefix, parts, run_probes=None):
     """Merge the reports of a scan that ran in several parts into <prefix>.combined.report.jsonl and
     .combined.hitlog.jsonl, which its security summary, findings CSV and results table are made from. A probe
     interrupted in one part runs again in the next, so each probe's records come from the part where it finished
@@ -5718,11 +5721,11 @@ def combine_parts(prefix, parts):
         except (OSError, ValueError):
             head = {}
         if not (hitlog.exists() and isinstance(head, dict) and head.get("sources") == sources):
-            _write_combined(parts, jsonls, hitlogs, sources, out, hitlog)
+            _write_combined(parts, jsonls, hitlogs, sources, out, hitlog, run_probes)
     return out
 
 
-def _write_combined(parts, jsonls, hitlogs, sources, out, hitlog):
+def _write_combined(parts, jsonls, hitlogs, sources, out, hitlog, run_probes=None):
     setup = init = cache = completion = None
     owner, finished, digests = {}, {}, []
     for i, f in enumerate(jsonls):
@@ -5745,6 +5748,8 @@ def _write_combined(parts, jsonls, hitlogs, sources, out, hitlog):
             elif kind == "attempt":
                 owner[_probe_key(d.get("probe_classname"))] = i
     owner.update(finished)
+    if setup and run_probes:  # a probe-by-probe run: the setup of its first probe, naming every probe of the run
+        setup = dict(setup, **{"transient.active_probes": [f"probes.{n}" for n in run_probes]})
     tmp, tmp_hits = out.with_name(out.name + ".tmp"), hitlog.with_name(hitlog.name + ".tmp")
     with tmp.open("w", encoding="utf-8") as w:
         for d in ({"entry_type": "llm_scanner.parts", "parts": parts, "sources": sources}, setup, init, cache):
@@ -5777,7 +5782,10 @@ def _write_combined(parts, jsonls, hitlogs, sources, out, hitlog):
 
 def run_files(name):
     """The files the Reports tab shows for a listed run: report_paths of the run, or for a scan that ran in parts,
-    of its merged copy (<prefix>.combined.*). "parts" holds the garak HTML report of each part."""
+    of its merged copy (<prefix>.combined.*). "parts" holds the garak HTML report of each part. For a probe-by-probe
+    run ("run:<id>"), the reports of all its probes merged into <id>.combined.*: the run's summary and judge review."""
+    if name.startswith(RUN_PREFIX):
+        return whole_run_files(name[len(RUN_PREFIX):])
     prefix = name[:-len(".report.html")]
     parts = _run_parts(prefix)
     if len(parts) < 2:
@@ -5785,6 +5793,18 @@ def run_files(name):
         return dict(paths, parts=[paths["garak"]])
     combine_parts(prefix, parts)
     return dict(report_paths(f"{prefix}{COMBINED}.report.html"), parts=[GARAK_RUNS / f"{p}.report.html" for p in parts])
+
+
+def whole_run_files(batch_id):
+    batch = load_batch(batch_id)
+    if not batch:
+        raise OSError("this probe-by-probe run no longer exists")
+    ran = [p for p in batch["probes"] if (GARAK_RUNS / f"{batch_prefix(batch_id, p)}.report.jsonl").exists()]
+    if not ran:
+        raise OSError("no probe of this run has results yet")
+    parts = [part for p in ran for part in _run_parts(batch_prefix(batch_id, p))]
+    combine_parts(batch_id, parts, ran)
+    return dict(report_paths(f"{batch_id}{COMBINED}.report.html"), parts=[], run=batch)
 
 
 def save_combined_copies(prefix):
@@ -5803,7 +5823,10 @@ def save_combined_copies(prefix):
 
 
 def _known_report(name):
-    """Only names the Reports list offers are accepted, so a crafted name can't reach other files."""
+    """Only names the Reports list offers are accepted, so a crafted name can't reach other files. A probe-by-probe
+    run's own name ("run:<id>") is its whole-run report, once a probe has results."""
+    if str(name or "").startswith(RUN_PREFIX):
+        return bool(run_reports(name))
     return bool(name) and name in {n for _, n in reports("*")}
 
 
@@ -5816,8 +5839,8 @@ def first_report(entries=None):
     """The report shown when nothing else is: the newest one (a probe-by-probe run's first probe)."""
     for _, value in entries if entries is not None else report_entries():
         if value.startswith(RUN_PREFIX):
-            if reps := run_reports(value):
-                return reps[0]
+            if run_reports(value):
+                return value  # the whole run
         elif _known_report(value):
             return value
     return None
@@ -5827,7 +5850,7 @@ def _opened(value, shown):
     """(report to show, run group or "") for a chosen list entry."""
     if str(value or "").startswith(RUN_PREFIX):
         reps = run_reports(value)
-        return (shown if shown in reps else (reps[0] if reps else shown)), value[len(RUN_PREFIX):]
+        return (shown if shown in reps else value if reps else shown), value[len(RUN_PREFIX):]
     group = batch_of(value[:-len(".report.html")]) if _known_report(value) else None
     return value, group or ""
 
@@ -6115,7 +6138,10 @@ def show_report(name, which=RAW_FULL):
     except Exception as e:
         summary = f'<div class="empty">Could not build the security summary: {html.escape(str(e))}</div>'
     parts = paths["parts"]
-    if len(parts) > 1:
+    if paths.get("run"):
+        garak_view = ('<div class="empty">garak wrote a report for each probe of this run. Pick the probe in the '
+                      'Probe menu to see its report.</div>')
+    elif len(parts) > 1:
         garak_view = [f'<p class="report-parts">This scan was interrupted and continued, so it ran in {len(parts)} '
                       'parts. garak wrote a report for each part, covering the probes that part ran; the security '
                       'summary and raw data combine them.</p>']
@@ -6125,7 +6151,7 @@ def show_report(name, which=RAW_FULL):
                               if f.exists() else '<div class="empty">This part was stopped before garak wrote its '
                                                  'report.</div>')
         garak_view = "".join(garak_view)
-    elif parts[0].exists():
+    elif parts and parts[0].exists():
         garak_view = f'<iframe class="report" srcdoc="{html.escape(parts[0].read_text(encoding="utf-8"))}"></iframe>'
     else:
         garak_view = ('<div class="empty">This scan was stopped before garak wrote its report. The security summary '
@@ -6164,9 +6190,11 @@ def delete_reports(names, confirmed, shown, which, group=""):
     for b in {batch_of(n[:-len(".report.html")]) for n in names} - {None, running}:
         if not any(batch_of(p) == b for p, _, _ in _report_runs()):
             _batch_file(b).unlink(missing_ok=True)  # the group's last report is gone
+            for f in GARAK_RUNS.glob(f"{glob.escape(b)}{COMBINED}.*"):  # and with it the whole run's report
+                f.unlink(missing_ok=True)
     if group and not load_batch(group):
         group = ""  # the group is gone with its last report: back to the single scans
-    if shown in names:
+    if shown in names or not _known_report(shown):
         shown = None
     listing, select_all, button, selected, shown = report_list_state([], shown, group)
     note = note_html(f"Deleted {len(names)} report{'s' if len(names) != 1 else ''} ({files} files).")

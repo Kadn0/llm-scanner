@@ -2121,8 +2121,8 @@ class ScanResume(TempDataTest):
 
 
 class ProbeByProbe(TempDataTest):
-    """Scan probe by probe: each probe of the scan type runs as a scan of its own with its own report, and the
-    reports form one group on the Reports tab."""
+    """Scan by probe: each probe of the scan type runs as a scan of its own with its own report, and the run is one
+    report on the Reports tab: a summary and judge review of every probe, with a page for each."""
     # A stand-in for garak: lists its one probe, writes a report for it next to its saved answers, and exits.
     GARAK = ("import json, os, sys, time\n"
              "from pathlib import Path\n"
@@ -2170,7 +2170,7 @@ class ProbeByProbe(TempDataTest):
         *_, (log, start, *_rest) = app.run_batch_scan("m", "Quick check", [], 1, 60)
         quick = app.expand(app.PRESETS["Quick check"][0])
         self.assertEqual(self.probes(), [f"probes.{p}" for p in quick], "one garak run per probe, in order")
-        self.assertIn("Probe-by-probe scan complete: 4 reports", log)
+        self.assertIn("Probe-by-probe scan complete: 4 probes, one report", log)
         self.assertTrue(start["interactive"])
         self.assertFalse(app.SCAN_JOB.exists())
         (batch,) = app.batches()
@@ -2189,16 +2189,19 @@ class ProbeByProbe(TempDataTest):
         self.assertIn("finished", overview)
         names = [n for _, n in grouped]
         delete, selected, shown, group, *view = app.reports_ticked([run], [], None, app.RAW_FULL)
-        self.assertEqual((shown, group), (names[0], batch["id"]), "choosing the run shows its first probe")
+        self.assertEqual((shown, group), (run, batch["id"]), "choosing the run shows the whole run")
         self.assertEqual(delete["value"], "Delete 4 reports")
         menu, group, overview = app.run_menu(group, shown)
         self.assertTrue(menu["visible"])
-        self.assertEqual([n for _, n in menu["choices"]], names, "the Probe menu lists the run's probes in order")
+        self.assertEqual(menu["choices"][0], (app.WHOLE_RUN, run))
+        self.assertEqual(menu["value"], run)
+        self.assertEqual([n for _, n in menu["choices"][1:]], names, "then the run's probes, in order")
         picked, *view = app.probe_picked(names[2], app.RAW_FULL)
         self.assertEqual(picked, names[2])
         shown, group, *view = app.view_report(f"Quick check on m   probe by probe, 4 probes   {when}", None,
                                               app.RAW_FULL)
-        self.assertEqual((shown, group), (names[0], batch["id"]), "clicking the run's name opens it the same way")
+        self.assertEqual((shown, group), (run, batch["id"]), "clicking the run's name opens it the same way")
+        self.assertEqual(app.first_report(), run, "the newest report shown first is the whole run")
         self.assertFalse(app.run_menu("", None)[0]["visible"], "no Probe menu for a scan run on its own")
         self.assertTrue(app._known_report(names[0]), "a group's report can be shown and judged")
 
@@ -2208,6 +2211,29 @@ class ProbeByProbe(TempDataTest):
         app.delete_reports([run], True, names[1], app.RAW_FULL, batch["id"])
         self.assertEqual(app.batches(), [], "deleting the run deletes all of its reports and the group")
         self.assertEqual(app.report_entries(), [])
+        self.assertEqual(list(app.GARAK_RUNS.glob(f"{batch['id']}*")), [], "the whole run's report goes too")
+
+    def test_the_whole_run_is_one_report_of_every_probe(self):
+        self.fake_garak()
+        list(app.run_batch_scan("m", "Quick check", [], 1, 60))
+        (batch,) = app.batches()
+        run = app.RUN_PREFIX + batch["id"]
+        quick = app.expand(app.PRESETS["Quick check"][0])
+        paths = app.run_files(run)
+        self.assertEqual(paths["jsonl"].name, f"{batch['id']}.combined.report.jsonl")
+        records = [json.loads(x) for x in paths["jsonl"].read_text().splitlines()]
+        evals = [r for r in records if r.get("entry_type") == "eval"]
+        self.assertEqual([r["probe"] for r in evals], quick, "every probe's results, in the order they ran")
+        setup = next(r for r in records if r.get("entry_type") == "start_run setup")
+        self.assertEqual(setup["transient.active_probes"], [f"probes.{p}" for p in quick])
+        summary, garak_view, raw, files = app.show_report(run)
+        self.assertIn("iframe", summary)
+        self.assertIn("Pick the probe in the Probe menu", garak_view)
+        data = analyst_report.parse(paths["jsonl"])
+        self.assertEqual(analyst_report.summary_stats(data)["total"], 8, "four probes, two responses each")
+        self.assertEqual(app._judge_files(run)["xlsx"].name, f"{batch['id']}.combined.judged.xlsx",
+                         "the judge reviews the whole run as one")
+        self.assertFalse(app._known_report(app.RUN_PREFIX + "no-such-run"))
 
     def test_stop_ends_the_whole_group(self):
         self.fake_garak("time.sleep(60)")
