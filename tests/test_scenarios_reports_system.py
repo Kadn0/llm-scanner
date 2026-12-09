@@ -639,7 +639,7 @@ class SystemReadings(unittest.TestCase):
         self.assertEqual(self.fit(14.0), "8.0 GB VRAM + 6.0 GB RAM")
 
     def test_fit_breakdown_beyond_that_is_too_large(self):
-        self.assertEqual(self.fit(14.5), "14.5 GB — too large for this PC")
+        self.assertEqual(self.fit(14.5), "14.5 GB, too large for this computer")
 
     def test_gpu_live_is_none_without_nvidia_smi(self):
         with mock.patch.object(app.shutil, "which", return_value=None), mock.patch.object(app.subprocess, "run") as run:

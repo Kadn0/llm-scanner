@@ -169,7 +169,7 @@ except ImportError:  # (only garak's OpenAI-compatible generator needs it)
 if think in ("0", "1") and model:
     try:
         caps = requests.post("http://127.0.0.1:11434/api/show", json={"model": model}, timeout=30).json().get("capabilities", [])
-    except Exception:
+    except (OSError, ValueError, AttributeError):  # Ollama unreachable, or an answer without capabilities
         caps = []
     if "thinking" in caps:
         _chat = ollama.Client.chat

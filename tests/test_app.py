@@ -195,7 +195,7 @@ class VersionPicking(unittest.TestCase):
         with mock.patch.object(app, "VRAM_BUDGET_GB", 7.5), mock.patch.object(app, "ram_gb", return_value=32):
             self.assertEqual(app.fit_breakdown(7), "7.0 GB VRAM")
             self.assertEqual(app.fit_breakdown(20), "7.5 GB VRAM + 12.5 GB RAM")
-            self.assertEqual(app.fit_breakdown(40), "40.0 GB \u2014 too large for this PC")
+            self.assertEqual(app.fit_breakdown(40), "40.0 GB, too large for this computer")
 
 
 # ---------------------------------------------------------------- settings and the Hugging Face token

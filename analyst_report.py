@@ -218,7 +218,7 @@ def _clip(s, n=1200):
 def _dur(a, b):
     try:
         secs = (datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds()
-    except Exception:
+    except (TypeError, ValueError):  # a missing or unreadable time
         return "unknown"
     h, rem = divmod(int(secs), 3600)
     m, s = divmod(rem, 60)
