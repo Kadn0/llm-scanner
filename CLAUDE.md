@@ -60,8 +60,13 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   (`static/LUCIDE-LICENSE.txt`), set by page name through the `data-page` attribute app.js adds. Gradio moves tabs that don't fit the tab list's width into a menu, so the list keeps a wide,
   transparent, click-through box and only its buttons are sidebar-wide; the sidebar's background is the brand
   block behind it.
-- Type: Open Sans and IBM Plex Mono. Corners: 6px badges, 8px controls and icon tiles, 12px inner panels, 16px
-  cards.
+- Type: Open Sans and IBM Plex Mono. Corners: 6px badges and chips, 8px controls and icon tiles, 12px inner panels,
+  16px cards; only thin bars round to half their height. Text fields without a label box get a 1px `--input-line`
+  outline, so they read as fields on a white card.
+- Motion only shows a change of state: pages fade (no slide), the top bar's icon hovers loop on one 1.2s rhythm,
+  and all of it sits behind reduced motion.
+- Catch specific exceptions. The few catch-alls left (a download worker, best-effort browser opening, desktop
+  setup, plugin imports in probe_sizes.py) carry `unslop-ignore` with the reason.
 - Buttons never move: a button that appears or disappears goes at the end of its row, or hides with
   `visibility:hidden` so its place stays.
 - UI copy is plain sentences: no bold lead-in labels, no hype words. Every delete asks first (`static/app.js`), as do

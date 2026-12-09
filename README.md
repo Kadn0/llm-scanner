@@ -274,6 +274,14 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.4**: A pass over every page and export. Search errors say what went wrong in words, the Foundry form's hints
+  use Foundry examples, the port is checked with a clear message, and the start-with-the-computer switch goes back
+  when it can't be changed. Select all sits at the end of the Reports row so nothing moves, the share buttons
+  match the others, search fields have an outline in light mode, dates stay on one line, and the browser tab names
+  the page. The PDF's probe table fits long names and no longer prints false negatives twice, the workbook's summary
+  sheet has nothing frozen, the findings CSV opens correctly in Excel, and the example report uses garak 0.18's
+  probe names. Icon hovers loop on one rhythm, pages fade in without sliding, corners follow one scale, and the
+  error handling names what it expects.
 - **1.2.3**: Built around Microsoft Foundry. Add a model has a Foundry source with the steps to find the address and
   key, and Multi add takes the whole deployments table at once, keeping only the names that answer. Claude
   deployments work for scanning and as the judge through Anthropic's Messages API. The judge is entered on the
