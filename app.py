@@ -6899,14 +6899,14 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                visible=bool(_v), elem_classes="oc-restart")
             status = gr.HTML(status_html(), elem_classes="status-holder")
             status_timer = gr.Timer(5.0)
-            # icon buttons, named and explained by static/app.js (the tour, a refresh arrow, the updates bell)
+            # icon buttons, named and explained by static/app.js (the tour, a refresh arrow, the update arrow)
             gr.Button("", variant="secondary", size="sm", scale=0, min_width=0, elem_classes="nav-icon nav-tour")
             refresh_btn = gr.Button("", variant="secondary", size="sm", scale=0, min_width=0,
                                     elem_classes="nav-icon nav-refresh")
             check_updates_btn = gr.Button("", variant="secondary", size="sm", scale=0, min_width=0,
                                           elem_classes="nav-icon nav-updates")
-            gr.HTML('<button type="button" class="theme-toggle" aria-label="Switch to light mode" '
-                    'title="Switch to light mode"></button>', elem_classes="theme-holder")  # static/app.js
+            gr.HTML('<button type="button" class="theme-toggle" data-mode="dark" data-bubble="Dark mode" '
+                    'aria-label="Dark mode. Switch to light mode"></button>', elem_classes="theme-holder")  # static/app.js
             # last in the row: it comes and goes, and nothing after it may move
             unload_btn = gr.Button("Unload models", variant="secondary", size="sm", scale=0, min_width=140,
                                    visible=bool(loaded_models()))

@@ -50,7 +50,7 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   .contain X` copy, or Gradio's prefixed copy of `X` outranks it.
 - Layout, as in the reference: above 1100px the pages are a fixed sidebar (section headings placed by
   `static/app.js`); the top bar has the page's name on the left and Ollama, GPU, RAM and the tour / refresh /
-  updates / light-dark icon buttons on the right; the update box opens under the bell; the scan progress pins to the
+  updates / light-dark icon buttons on the right; the update box opens under the update arrow; the scan progress pins to the
   top while a scan runs; the stat cards come next. Images are a mode of the chat panel, not a page. Icons are Lucide
   (`static/LUCIDE-LICENSE.txt`), set by page name through the `data-page` attribute app.js adds. Gradio moves tabs that don't fit the tab list's width into a menu, so the list keeps a wide,
   transparent, click-through box and only its buttons are sidebar-wide; the sidebar's background is the brand

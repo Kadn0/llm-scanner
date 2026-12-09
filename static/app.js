@@ -20,10 +20,11 @@
     const dark = wantDark();
     document.body.classList.toggle('dark', dark);
     document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
-    const label = dark ? 'Switch to light mode' : 'Switch to dark mode';
+    const label = dark ? 'Dark mode. Switch to light mode' : 'Light mode. Switch to dark mode';
     document.querySelectorAll('.theme-toggle').forEach((b) => {
       b.setAttribute('aria-label', label);
-      b.title = label;
+      b.removeAttribute('title');  // (the bubble says it)
+      b.dataset.bubble = dark ? 'Dark mode' : 'Light mode';  // the mode the page is in, as its icon shows
       b.dataset.mode = dark ? 'dark' : 'light';
     });
     document.querySelectorAll('iframe.report').forEach(paintFrame);
@@ -75,17 +76,49 @@
     }
   });
 
-  // The top bar's icon buttons: their names (read out, and shown on hover).
-  const ICON_NAMES = {'nav-refresh': 'Refresh models, reports and status', 'nav-updates': 'Check for updates',
-                      'nav-tour': 'Show the tour of LLM Scanner'};
+  // The top bar's icon buttons: their names, read out and shown in a bubble on hover.
+  const ICON_NAMES = {'nav-refresh': ['Refresh', 'Refresh models, reports and status'],
+                      'nav-updates': ['Check for updates', 'Check for updates'],
+                      'nav-tour': ['Show the tour', 'Show the tour of LLM Scanner']};
   const nameIconButtons = () => {
-    for (const [cls, label] of Object.entries(ICON_NAMES)) {
+    for (const [cls, [name, label]] of Object.entries(ICON_NAMES)) {
       document.querySelectorAll(`button.${cls}`).forEach((b) => {
-        if (b.getAttribute('aria-label') !== label) { b.setAttribute('aria-label', label); b.title = label; }
+        if (b.dataset.bubble !== name) { b.setAttribute('aria-label', label); b.removeAttribute('title'); b.dataset.bubble = name; }
       });
     }
   };
   nameIconButtons();
+  new MutationObserver(nameIconButtons).observe(document.body, {subtree: true, childList: true});
+  // Movement follows the system's reduced-motion setting (the icons keep their colors).
+  const lessMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const applyMotion = () => document.body.classList.toggle('reduce-motion', lessMotion.matches);
+  applyMotion();
+  lessMotion.addEventListener('change', applyMotion);
+  let bubble = null, bubbleFor = null;
+  const hideBubble = () => { if (bubble) bubble.classList.remove('show'); bubbleFor = null; };
+  const showBubble = (el) => {
+    if (!bubble) { bubble = document.createElement('div'); bubble.className = 'tip-bubble'; bubble.setAttribute('aria-hidden', 'true'); document.body.appendChild(bubble); }
+    bubbleFor = el;
+    bubble.textContent = el.dataset.bubble;
+    const r = el.getBoundingClientRect();
+    const w = bubble.offsetWidth;
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+    bubble.style.left = `${left}px`;
+    bubble.style.top = `${r.bottom + 9}px`;
+    bubble.style.setProperty('--tip-arrow', `${r.left + r.width / 2 - left}px`);
+    bubble.classList.add('show');
+  };
+  document.addEventListener('mouseover', (e) => {
+    const el = e.target.closest && e.target.closest('[data-bubble]');
+    if (el && el !== bubbleFor) showBubble(el); else if (!el && bubbleFor) hideBubble();
+  });
+  document.addEventListener('focusin', (e) => { const el = e.target.closest && e.target.closest('[data-bubble]'); if (el) showBubble(el); });
+  document.addEventListener('focusout', hideBubble);
+  document.addEventListener('click', (e) => {  // (the theme button's bubble changes with the mode)
+    const el = e.target.closest && e.target.closest('[data-bubble]');
+    if (el) setTimeout(() => { if (bubbleFor === el) showBubble(el); }, 0);
+  });
+  window.addEventListener('scroll', hideBubble, true);
 
   // The tour: shown once, the first time LLM Scanner opens in this browser, and again from the ? button in the top
   // bar. Each step lights up one part of the page and says what it is for.

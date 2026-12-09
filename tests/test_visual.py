@@ -344,6 +344,28 @@ class Interactions(AppInBrowser):
         page.wait_for_timeout(1500)
         return page
 
+    def test_top_bar_icons_name_themselves_and_the_theme_button_shows_the_mode(self):
+        for scheme in SCHEMES:
+            page = self.fresh(scheme)
+            for sel, name in (("button.nav-tour", "Show the tour"), ("button.nav-refresh", "Refresh"),
+                              ("button.nav-updates", "Check for updates")):
+                page.hover(sel)
+                page.wait_for_timeout(250)
+                self.assertEqual(page.locator(".tip-bubble.show").text_content(), name, f"{sel} in {scheme}")
+                self.assertReadable(page, "text", ".tip-bubble")
+            mode = "Dark mode" if scheme == "dark" else "Light mode"
+            page.hover(".theme-toggle")
+            page.wait_for_timeout(250)
+            self.assertEqual(page.locator(".tip-bubble.show").text_content(), mode)
+            self.assertEqual(page.locator(".theme-toggle").get_attribute("data-mode"), scheme)
+            page.click(".theme-toggle")
+            page.wait_for_timeout(600)
+            other = "light" if scheme == "dark" else "dark"
+            self.assertEqual(page.locator(".theme-toggle").get_attribute("data-mode"), other)
+            self.assertEqual(page.locator(".tip-bubble.show").text_content(), "Light mode" if other == "light" else
+                             "Dark mode", "the bubble follows the switch")
+            self.assertEqual(page.locator("button.nav-tour").get_attribute("title"), None, "one bubble, not two")
+
     def test_hugging_face_token_panel_is_readable(self):
         page = self.fresh()
         page.locator(".card-gear").first.click()
