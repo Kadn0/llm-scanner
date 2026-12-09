@@ -1022,9 +1022,14 @@ button.stop { border-width:1px !important; border-style:solid !important; box-sh
         background:var(--card) center / 17px 17px no-repeat !important; box-shadow:var(--tile-shadow); border:none !important; }
 .statusrow > button.nav-icon:hover, .theme-toggle:hover { background-color:var(--gray-3) !important; }
 .theme-holder { align-self:center; }
-/* a dot on the bell while the update box is open */
-.top-row:has(> .update-box .up-item:not(.hidden)) button.nav-updates::after { content:""; position:absolute; top:6px; right:7px;
-        width:7px; height:7px; border-radius:50%; background:var(--solid); box-shadow:0 0 0 2px var(--card); }
+/* the update box opens as a notification when the page opens with updates waiting, then slides out to the right
+   after a few seconds (static/app.js adds .up-away); the update arrow brings it back */
+.top-row > .update-box { transition:transform .45s ease, opacity .45s ease; }
+.top-row > .update-box.up-away { transform:translateX(calc(100% + 40px)); opacity:0; pointer-events:none; }
+body.reduce-motion .top-row > .update-box, body.reduce-motion .gradio-container .contain .top-row > .update-box {
+        transition:opacity .2s ease; }
+body.reduce-motion .top-row > .update-box.up-away,
+body.reduce-motion .gradio-container .contain .top-row > .update-box.up-away { transform:none; }
 .top-row > .update-box { position:absolute !important; top:calc(100% - 6px); right:0; z-index:40; width:min(440px, 100%) !important;
         max-width:none; margin:0 !important; background:var(--card) !important; border:none !important; border-radius:12px !important;
         box-shadow:0 8px 26px -4px rgba(20,20,20,.15), 0 8px 9px -5px rgba(20,20,20,.06) !important; }
@@ -1073,18 +1078,29 @@ button.nav-tour:hover { --glyph-color:var(--icon-yellow); }
 button.nav-refresh { --glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8'/%3E%3Cpath d='M21 3v5h-5'/%3E%3Cpath d='M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16'/%3E%3Cpath d='M8 16H3v5'/%3E%3C/svg%3E"); }
 button.nav-refresh:hover { --glyph-color:var(--icon-red); }
 button.nav-refresh:hover::before { animation:nav-spin 1s linear infinite; }
-button.nav-updates { --glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 7-7 7 7'/%3E%3Cpath d='M12 19V5'/%3E%3C/svg%3E"); --glyph-color:var(--icon-green); }
+button.nav-updates { --glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 7-7 7 7'/%3E%3Cpath d='M12 19V5'/%3E%3C/svg%3E"); --glyph-color:var(--text-2); }
+body.has-updates button.nav-updates, body.has-updates .gradio-container .contain button.nav-updates {
+        --glyph-color:var(--icon-green); }  /* an update waits (static/app.js) */
 button.nav-updates:hover::before { animation:nav-bounce .8s ease-in-out infinite; }
+button.nav-tour:hover::before { animation:nav-wiggle .7s ease-in-out; }
+.theme-toggle[data-mode="dark"]:hover::after { transform:rotate(-18deg); }
+.theme-toggle[data-mode="light"]:hover::before { transform:rotate(45deg); }
+body.reduce-motion .theme-toggle[data-mode="dark"]:hover::after, body.reduce-motion .theme-toggle[data-mode="light"]:hover::before,
+body.reduce-motion .gradio-container .contain .theme-toggle[data-mode="dark"]:hover::after,
+body.reduce-motion .gradio-container .contain .theme-toggle[data-mode="light"]:hover::before { transform:none; }
 .theme-toggle::before { --glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='4'/%3E%3Cpath d='M12 2v2'/%3E%3Cpath d='M12 20v2'/%3E%3Cpath d='m4.93 4.93 1.41 1.41'/%3E%3Cpath d='m17.66 17.66 1.41 1.41'/%3E%3Cpath d='M2 12h2'/%3E%3Cpath d='M20 12h2'/%3E%3Cpath d='m6.34 17.66-1.41 1.41'/%3E%3Cpath d='m19.07 4.93-1.41 1.41'/%3E%3C/svg%3E"); }
 .theme-toggle::after { --glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401'/%3E%3C/svg%3E"); }
 .theme-toggle[data-mode="dark"]::before { transform:translateY(-150%); opacity:0; }
 .theme-toggle[data-mode="light"]::after { transform:translateY(150%); opacity:0; }
 .theme-toggle[data-mode="dark"]:hover { --glyph-color:var(--icon-white); }
 .theme-toggle[data-mode="light"]:hover { --glyph-color:var(--icon-yellow); }
+@keyframes nav-wiggle { 0%, 100% { transform:rotate(0); } 25% { transform:rotate(-14deg); } 75% { transform:rotate(14deg); } }
 @keyframes nav-spin { to { transform:rotate(360deg); } }
 @keyframes nav-bounce { 0%, 100% { transform:translateY(0); } 45% { transform:translateY(-3px); } 70% { transform:translateY(1px); } }
 body.reduce-motion .statusrow > button.nav-icon::before, body.reduce-motion .theme-toggle::before,
-body.reduce-motion .theme-toggle::after { animation:none !important; transition:background-color .2s ease; }
+body.reduce-motion .theme-toggle::after, body.reduce-motion .gradio-container .contain .statusrow > button.nav-icon::before,
+body.reduce-motion .gradio-container .contain .theme-toggle::before,
+body.reduce-motion .gradio-container .contain .theme-toggle::after { animation:none !important; transition:background-color .2s ease; }
 /* the bubble that names a top bar button on hover (static/app.js puts it on the page) */
 .tip-bubble { position:fixed; z-index:2147483000; pointer-events:none; background:var(--tip-bg); color:var(--tip-text); font-family:"Open Sans",ui-sans-serif,system-ui,sans-serif;
         font-size:12.5px; font-weight:600; line-height:1.3; padding:6px 10px; border-radius:8px; white-space:nowrap;
@@ -1240,4 +1256,4 @@ body.reduce-motion .theme-toggle::after { animation:none !important; transition:
 .updating-icon { display:inline-block; width:48px; height:48px; background:var(--icon-green);
         -webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m16 12-4-4-4 4'/%3E%3Cpath d='M12 16V8'/%3E%3C/svg%3E") center / contain no-repeat; mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='10'/%3E%3Cpath d='m16 12-4-4-4 4'/%3E%3Cpath d='M12 16V8'/%3E%3C/svg%3E") center / contain no-repeat; animation:updating-rise 1.6s ease-in-out infinite; }
 @keyframes updating-rise { 0%, 100% { transform:translateY(0); } 50% { transform:translateY(-5px); } }
-body.reduce-motion .updating-icon { animation:none; }
+body.reduce-motion .updating-icon, body.reduce-motion .gradio-container .contain .updating-icon { animation:none; }

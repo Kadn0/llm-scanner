@@ -79,12 +79,12 @@
 
   // The top bar's icon buttons: their names, read out and shown in a bubble on hover.
   const ICON_NAMES = {'nav-refresh': ['Refresh', 'Refresh models, reports and status'],
-                      'nav-updates': ['Check for updates', 'Check for updates'],
+                      'nav-updates': ['Check for updates', 'Check for updates, or see the updates waiting'],
                       'nav-tour': ['Show the tour', 'Show the tour of LLM Scanner']};
   const nameIconButtons = () => {
     for (const [cls, [name, label]] of Object.entries(ICON_NAMES)) {
       document.querySelectorAll(`button.${cls}`).forEach((b) => {
-        if (b.dataset.bubble !== name) { b.setAttribute('aria-label', label); b.removeAttribute('title'); b.dataset.bubble = name; }
+        if (!b.dataset.bubble) { b.setAttribute('aria-label', label); b.removeAttribute('title'); b.dataset.bubble = name; }
       });
     }
   };
@@ -871,6 +871,42 @@
       }
     }, 500);
   });
+  // Updates: the arrow in the top bar is green while an update waits and gray otherwise. When the page opens with
+  // updates waiting, the update box shows them as a notification for three seconds, then slides out to the right;
+  // the arrow brings it back, with every update and Update all. While an update runs, the box stays.
+  let toasted = false, awayTimer = null;
+  const updateBox = () => document.querySelector('.top-row > .update-box');
+  const syncUpdates = () => {
+    const flag = document.querySelector('#update-flag');
+    if (!flag) return;
+    const count = parseInt(flag.dataset.count || '0', 10);
+    document.body.classList.toggle('has-updates', count > 0);
+    document.querySelectorAll('button.nav-updates').forEach((b) => {
+      const name = count ? `Update available: ${flag.dataset.names}` : 'Check for updates';
+      if (b.dataset.bubble !== name) b.dataset.bubble = name;
+    });
+    const box = updateBox();
+    if (!box) return;
+    if (flag.dataset.busy === '1') { box.classList.remove('up-away'); clearTimeout(awayTimer); return; }
+    const showing = box.offsetParent !== null && box.querySelector('.up-item:not(.hidden)');
+    if (!toasted && count && showing) {
+      toasted = true;
+      const away = () => {
+        if (box.matches(':hover')) { awayTimer = setTimeout(away, 1000); return; }  // (being read: wait)
+        box.classList.add('up-away');
+      };
+      awayTimer = setTimeout(away, 3000);
+    }
+  };
+  new MutationObserver(syncUpdates).observe(document.body, {subtree: true, childList: true, attributes: true,
+                                                            attributeFilter: ['data-count', 'data-busy', 'class']});
+  setInterval(syncUpdates, 1000);
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('button.nav-updates')) return;
+    clearTimeout(awayTimer);
+    toasted = true;
+    updateBox()?.classList.remove('up-away');
+  }, true);
   // After an update LLM Scanner restarts: the page says it is updating (instead of showing a lost connection) and
   // reloads itself once LLM Scanner answers again.
   let updating = null;

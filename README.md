@@ -26,7 +26,11 @@ test.
 
 ### Scans
 
-Pick a scan type, a saved group of probes or your own selection and watch the progress, which also stays pinned at
+Pick a scan type, a saved group of probes or your own selection and watch the progress. Baseline assessment, a
+short check of every risk area, is the first choice; the other scan types answer one question each (jailbreak
+resistance, prompt injection in apps, RAG and agents, encoded attacks, secrets and data leakage, harmful content,
+misinformation, malicious code) or follow a standard (OWASP Top 10 for LLMs, NIST AI 600-1, the EU AI Act). The
+scan type, model, attempts and the other choices are remembered. The progress which also stays pinned at
 the top of every page while the scan runs. The results come as a security summary mapped to the OWASP LLM Top 10,
 with evidence and remediation, alongside garak's raw data and a results table (CSV) with one row per model
 response: probe, prompt, response, pass or fail, and each detector's score.
@@ -36,8 +40,12 @@ moment it arrives, so after a crash, a restart, a power cut or a stuck probe the
 reuses those answers instead of asking again. When a scan can't continue on its own (the model was removed, Ollama
 is down, the disk is full), it halts with the reason and waits for Continue. It is never dropped.
 
-Tick Scan by probe (off by default) to run each probe as a scan of its own. On the Reports tab the run is one entry,
-dated when it started, with a Probe menu to open each probe's results.
+Tick Scan by probe (off by default) to run each probe as a scan of its own. On the Reports tab the run is one
+report: its summary and judge review cover every probe, and the Probe menu opens each probe's own report.
+
+An example report, made from sample data and marked as such, is in the Reports list until you delete it. Copy
+summary and Email summary share the shown report as text without signing in to anything, and Open folder shows the
+report files to attach.
 
 ### Judge review
 
@@ -55,19 +63,30 @@ are listed for review.
 
 ### Models on this computer, chat and images
 
-Search Hugging Face or the Ollama library, and LLM Scanner picks the version that fits your GPU. Downloads resume
+One Models list holds the chat models on this computer, your Foundry models and the image models, with a search
+box and what they take on disk. Search Hugging Face or the Ollama library (or switch Add a model to Image models),
+and LLM Scanner picks the version that fits your GPU. Downloads resume
 after an interruption and can be reordered. For gated and private models, the gear on the Add a model card holds a
 Hugging Face access token. Chats are saved and searchable, take attachments (images for vision models, text, PDF
 or Word for any model), and show the time and tokens each reply took. The chat panel's Image switch generates
-images locally with Z-Image, FLUX.1 and Stable Diffusion 1.5 / XL through stable-diffusion.cpp, with every image
-kept in the gallery beside it.
+images locally with Z-Image, FLUX.1 and Stable Diffusion 1.5 / XL through stable-diffusion.cpp, in a preset or a
+custom size, with every image kept in the gallery beside it.
 
 ### Layout
 
 The pages are a sidebar on wide windows and tabs above the page on narrow ones. The top bar shows Ollama, the GPU
-and RAM, and buttons for the tour, refresh, updates and light or dark. A row of cards above every page shows your
-models, the reports, how the newest scan went and which judge is set; each card opens its page. A short tour runs
-the first time LLM Scanner opens in a browser.
+and RAM, and buttons for the tour, refresh, updates and light or dark, each named in a bubble on hover. A row of
+cards above every page shows your models, the reports, how the newest scan went and which judge is set; each card
+opens its page. A short tour runs once on a fresh install (not after an update). While LLM Scanner restarts after
+an update, the page says it is updating and reloads by itself.
+
+### Settings
+
+The Settings page sets the port, whether LLM Scanner starts with the computer and opens at login, and whether the
+computer stays awake while a scan runs (on by default). It also deletes all local models, uninstalls LLM Scanner
+while keeping the downloaded models, and does a factory reset: hold the button for five seconds, then confirm, and
+LLM Scanner is as freshly installed in its newest release, with only the downloaded models kept. Every one of these
+asks first.
 
 ### Red team tools and upkeep
 
@@ -258,10 +277,16 @@ It lists what will be deleted and asks before doing anything.
   key, and Multi add takes the whole deployments table at once, keeping only the names that answer. Claude
   deployments work for scanning and as the judge through Anthropic's Messages API. The judge is entered on the
   Reports card and set once; its review now also comes as a formatted Excel workbook and a PDF workup. A new look:
-  a sidebar with page sections, a top bar with status and icon buttons, cards with the newest scan's risk, light and
-  dark mode, a first-run tour, and scan progress pinned to the top of every page. Probe-by-probe runs are one dated
-  entry in the Reports list with a Probe menu. Images moved into the chat panel. The installer checks for `zstd`
-  up front, since Ollama no longer ships a `.tgz` archive.
+  a sidebar with page sections, a top bar with status and icon buttons that name themselves on hover, cards with the
+  newest scan's risk, light and dark mode, a tour on fresh installs, and scan progress pinned to the top of every
+  page. A Settings page (port, starting with the computer, keep awake while scanning, delete all models, factory
+  reset, uninstall that keeps the models). Every choice is remembered across restarts and updates, and Baseline
+  assessment is the first scan type, with new scan types by question. Scan by probe is a checkbox, and such a run
+  is one report with a summary and judge review of every probe. One Models list with search and disk use; image
+  search in Add a model; custom image sizes. An example report, and sharing a report as text. promptfoo and PyRIT
+  install only from their buttons, in their newest release, and get update offers. garak 0.18.0, and garak is
+  never taken back to an older version. The installer checks for `zstd` up front, since Ollama no longer ships a
+  `.tgz` archive.
 - **1.2.2**: A new look and probe-by-probe scans. The interface is neutral gray with the shield blue of the app's
   icon as its only accent, so color otherwise means severity, set in IBM Plex Sans and Mono, with smaller corners
   and no glow. Text and controls now share one left edge in every card, long names wrap instead of breaking or

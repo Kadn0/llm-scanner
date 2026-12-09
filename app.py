@@ -650,7 +650,15 @@ def update_controls():
     rows = [gr.update(visible=kind in available and not busy) for kind in UPDATE_KINDS]
     labels = [update_item_html(kind) for kind in UPDATE_KINDS]
     return (gr.update(visible=show), update_banner(), *rows, *labels,
-            gr.update(visible=len(available) > 1 and not busy), gr.update(visible=show and not busy))
+            gr.update(visible=len(available) > 1 and not busy), gr.update(visible=show and not busy), update_flag())
+
+
+def update_flag():
+    """What static/app.js reads to color the update arrow (green with an update, gray without) and to show the
+    updates as a notification when the page opens. Dismissed updates still count: they are still there."""
+    names = [UPDATE_NAMES[k] for k in UPDATE_KINDS if _updates[k]]
+    return (f'<span id="update-flag" data-count="{len(names)}" data-busy="{"1" if _updates["busy"] else "0"}" '
+            f'data-names="{html.escape(", ".join(names))}"></span>')
 
 
 def dismiss_update_msg():
@@ -7241,6 +7249,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 update_all_btn = gr.Button("Update all", variant="primary", size="sm", scale=0, min_width=110, visible=False)
                 pass
     update_timer = gr.Timer(1.0)  # outside the update box: a timer in a hidden container never ticks
+    update_flag_html = gr.HTML(update_flag(), elem_classes="hidden-control")  # (outside it too, so it is always there)
     activity = gr.HTML(activity_html(), elem_classes="activity-holder")
     scan_mini = gr.HTML(scan_mini_html(), elem_classes="scan-mini-holder")  # pinned to the top while a scan runs
     mini_timer = gr.Timer(2.0)
@@ -7762,7 +7771,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
     mini_timer.tick(scan_mini_html, outputs=scan_mini, show_progress="hidden")
     unload_btn.click(unload_button, outputs=status_outputs, show_progress="hidden")
     ui.load(status_controls, outputs=status_outputs, show_progress="hidden")
-    update_outputs = [update_box, update_html, *update_rows, *update_labels, update_all_btn, update_dismiss]
+    update_outputs = [update_box, update_html, *update_rows, *update_labels, update_all_btn, update_dismiss,
+                      update_flag_html]
     update_timer.tick(update_controls, outputs=update_outputs, show_progress="hidden")
     for _kind, _btn in update_buttons.items():
         _btn.click(functools.partial(start_update, _kind), outputs=update_outputs, show_progress="hidden")

@@ -195,6 +195,16 @@ class RestartNotice(UpdateState):
         self.assertIn('data-restarting="1"', app.update_banner(), "also once the message is gone")
 
 
+class UpdateArrow(UpdateState):
+    def test_the_flag_counts_waiting_updates_even_dismissed_ones(self):
+        self.assertIn('data-count="0"', app.update_flag())
+        app._updates.update(garak=("0.18.0", "0.19.0"), ollama=("0.34.2", "0.35.0"), dismissed={"garak": "0.19.0"})
+        flag = app.update_flag()
+        self.assertIn('data-count="2"', flag, "the arrow stays green after the box is closed")
+        self.assertIn('data-names="Ollama, garak"', flag)
+        self.assertEqual(app.update_controls()[-1], flag, "the update box's timer keeps it current")
+
+
 class UpdateAll(UpdateState):
     def test_runs_each_in_order_and_restarts_once(self):
         app._updates.update(app={"version": "9.9.9", "tag": "v9.9.9", "notes": ""}, ollama=("0.1", "0.2"),
