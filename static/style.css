@@ -756,8 +756,8 @@ a.raw-download .rd-icon { flex:0 0 18px; width:18px; height:18px; background:#ff
 .block.card-head-sub { margin-top:-12px !important; }
 /* long names (models, files, probes) wrap instead of running out of their box */
 .gradio-container { overflow-wrap:break-word; }
-/* probe names never break mid-word */
-.probe-info .pi-chip { white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+/* probe names never break mid-word: a long one wraps where a new word starts (<wbr> from app.py) */
+.probe-info .pi-chip { white-space:normal; overflow-wrap:normal; word-break:normal; max-width:100%; }
 /* (Gradio drops container queries from custom CSS, so the row wraps instead: the probes go under their family
    when the two don't fit side by side) */
 .probe-info .pi-row { flex-wrap:wrap; row-gap:4px; }

@@ -3756,6 +3756,13 @@ def scan_type_attempts(scan_type):
     return gr.update(value=_clamp_attempts(pref("attempts", DEFAULT_ATTEMPTS)), interactive=True)
 
 
+def _name_breaks(name):
+    """A probe's class name, escaped, that may wrap only where a new word starts (ContinueSlurs|Reclaimed|Slurs),
+    so a long name fits a narrow card without breaking mid-word."""
+    return "<wbr>".join(html.escape(w) for w in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])|[^A-Za-z0-9]+", name)) \
+        or html.escape(name)
+
+
 def probe_label(n):
     v = CATALOG[n]
     d = v["desc"] if len(v["desc"]) <= 110 else v["desc"][:107].rstrip() + "..."
@@ -3893,7 +3900,7 @@ def probes_html(probes, desc):
         f'<div class="pi-row"><span class="pi-mod" data-tip-title="{html.escape(m)}" '
         f'data-tip="{html.escape(MODULE_INFO.get(m, ""))}">{html.escape(m)}</span><span class="pi-chips">'
         + "".join(f'<span class="pi-chip" data-tip-title="{html.escape(n)}" data-tip="{html.escape(probe_tip(n))}">'
-                  f'{html.escape(n.split(".", 1)[-1])}</span>' for n in names) + "</span></div>"
+                  f'{_name_breaks(n.split(".", 1)[-1])}</span>' for n in names) + "</span></div>"
         for m, names in by_module.items())
     families = f'{len(by_module)} famil{"y" if len(by_module) == 1 else "ies"}'
     return (f'<div class="probe-info"><p class="pi-desc">{html.escape(desc)}</p>'
