@@ -175,6 +175,10 @@ if ! "$UV" pip install --quiet --python "$APP_DIR/.venv/bin/python" -r "$APP_DIR
   warn "Exact package versions failed to install; installing the latest compatible versions instead."
   "$UV" pip install --quiet --python "$APP_DIR/.venv/bin/python" garak gradio requests pypdf python-docx
 fi
+# The newest garak, never an older one: requirements.txt pins the version this release was tested with, which a
+# reinstall over a newer garak would otherwise take back.
+"$UV" pip install --quiet --python "$APP_DIR/.venv/bin/python" --upgrade garak \
+  || warn "Couldn't upgrade garak to the newest version; keeping the one installed."
 info "garak $("$APP_DIR/.venv/bin/python" -c 'import importlib.metadata as m; print(m.version("garak"))'), Gradio $("$APP_DIR/.venv/bin/python" -c 'import importlib.metadata as m; print(m.version("gradio"))')"
 
 # ---------------------------------------------------------------- image engine

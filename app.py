@@ -604,6 +604,29 @@ def _verify_garak():
     return True, version, f"garak {version} verified: self-test scan passed and {probes} probes loaded."
 
 
+def _installed_garak():
+    """The garak version in the app's Python, read fresh (an update may have just changed it)."""
+    try:
+        return subprocess.run([PY, "-c", "import importlib.metadata as m; print(m.version('garak'))"],
+                              capture_output=True, text=True, timeout=60).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def keep_newer_garak(requirements, installed):
+    """A release's requirements with its garak pin loosened to "this version or newer" when the installed garak is
+    newer, so an app update never takes garak back to an older version."""
+    if not installed:
+        return requirements
+    out = []
+    for line in requirements.splitlines():
+        m = re.fullmatch(r"\s*garak\s*==\s*([\w.]+)\s*", line)
+        if m and _version_tuple(installed) > _version_tuple(m.group(1)):
+            line = f"garak>={installed}"
+        out.append(line)
+    return "\n".join(out) + ("\n" if requirements.endswith("\n") else "")
+
+
 def _verify_app_candidate(folder):
     """Start the downloaded version on a spare port (without touching models, downloads or updates) and make sure
     it serves its page. Returns (ok, detail)."""
@@ -674,8 +697,9 @@ def _update_app():
     old_reqs = (APP_DIR / "requirements.txt").read_text() if (APP_DIR / "requirements.txt").exists() else ""
     if (new / "requirements.txt").exists() and (new / "requirements.txt").read_text() != old_reqs:
         _set_progress(f"Installing Python packages for LLM Scanner {version}", None)
-        subprocess.run([UV, "pip", "install", "--python", PY, "-r", str(new / "requirements.txt")], check=True,
-                       capture_output=True)
+        reqs = staging / "requirements.txt"
+        reqs.write_text(keep_newer_garak((new / "requirements.txt").read_text(), _installed_garak()))
+        subprocess.run([UV, "pip", "install", "--python", PY, "-r", str(reqs)], check=True, capture_output=True)
     _set_progress(f"Checking LLM Scanner {version} before switching", 60)
     ok, detail = _verify_app_candidate(new)
     if not ok:

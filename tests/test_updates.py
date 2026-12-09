@@ -274,7 +274,7 @@ class AppUpdates(TempDataTest):
             target.start()
             self.addCleanup(target.stop)
 
-    def run_update(self, verify=(True, "ok"), requirements=None):
+    def run_update(self, verify=(True, "ok"), requirements=None, garak="0.18.0"):
         tarball = release_tarball("9.9.9")
         if requirements is not None:  # swap requirements.txt inside the archive
             src = tarfile.open(fileobj=io.BytesIO(tarball))
@@ -292,10 +292,15 @@ class AppUpdates(TempDataTest):
         real_run = subprocess.run
         runs = []
 
+        self.installed_requirements = []
+
         def run(cmd, **kw):
             runs.append(cmd)
+            if "-r" in cmd:
+                self.installed_requirements.append(Path(cmd[cmd.index("-r") + 1]).read_text())
             return real_run(cmd, **kw) if cmd[0] == "tar" else mock.Mock(returncode=0)
         with mock.patch.object(app.requests, "get", return_value=Download(tarball)), \
+                mock.patch.object(app, "_installed_garak", return_value=garak), \
                 mock.patch.object(app, "_verify_app_candidate", return_value=verify), \
                 mock.patch.object(app.subprocess, "run", run), mock.patch.object(app, "_restart_soon") as restart:
             app._run_update("app")
@@ -324,6 +329,20 @@ class AppUpdates(TempDataTest):
     def test_new_python_packages_are_installed_first(self):
         runs, _ = self.run_update(requirements="gradio==99.0\n")
         self.assertTrue(any(cmd[:3] == [app.UV, "pip", "install"] for cmd in runs))
+
+    def test_an_update_never_takes_garak_back_to_an_older_version(self):
+        self.run_update(requirements="garak==0.18.0\ngradio==99.0\n", garak="0.19.2")
+        self.assertEqual(self.installed_requirements, ["garak>=0.19.2\ngradio==99.0\n"])
+
+    def test_an_older_installed_garak_gets_the_release_pin(self):
+        self.run_update(requirements="garak==0.18.0\ngradio==99.0\n", garak="0.17.1")
+        self.assertEqual(self.installed_requirements, ["garak==0.18.0\ngradio==99.0\n"])
+
+    def test_keep_newer_garak(self):
+        self.assertEqual(app.keep_newer_garak("a==1\ngarak==0.18.0\n", "0.18.1"), "a==1\ngarak>=0.18.1\n")
+        self.assertEqual(app.keep_newer_garak("garak==0.18.0", "0.18.0"), "garak==0.18.0")
+        self.assertEqual(app.keep_newer_garak("garak==0.18.0\n", ""), "garak==0.18.0\n", "unknown: the pin stays")
+        self.assertEqual(app.keep_newer_garak("garak-extras==1.0\n", "9.0"), "garak-extras==1.0\n")
 
     def test_unchanged_packages_are_not_reinstalled(self):
         (self.app_dir / "requirements.txt").write_text((APP_DIR / "requirements.txt").read_text())

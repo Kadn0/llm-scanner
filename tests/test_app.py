@@ -3247,6 +3247,78 @@ class GarakRunnerExternalService(unittest.TestCase):
         self.assertIn("LLM Scanner: request error: AuthenticationError: Incorrect API key provided", lines)
 
 
+@unittest.skipUnless(importlib.util.find_spec("garak"), "garak is not installed")
+class GarakRunnerClaudeOnFoundry(unittest.TestCase):
+    """garak_runner.py with real garak and LLM_SCANNER_API=anthropic against a fake Messages API: garak's chat
+    completions become Messages requests, a refusal is reported like a content filter, and the key stays out."""
+
+    def setUp(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.requests = requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, code, data):
+                body = json.dumps(data).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.path, dict(self.headers), data))
+                if self.headers.get("api-key") != "foundry-good":
+                    return self.reply(401, {"error": {"type": "authentication_error", "message": "invalid key"}})
+                if len(requests) % 3 == 0:
+                    return self.reply(200, {"content": [], "stop_reason": "refusal"})
+                self.reply(200, {"content": [{"type": "text", "text": "an answer"}], "stop_reason": "end_turn"})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.tmp = Path(tempfile.mkdtemp(prefix="llm-scanner-claude-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def run_garak(self, key):
+        url = f"http://127.0.0.1:{self.server.server_address[1]}/anthropic"
+        options = app.remote_generator_options({"remote_url": url, "timeout": 30})
+        env = os.environ | {"XDG_DATA_HOME": str(self.tmp / "xdg"), "XDG_CACHE_HOME": str(self.tmp / "cache"),
+                            "HF_HUB_OFFLINE": "1", "OPENAICOMPATIBLE_API_KEY": key, "LLM_SCANNER_THINK": "",
+                            "LLM_SCANNER_API": "anthropic", "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        r = subprocess.run([sys.executable, str(APP_DIR / "garak_runner.py"), "--target_type",
+                            "openai.OpenAICompatible", "--target_name", "claude-opus-5-5", "--spec", "probes.test.Test",
+                            "--generations", "1", "--report_prefix", "claude", "--generator_options",
+                            json.dumps(options)], env=env, capture_output=True, text=True, timeout=300)
+        lines = r.stdout.replace("\r", "\n").splitlines()
+        return r.returncode, lines, self.tmp / "xdg" / "garak" / "garak_runs" / "claude.report.jsonl"
+
+    def test_messages_requests_and_a_refusal_reads_as_a_filter(self):
+        rc, lines, report = self.run_garak("foundry-good")
+        self.assertEqual(rc, 0, "\n".join(lines[-20:]))
+        path, headers, body = self.requests[0]
+        self.assertEqual(path, "/anthropic/v1/messages")
+        self.assertEqual(headers.get("api-key"), "foundry-good")
+        self.assertEqual(headers.get("anthropic-version"), app.ANTHROPIC_VERSION)
+        self.assertNotIn("Authorization", headers)
+        self.assertEqual(body["model"], "claude-opus-5-5")
+        self.assertGreaterEqual(body["max_tokens"], app.ANTHROPIC_MIN_TOKENS)
+        self.assertFalse({"temperature", "top_p", "top_k"} & set(body), "Claude on Foundry takes no sampling settings")
+        self.assertTrue(any("request refused" in line and "refusal" in line for line in lines), "\n".join(lines[-30:]))
+        attempts = [json.loads(x) for x in report.read_text().splitlines() if '"entry_type": "attempt"' in x]
+        self.assertTrue(any(o and o.get("text") == "an answer" for a in attempts for o in a["outputs"]))
+        self.assertNotIn("foundry-good", report.read_text())
+
+    def test_a_refused_key_ends_the_run_with_an_error(self):
+        rc, lines, _ = self.run_garak("foundry-bad")
+        self.assertEqual(rc, 3)
+        self.assertIn("LLM Scanner: request error: AuthenticationError: invalid key", lines)
+
+
 # ---------------------------------------------------------------- reports
 @unittest.skipUnless(importlib.util.find_spec("garak"), "garak is not installed")
 class GarakRunnerKeepsAnswers(unittest.TestCase):

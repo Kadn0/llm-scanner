@@ -20,7 +20,7 @@ and Hugging Face. `test_visual.py` audits every tab at four window sizes in dark
 covered, off-window or low-contrast text and buttons; `LLM_SCANNER_SHOTS=dir` saves screenshots.
 
 Without the installer's `.venv`: make a venv with the gradio / psutil / requests / pypdf / python-docx /
-huggingface-hub / openai pins from `requirements.txt`, `garak==0.17.1 --no-deps` plus its light deps (see
+huggingface-hub / openai pins from `requirements.txt`, `garak==0.18.0 --no-deps` plus its light deps (see
 `requirements.txt`; skip torch and transformers) and `aiohttp`, and `playwright` matching the installed Chromium.
 
 ## Release
@@ -73,7 +73,7 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
 - Real garak can't scan the tests' fake Ollama (it streams `/api/chat`; garak wants one JSON reply). For an end to
   end scan use an external service pointing at a fake OpenAI-compatible server, probes `test.Test` / `test.Blank`,
   and `XDG_DATA_HOME` set so garak's runs folder is `LLM_SCANNER_GARAK_RUNS`.
-- garak 0.17.1 exits 0 when an OpenAI-compatible service refuses the key; `garak_runner.py` exits 3 instead.
+- garak (0.17 and 0.18) exits 0 when an OpenAI-compatible service refuses the key; `garak_runner.py` exits 3 instead.
 - Claude on Foundry has no chat completions route: a base URL ending in `/anthropic` gets Messages requests (key in
   `api-key`, `anthropic-version`, no sampling settings) in the connection test, the judge and, through
   `LLM_SCANNER_API=anthropic`, in `garak_runner.py`. To test it end to end, point an external model at a fake
