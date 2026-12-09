@@ -85,7 +85,9 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   only, and a user's own groups are never touched.
 - Foundry models work everywhere a model does: scan, judge (typed-in details or a saved model) and chat
   (`remote_chat_stream`, streamed, no max_tokens). Multi add takes each name's route on its own (Claude at
-  `/anthropic`, the rest at `/openai/v1`) and reports a reason per name; an empty Model tries the names it can find.
+  `/anthropic`, the rest at `/openai/v1`) and reports a reason per name. Test and add reads the service's model lists
+  (`discover_models`: `/models` OpenAI-style, `/v1/models` Anthropic) with or without a Model, adds what answers
+  and offers a long list in Multi add; on Foundry the catalog and Claude's default names are only guesses.
 - A report's files download as one zip (Download all results, `results_zip`, rebuilt only when a file changed);
   a probe-by-probe run adds a CSV per probe, and its results table download is a zip of them (`probe_csvs_zip`).
   Download all results and Open folder are icons beside the Reports card's gear. The list's top row is Select all

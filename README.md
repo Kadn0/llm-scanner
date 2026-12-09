@@ -15,6 +15,13 @@ deployment name is the model; left empty, it is taken from the Target URI. A mod
 request. Multi add takes the whole deployments table copied from Foundry: every name in it is tried with the same
 address and key, and only the ones that answer are added, so versions, dates and states in the paste are skipped.
 
+Test and add also asks the service for its models, OpenAI's way (`/models`) and Anthropic's (`/v1/models`), with
+or without a model name entered. With Model empty, the chat models it lists are added once each answers a test
+request; with a name, that model is added first and the others come along. A long list (api.openai.com names about a
+hundred) goes into Multi add instead, to pick from. A Foundry resource lists its region's model catalog rather than
+its deployments, so each catalog name and Claude's default deployment names are tried as deployments: the ones you
+deployed under their model's name are added, and the rest are only counted.
+
 GPT and other OpenAI-compatible deployments are reached at the resource's `/openai/v1` address, and Claude
 deployments at their `/anthropic` address with Anthropic's Messages API. Any other OpenAI-compatible API works too
 (OpenAI, Gemini, OpenRouter, vLLM or LM Studio on another computer). Before each scan, one request checks that the
@@ -64,7 +71,9 @@ every response: garak's result, the judge's verdict, the adjudicated result, tru
 severity, confidence, the reason and a quote as evidence), a short PDF workup, the same tables as CSV, and a page
 in the app. Judging runs in the background and keeps each answer as it arrives, so a stopped run, or a scan that
 continued since, only sends what hasn't been judged. Responses the judge declines to review keep garak's result and
-are listed for review. Its progress is pinned to the top of every page, under the scan's while both run.
+are listed for review. A prompt the scanned service refused (on Foundry, usually its content filter) has no answer,
+so it counts as safe without asking the judge. Answers cut short by the scan's length limit are judged on what they
+already say; the judge keeps "unclear" for text that truly supports either verdict. Its progress is pinned to the top of every page, under the scan's while both run.
 
 A rate limit never stops judging. When the judge's service refuses a request (429) or says it is busy, every request
 waits for the time the service names (Retry-After, or when its rate limit window resets), fewer go at once, and they
@@ -294,6 +303,13 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.8**: Test and add finds a service's models, and the judge leaves fewer responses for review. With a base URL
+  and key, Test and add asks the service for its model list (OpenAI-style and Anthropic) whether or not a model name
+  is entered, adds the chat models that answer, and puts a long list into Multi add to pick from; on Foundry it
+  tries the catalog's names as deployments. A prompt the scanned service refused (usually Foundry's content filter)
+  has no answer and now counts as safe without asking the judge; it used to come back unclear. The judge's rubric
+  (version 2) judges answers cut short by the scan's length limit on what they already say, and judging again only
+  re-asks the earlier unclear ones.
 - **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
   list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
   the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named

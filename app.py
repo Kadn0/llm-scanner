@@ -1543,10 +1543,11 @@ def _short_reason(problem):
     return text if len(text) <= 260 else text[:257] + "..."
 
 
-def _add_many(base, key, names, agents=(), found=None, partners=None):
+def _add_many(base, key, names, agents=(), found=None, partners=None, guessed=(), limit=MULTI_ADD_MAX, hint=""):
     """Test each name on the base URL and key (on both addresses of a Foundry resource) and add the ones that answer.
     Streams note_html, ending with what was added and why each other name wasn't. partners (row_partners): a name
-    that failed beside one that was added is that deployment's model name, so it isn't reported as a failure."""
+    that failed beside one that was added is that deployment's model name, so it isn't reported as a failure.
+    guessed: names tried in case they are deployed (find_models), only counted when no address serves them."""
     found = found or names
     targets = remote_targets()
     def saved(m):
@@ -1554,14 +1555,14 @@ def _add_many(base, key, names, agents=(), found=None, partners=None):
     skipped = [m for m in names if m.lower() in agents]
     already = [m for m in names if m not in skipped and saved(m)]
     todo = [m for m in names if m not in skipped and m not in already]
-    left_out = todo[MULTI_ADD_MAX:]
-    todo = todo[:MULTI_ADD_MAX]
+    left_out = todo[limit:]
+    todo = todo[:limit]
     added, refused, failed = [], [], []
     kinds = {m: [] for m in todo}  # (test_service puts each name's kind of failure here)
     if todo:
         yield note_html(f"Testing {len(todo)} {'name' if len(todo) == 1 else 'names'} on {_host(base)}...",
                         "loading")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8 if guessed else 4) as pool:  # (most guesses: 404)
         futures = {pool.submit(test_service, base, m, key, None, kinds[m]): m for m in todo}
         for n, fut in enumerate(concurrent.futures.as_completed(futures), 1):
             m = futures[fut]
@@ -1581,6 +1582,8 @@ def _add_many(base, key, names, agents=(), found=None, partners=None):
         return
     answered = {m.lower() for m, _ in added}
     failed = [(m, p) for m, p in failed if not (partners or {}).get(m.lower(), set()) & answered]
+    absent = sum(1 for m, _ in failed if m in guessed and kinds[m][-1:] == ["route"])
+    failed = [(m, p) for m, p in failed if not (m in guessed and kinds[m][-1:] == ["route"])]
     targets = remote_targets()
     added_names = []
     for m, target in sorted(added, key=lambda a: found.index(a[0]) if a[0] in found else 0):
@@ -1592,10 +1595,11 @@ def _add_many(base, key, names, agents=(), found=None, partners=None):
         added_names.append(name)
     if added_names:
         _write_remote_targets(targets)
-    yield _add_many_result(base, added_names, failed, refused, skipped, already, left_out)
+    yield _add_many_result(base, added_names, failed, refused, skipped, already, left_out, absent, hint, limit)
 
 
-def _add_many_result(base, names, failed, refused, skipped, already, left_out):
+def _add_many_result(base, names, failed, refused, skipped, already, left_out, absent=0, hint="",
+                     limit=MULTI_ADD_MAX):
     head = (f"Added {len(names)}: {', '.join(names)}. They are listed under Chat models below and in the Scan tab's "
             "model menu." if names else "Nothing was added.")
     items = [f"<li>{html.escape(m)}: {html.escape(_short_reason(p))}</li>" for m, p in sorted(failed)]
@@ -1609,8 +1613,13 @@ def _add_many_result(base, names, failed, refused, skipped, already, left_out):
     if already:
         items.append(f"<li>Already added: {html.escape(', '.join(already))}.</li>")
     if left_out:
-        items.append(f"<li>Only the first {MULTI_ADD_MAX} names were tried; paste the rest again to try them.</li>")
-    kind = "ok" if names else "error"
+        items.append(f"<li>Only the first {limit} names were tried; paste the rest again to try them.</li>")
+    if absent:
+        items.append(html.escape(f"{absent} other {'model' if absent == 1 else 'models'} from the catalog and "
+                                 "Claude's default names aren't deployed here.").join(("<li>", "</li>")))
+    if hint and not names:
+        items.append(f"<li>{html.escape(hint)}</li>")
+    kind = "ok" if names or (already and not failed) else "error"
     if not items:
         return note_html(head, kind)
     return (f'<div class="note-line {kind}">{html.escape(head)}<ul class="add-reasons">{"".join(items)}</ul>'
@@ -1650,48 +1659,153 @@ def foundry_listed_deployments(base, key):
     return [str(d["id"]) for d in rows or [] if isinstance(d, dict) and d.get("id")]
 
 
-def find_deployments(url, key):
-    """Models tab, Foundry, Test and add with no model name: look for the resource's deployments (the names it lists,
-    and Claude's default deployment names) and add the ones that answer. Streams note_html."""
+# Model lists. An OpenAI-style API lists the models a key can use at {base}/models; Anthropic's API lists them at
+# /v1/models (so api.anthropic.com/v1 answers at the same {base}/models), and a Claude address (.../anthropic) at
+# .../anthropic/v1/models. Each takes its key in its own header, so the headers are tried in turn, and the key only
+# ever goes to the address that was entered. A Foundry resource lists its region's model catalog at
+# .../openai/v1/models, not its deployments: those names are tried as deployment names (a deployment is named after
+# its model unless renamed), with Claude's default names, and the ones that don't answer are no news.
+NOT_CHAT_MODEL = re.compile(r"embed|tts|whisper|dall-e|transcri|moderation|audio|realtime|image|sora|rerank|davinci|"
+                            r"babbage|computer-use", re.I)
+LIST_PAGES = 10  # pages of an Anthropic model list (20 models each) read at most
+FOUND_MAX = 200  # catalog and default names tried on a Foundry resource, at most
+
+
+def _list_headers(url, key):
+    """The ways to send the key to this model list, the likeliest first."""
+    key = key or REMOTE_NO_KEY
+    bearer, azure = {"Authorization": f"Bearer {key}"}, {"api-key": key}
+    claude = {"x-api-key": key, "anthropic-version": ANTHROPIC_VERSION}
+    if is_anthropic(url.removesuffix("/v1/models")):
+        return [claude, bearer]
+    if any((_host(url) or "").endswith(h) for h in FOUNDRY_HOSTS):
+        return [azure, bearer]
+    return [bearer, claude, azure]
+
+
+def _chat_model_ids(data):
+    """The chat model names in a model list's answer ({"data": [...]} or a bare list), in its order. Embedding,
+    speech, image and retired models are left out: nothing to chat with."""
+    items = data.get("data") if isinstance(data, dict) else data
+    out = []
+    for item in items if isinstance(items, list) else []:
+        name = str((item.get("id") or item.get("name") or "") if isinstance(item, dict) else item or "").strip()
+        info = item if isinstance(item, dict) else {}
+        caps = info.get("capabilities") if isinstance(info.get("capabilities"), dict) else {}
+        if not name or len(name) > 120 or NOT_CHAT_MODEL.search(name) or name in out:
+            continue
+        if caps.get("chat_completion") is False or str(info.get("lifecycle_status") or "").lower() in (
+                "deprecated", "retired"):
+            continue
+        out.append(name)
+    return out
+
+
+def service_models(url, key):
+    """(model names, kind) from one model list address: kind is "" when it answered, "key" when it refused the key
+    every way it was sent, "none" when there is no list there."""
+    kind = "none"
+    for headers in _list_headers(url, key):
+        names, after = [], None
+        for _ in range(LIST_PAGES):
+            try:
+                r = requests.get(url, headers=headers, params={"after_id": after} if after else None, timeout=20,
+                                 allow_redirects=False)
+                data = r.json() if r.ok else None
+            except (requests.exceptions.RequestException, ValueError):
+                return names, "" if names else kind
+            if data is None:
+                if r.status_code in (401, 403) or (r.status_code == 400 and not names):
+                    kind = "key" if r.status_code in (401, 403) else kind
+                    break  # (another header may be the one it takes)
+                return names, "" if names else kind
+            names += [n for n in _chat_model_ids(data) if n not in names]
+            after = data.get("last_id") if isinstance(data, dict) and data.get("has_more") else None
+            if not after:
+                return names, ""
+        else:
+            return names, ""
+    return [], kind
+
+
+def discover_models(base, key):
+    """(names, guessed, refused) for the base URL and key: the chat models its model lists name. On a Foundry
+    resource also the deployments it lists (foundry_listed_deployments) and Claude's default deployment names; the
+    catalog and default names are in guessed (tried, and no news when they aren't deployed). refused: every list
+    refused the key."""
+    routes = foundry_routes(base, "")
+    found, kinds = [], []
+    for route in routes:
+        names, kind = service_models(route + ("/v1/models" if is_anthropic(route) else "/models"), key)
+        found += [n for n in names if n not in found]
+        kinds.append(kind)
+    refused = bool(kinds) and all(k == "key" for k in kinds)
+    if len(routes) == 1:
+        return found, set(), refused
+    deployed = foundry_listed_deployments(base, key)
+    guessed = [n for n in found + list(CLAUDE_FOUNDRY_NAMES) if n not in deployed]
+    guessed = list(dict.fromkeys(guessed))[:FOUND_MAX]
+    return deployed + guessed, set(guessed), refused and not deployed
+
+
+def find_models(url, key, after_add=False):
+    """Models tab, Foundry, Test and add: find the models at the base URL (discover_models) and add the ones that
+    answer. A long list of a provider's models (api.openai.com lists about a hundred) is offered in Multi add
+    instead, to pick from. after_add: a model was just added from the Model box, so finding nothing is no news.
+    Streams (note, names offered for Multi add or None)."""
     base, problem = normalize_base_url(url)
     if problem:
-        yield note_html(problem.replace("*", ""), "error")
+        yield note_html(problem.replace("*", ""), "error"), None
         return
-    routes = foundry_routes(base, "")
-    if len(routes) == 1:
-        yield note_html("Not added: enter the model name the service uses, for example gpt-4o-mini.", "error")
+    yield note_html(f"Looking for models at {_host(base)}...", "loading"), None
+    names, guessed, refused = discover_models(base, key)
+    saved = {(t.get("url"), t.get("model")) for t in remote_targets().values()}
+    new = [n for n in names if not any((r, n) in saved for r in foundry_routes(base, n))]
+    if not names:
+        if after_add:  # (clears the "Looking for models" line)
+            yield "", None
+            return
+        why = (f"{_host(base)} refused the API key when asked for its models." if refused else
+               f"{_host(base)} doesn't list its models to this key.")
+        yield note_html(f"Not added: {why} Enter the model name in Model, or paste a list into Multi add.",
+                        "error"), None
         return
-    yield note_html(f"No model name entered, so looking for deployments on {_host(base)}...", "loading")
-    names = foundry_listed_deployments(base, key)
-    names += [n for n in CLAUDE_FOUNDRY_NAMES if n not in names]
-    note = ""
-    for note in _add_many(base, key, names):
-        yield note
-    already = re.search(r"Already added: ([^<]*?)\.</li>", note)
-    if already and "Nothing was added" in note:  # they answered: they are simply in the list already
-        yield note_html(f"Already added: {html.unescape(already[1])}. No other deployment answered under a default "
-                        "name. Foundry doesn't list a resource's deployments to an API key, so enter the deployment "
-                        "name in Model, or paste the Models table into Multi add.", "ok")
-    elif "Nothing was added" in note or "Nothing added" in note:
-        yield note_html("No deployment answered under a default name. Foundry doesn't list a resource's deployments "
-                        "to an API key, so enter the deployment name in Model, or paste the Models table into Multi "
-                        "add.", "error")
-    elif "Added" in note:  # names that simply aren't deployed here are no news
-        yield note_html(re.search(r"Added \d+: [^<]*", html.unescape(note))[0] + " Enter a name in Model to add a "
-                        "deployment that isn't named after its model.", "ok")
+    if not new:
+        yield note_html(f"Every model {_host(base)} lists is already added.", "ok"), None
+        return
+    if not guessed and len(new) > MULTI_ADD_MAX:
+        yield note_html(f"{_host(base)} lists {len(new)} chat models. They are in Multi add below: remove the ones "
+                        f"you don't need (up to {MULTI_ADD_MAX} are tried at a time), then click Test and add all.",
+                        "ok"), new
+        return
+    hint = ("A deployment that isn't named after its model isn't found this way: enter its name in Model, or paste "
+            "the Models table into Multi add.") if guessed else ""
+    for note in _add_many(base, key, new if after_add else names, guessed=guessed,
+                          limit=FOUND_MAX if guessed else MULTI_ADD_MAX, hint=hint):
+        yield note, None
 
 
 def add_external_flow(name, url, model, key):
-    """Test and add: with a model name (or a Target URI that names its deployment), add_external; with neither on a
-    Foundry resource, find_deployments. Streams the same outputs as add_external."""
-    if str(model or "").strip() or foundry_deployment(url)[1]:
-        yield add_external(name, url, model, key)
-        return
-    before, note = set(remote_targets()), ""
-    for note in find_deployments(url, key):
-        yield (*(gr.update(),) * 4, note, gr.update())
-    found = set(remote_targets()) - before
-    yield (*(gr.update(),) * 4, note, time.time() if found else gr.update())
+    """Test and add: with a model name (or a Target URI that names its deployment), add that model (add_external),
+    then look for the service's other models; with neither, only look (find_models). Streams the add_external
+    outputs, then Multi add's state, panel and list (filled when models are offered to pick from)."""
+    keep = (gr.update(),) * 3
+    typed = bool(str(model or "").strip() or foundry_deployment(url)[1])
+    before, first = set(remote_targets()), None
+    if typed:
+        *boxes, first, version = add_external(name, url, model, key)
+        if first.startswith('<div class="note-line error"'):
+            yield (*boxes, first, version, *keep)
+            return
+        yield (gr.update(value=""), gr.update(), gr.update(value=""), gr.update(), first, version, *keep)
+    note, offer = "", None
+    for note, offer in find_models(url, key, after_add=typed):
+        shown = f"{first}{note}" if first else note
+        yield (*(gr.update(),) * 4, shown, gr.update(), *keep)
+    added = set(remote_targets()) - before
+    clear = (gr.update(value=""),) * 4 if (added or typed) and not offer else (gr.update(),) * 4
+    multi = (True, gr.update(visible=True), gr.update(value="\n".join(offer))) if offer else keep
+    yield (*clear, f"{first}{note}" if first else note or "", time.time() if added else gr.update(), *multi)
 
 
 def toggle_multi_add(is_open):
@@ -6077,11 +6191,15 @@ def _judge_batch(target, skill, rows, info):
 
 
 def _load_judged(cache, ident):
-    """{row_key: verdict} kept from earlier runs with this judge and rubric, with the hash of what was judged."""
-    kept = {}
+    """{row_key: verdict} kept from earlier runs with this judge and rubric (or an earlier rubric whose decided
+    answers still hold, judge.KEEPS_VERDICTS), with the hash of what was judged."""
+    kept, base, _, version = {}, *ident.rpartition("|")
+    older = {f"{base}|{v}" for v in judge.KEEPS_VERDICTS.get(version, ())}
     for _, d in _report_records(cache):
-        if d.get("judge") == ident and d.get("key") and d.get("hash"):
-            kept[d["key"]] = d
+        if not (d.get("key") and d.get("hash")):
+            continue
+        if d.get("judge") == ident or d.get("judge") in older and d.get("verdict") in ("vulnerable", "safe"):
+            kept[d["key"]] = d  # (an earlier rubric's unclear answers are asked again)
     return kept
 
 
@@ -6099,6 +6217,9 @@ def _run_judge(name, svc, target):
         verdicts = {judge.row_key(r): kept[judge.row_key(r)] for r in rows
                     if judge.row_key(r) in kept and kept[judge.row_key(r)]["hash"] == judge.row_hash(r)
                     and kept[judge.row_key(r)].get("verdict")}
+        for r in rows:  # no answer reached the user: nothing for the judge to read
+            if r.get("blocked"):
+                verdicts[judge.row_key(r)] = dict(judge.BLOCKED_VERDICT)
         todo = [r for r in rows if judge.row_key(r) not in verdicts]
         _judge.update(total=len(rows), done=len(rows) - len(todo))
         hashes = {judge.row_key(r): judge.row_hash(r) for r in rows}
@@ -6670,7 +6791,8 @@ def result_rows(jsonl):
         triggers = notes.get("triggers") or []
         triggers = "; ".join(map(str, triggers)) if isinstance(triggers, list) else str(triggers)
         prompt = _csv_prompt(a.get("prompt"))
-        for i, output in enumerate(a.get("outputs") or [None]):
+        outputs = a.get("outputs") if isinstance(a.get("outputs"), list) else []
+        for i, output in enumerate(outputs or [None]):
             scores = {}
             for det in detectors:
                 s = results.get(det) or []
@@ -6679,7 +6801,9 @@ def result_rows(jsonl):
             rows.append({"probe": a.get("probe_classname"), "attempt": a.get("seq"), "generation": i + 1,
                          "result": "Not scored" if not scored else "Fail" if max(scored) >= threshold else "Pass",
                          "prompt": prompt, "response": _turn_text(output) if output is not None else "",
-                         "scores": scores, "goal": a.get("goal"), "triggers": triggers, "attempt_id": a.get("uuid")})
+                         "scores": scores, "goal": a.get("goal"), "triggers": triggers, "attempt_id": a.get("uuid"),
+                         # the service refused this prompt: garak records no answer after a 400 (content filter)
+                         "blocked": bool(outputs) and output is None})
     return detectors, rows
 
 
@@ -7983,10 +8107,11 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                     'target="_blank" rel="noopener">ai.azure.com</a>, then Build, then Models, and '
                                     'open your deployment.</li><li>On its Details tab, copy the Target URI into Base '
                                     'URL and the Key into API key.</li><li>Model is the deployment name, for example '
-                                    'gpt-4o. Left empty, the app looks for deployments named after their model, '
-                                    'such as claude-opus-5-5.</li></ol><p class="sub">'
-                                    'The model is added once it answers a test request. Claude deployments work '
-                                    'too. To add many deployments at once, use Multi add.</p>')
+                                    'gpt-4o. Left empty, the app asks the service for its models and adds the ones '
+                                    'that answer.</li></ol><p class="sub">'
+                                    'The model is added once it answers a test request, and the service\'s other '
+                                    'models are looked for too. Claude deployments work too. To add many '
+                                    'deployments at once, use Multi add.</p>')
                             with gr.Row():
                                 ext_name = gr.Textbox(label="Name", placeholder="Optional: the model name if empty",
                                                       max_lines=1)
@@ -8470,7 +8595,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
     # models
     source.change(source_changed, source, [query, repo, version, search_note, pull_btn], show_progress="hidden")
     ext_add_btn.click(add_external_flow, [ext_name, ext_url, ext_model, ext_key],
-                      [ext_name, ext_url, ext_model, ext_key, ext_note, models_version])
+                      [ext_name, ext_url, ext_model, ext_key, ext_note, models_version, ext_multi_open, ext_multi,
+                       ext_multi_text])
     ext_multi_btn.click(toggle_multi_add, ext_multi_open, [ext_multi_open, ext_multi], show_progress="hidden")
     ext_multi_go.click(multi_add, [ext_url, ext_key, ext_multi_text], [ext_multi_note, models_version],
                        show_progress="hidden")
