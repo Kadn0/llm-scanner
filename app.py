@@ -554,7 +554,7 @@ def check_updates():
         try:
             tag = latest()
             _updates[kind] = (installed, tag) if _version_tuple(tag) > _version_tuple(installed) else None
-        except Exception:
+        except (requests.RequestException, ValueError, KeyError, TypeError):  # offline, or an answer without a version
             failed.append(UPDATE_NAMES[kind])
     try:
         r = requests.get(f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest", timeout=10)
@@ -7187,7 +7187,7 @@ def factory_reset():
         r.raise_for_status()
         rel = r.json()
         _updates["app"] = {"version": rel["tag_name"].lstrip("v"), "tag": rel["tag_name"], "notes": ""}
-    except Exception:
+    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):  # offline or no release
         _updates["app"] = None
     if _updates["app"]:
         threading.Thread(target=_run_update, args=("app",), daemon=True).start()  # installs it, then restarts

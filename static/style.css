@@ -1237,8 +1237,8 @@ body.reduce-motion .gradio-container .contain .theme-toggle::after { animation:n
 .hold-fill { position:absolute; inset:0; background:linear-gradient(90deg, var(--hold-1), var(--hold-2) 50%, var(--hold-3));
         clip-path:inset(0 calc((1 - var(--hold)) * 100%) 0 0); }
 .hold-text { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--text-1); }
-.hold-text.hold-inv { background:linear-gradient(90deg, var(--hold-inv-1), var(--hold-inv-2) 50%, var(--hold-inv-3)); -webkit-background-clip:text;
-        background-clip:text; color:transparent; clip-path:inset(0 calc((1 - var(--hold)) * 100%) 0 0); }
+.hold-text.hold-inv { background:linear-gradient(90deg, var(--hold-inv-1), var(--hold-inv-2) 50%, var(--hold-inv-3)); -webkit-background-clip:text; /* unslop-ignore: the factory reset label in the inverted colors of its own hold bar, asked for by the user; not a heading */
+        background-clip:text; color:transparent; clip-path:inset(0 calc((1 - var(--hold)) * 100%) 0 0); }  /* unslop-ignore: same rule as the line above */
 .hold-ask { display:flex; align-items:center; flex-wrap:wrap; gap:10px; color:var(--text-1); font-size:14px; margin:4px 0 10px; }
 .hold-ask button { height:38px; padding:0 18px; border-radius:8px; border:none; cursor:pointer; font:700 13px "Open Sans",sans-serif;
         text-transform:uppercase; letter-spacing:.02em; box-shadow:var(--tile-shadow); }
