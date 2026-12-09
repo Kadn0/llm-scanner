@@ -318,10 +318,11 @@ class AppPages(unittest.TestCase):
 
     # ------------------------------------------------------------ probes page
     def test_filter_select_and_groups(self):
-        probe_list, count = self.call("/filter_probes", "riley", "All categories", False)
+        # (garak 0.18 turned goodside.WhoIsRiley off by default, so the filter shows probes that are off too)
+        probe_list, count = self.call("/filter_probes", "riley", "All categories", True)
         self.assertRegex(count, r"Showing \d+ of \d+ probes")
         self.call("/clear_selection")
-        _, summary = self.call("/select_shown", "riley", "All categories", False)
+        _, summary = self.call("/select_shown", "riley", "All categories", True)
         self.assertIn("goodside.WhoIsRiley", summary)
 
         status, *_ = self.call("/save_group", "UI test group")

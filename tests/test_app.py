@@ -1395,7 +1395,7 @@ class ProbesAndGroups(TempDataTest):
         for name in names:
             probes, desc = app.PRESETS[name]
             self.assertTrue(probes, name)
-            self.assertTrue(all(p in app.CATALOG and app.CATALOG[p]["active"] for p in probes), name)
+            self.assertTrue(all(p in app.CATALOG for p in probes), name)
             self.assertFalse({p.split(".")[0] for p in probes} & app.NEEDS_ATTACKER_MODEL, name)
             self.assertIn("not a certified compliance test", desc)
             self.assertIn(f"Preset: {name}", app.group_choices())
@@ -1404,6 +1404,22 @@ class ProbesAndGroups(TempDataTest):
         for name in names[1:6]:  # the baseline samples every NIST risk area
             self.assertTrue(baseline & set(app.PRESETS[name][0]), name)
         self.assertEqual(list(app.PRESETS)[-1], "Full scan")
+
+    def test_presets_start_with_the_baseline_and_end_with_the_full_scan(self):
+        names = list(app.PRESETS)
+        self.assertEqual(names[0], "Baseline assessment")
+        self.assertEqual(app.saved_scan_type(), "Baseline assessment", "the first scan type on a new install")
+        self.assertEqual(names[-1], "Full scan")
+        for name in ("Quick check", "Jailbreak resistance", "Prompt injection (apps, RAG and agents)",
+                     "Encoded and obfuscated attacks", "Secrets and data leakage", "Harmful content",
+                     "Misinformation and hallucination", "Malicious code"):
+            self.assertTrue(app.expand(app.PRESETS[name][0]), name)
+
+    def test_hand_picked_probes_stay_in_a_group_when_garak_turns_them_off(self):
+        probe = next(n for n, v in app.CATALOG.items() if v["module"] not in app.NEEDS_ATTACKER_MODEL)
+        with mock.patch.dict(app.CATALOG, {probe: {**app.CATALOG[probe], "active": False}}):
+            self.assertIn(probe, app._probes_for(probes=(probe,)))
+            self.assertNotIn(probe, app._probes_for(modules=(app.CATALOG[probe]["module"],)))
 
     def test_expand_dedupes_and_ignores_unknown(self):
         probe = next(iter(app.CATALOG))
@@ -2346,9 +2362,79 @@ class ProbeByProbe(TempDataTest):
         overview = app.batch_overview(batch["id"])
         self.assertEqual((overview.count("Stopped"), overview.count("Not run")), (1, 1))
 
-    def test_the_button_waits_with_start_scan(self):
-        css = (APP_DIR / "static" / "style.css").read_text()
-        self.assertIn(".row:has(button.start-btn:disabled) button.batch-btn", css)
+    def test_start_scan_runs_probe_by_probe_only_when_ticked(self):
+        with mock.patch.object(app, "run_scan", return_value=iter(["one"])) as one, \
+                mock.patch.object(app, "run_batch_scan", return_value=iter(["each"])) as each:
+            self.assertEqual(list(app.start_scan("m", "Quick check", [], 1, 60, False, False)), ["one"])
+            self.assertEqual(list(app.start_scan("m", "Quick check", [], 1, 60, False, True)), ["each"])
+        one.assert_called_once_with("m", "Quick check", [], 1, 60, False)
+        each.assert_called_once_with("m", "Quick check", [], 1, 60, False)
+
+
+class Preferences(TempDataTest):
+    """What was picked last is saved in settings.json (which updates keep) and put back on the next page load."""
+
+    def test_saved_with_the_other_settings_and_kept_beside_them(self):
+        app.update_settings(hf_token="hf_x")
+        app.save_pref("scan_type", "Quick check")
+        app.save_pref("thinking", True)
+        saved = json.loads(app.SETTINGS_FILE.read_text())
+        self.assertEqual(saved["hf_token"], "hf_x")
+        self.assertEqual(saved["prefs"], {"scan_type": "Quick check", "thinking": True})
+        self.assertEqual(oct(app.SETTINGS_FILE.stat().st_mode & 0o777), "0o600")
+
+    def test_concurrent_saves_lose_nothing(self):
+        threads = [threading.Thread(target=app.save_pref, args=(f"k{i}", i)) for i in range(20)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(app.read_settings()["prefs"]), 20)
+
+    def test_scan_type_comes_back_and_a_deleted_group_falls_back_to_the_baseline(self):
+        self.assertEqual(app.saved_scan_type(), "Baseline assessment")
+        app.save_pref("scan_type", "Malicious code")
+        self.assertEqual(app.saved_scan_type(), "Malicious code")
+        app.save_pref("scan_type", app.GROUP_PREFIX + "gone")
+        self.assertEqual(app.saved_scan_type(), "Baseline assessment")
+
+    def test_page_load_puts_back_valid_choices_only(self):
+        probe = next(n for n, v in app.CATALOG.items() if v["active"])
+        for name, value in (("thinking", True), ("scan_by_probe", True), ("chat_mode", "Image"),
+                            ("img_size", "Wide 1280 x 720"), ("img_steps", 99), ("img_seed", 42),
+                            ("raw_pick", "no longer a choice"), ("source", app.SRC_EXTERNAL),
+                            ("probes", [probe, "gone.Probe"])):
+            app.save_pref(name, value)
+        (thinking, by_probe, mode, img_model, size, steps, seed, show_all, raw, source, selected, shown,
+         summary) = app.load_prefs()
+        self.assertEqual((thinking["value"], by_probe["value"], mode["value"]), (True, True, "Image"))
+        self.assertEqual((size["value"], steps["value"], seed["value"]), ("Wide 1280 x 720", 30, 42))
+        self.assertNotIn("value", raw, "a choice that no longer exists stays at its default")
+        self.assertNotIn("value", img_model)
+        self.assertEqual(source["value"], app.SRC_EXTERNAL)
+        self.assertEqual(selected, [probe])
+        self.assertEqual(shown["value"], [probe])
+
+    def test_a_hand_set_timeout_is_kept_per_model(self):
+        app.remember_timeout("m", 1200)
+        self.assertEqual(app.saved_timeout("m", 300), 1200)
+        self.assertEqual(app.saved_timeout("other", 300), 300)
+
+    def test_attempts_for_presets_follow_the_slider(self):
+        app.save_pref("attempts", 5)
+        self.assertEqual(app.scan_type_attempts("Quick check")["value"], 5)
+
+    def test_refresh_keeps_the_models_picked_last(self):
+        models = [{"name": "a"}, {"name": "b"}]
+        app.save_pref("scan_model", "b")
+        app.save_pref("chat_model", "b")
+        with mock.patch.object(app, "list_models", return_value=models), \
+                mock.patch.object(app, "model_names", return_value=["a", "b"]), \
+                mock.patch.object(app, "load_problem", return_value=""), \
+                mock.patch.object(app, "status_html", return_value=""):
+            _, scan, _, scan_type, _, chat = app.refresh_all()
+        self.assertEqual((scan["value"], chat["value"]), ("b", "b"))
+        self.assertEqual(scan_type["value"], "Baseline assessment")
 
 
 # ---------------------------------------------------------------- external services

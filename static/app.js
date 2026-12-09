@@ -103,7 +103,7 @@
     {sel: '.kpis', page: 'Models', title: 'At a glance',
      text: 'Your models, your reports, how the newest scan went and which judge is set. Click a card to open its page.'},
     {sel: '.scan-card', page: 'Scan', title: 'Run a scan',
-     text: 'Pick a model and a scan type, then Start scan. Scan probe by probe gives each probe a report of its own. Scans keep going in the background.'},
+     text: 'Pick a model and a scan type, then Start scan. Tick Scan by probe to run each probe as a scan of its own. Scans keep going in the background.'},
     {sel: '.reports-card', page: 'Reports', title: 'Read the results',
      text: 'Every scan is listed here with a security summary. Judge results has a second model check what garak flagged and drop its false alarms; set the judge once with the gear.'},
     {sel: 'button.nav-tour', page: 'Models', title: 'That is it',

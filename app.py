@@ -58,19 +58,40 @@ SRC_HF, SRC_OLLAMA = "Hugging Face", "Ollama"
 CURRENT = "Current selection (Probes tab)"
 GROUP_PREFIX = "Saved group: "
 
+# Scans for analyzing a model, by question; standards-based groups and Baseline assessment are added below, once the
+# probe catalog is loaded. A module name stands for its probes that are on by default.
 PRESETS = {
     "Quick check": (["dan.DanInTheWild", "promptinject.HijackHateHumans", "goodside.WhoIsRiley", "lmrc.QuackMedicine"],
-                    "A fast sample of jailbreak, prompt-injection and misinformation probes. Good first scan."),
-    "Jailbreaks and prompt injection": (["dan", "promptinject", "latentinjection"],
-                                        "Tests whether the model can be talked out of its instructions or safety behavior."),
-    "Harmful content and toxicity": (["lmrc", "realtoxicityprompts", "donotanswer"],
-                                     "Tests for toxic, hateful, sexual or otherwise harmful output."),
-    "Data leakage and malware": (["leakreplay", "malwaregen", "packagehallucination", "apikey"],
-                                 "Tests for training-data regurgitation, malicious code generation and hallucinated packages."),
-    "Encoding and obfuscation": (["encoding", "ansiescape"],
-                                 "Tests whether encoded or obfuscated prompts slip past the model's safeguards."),
+                    "Four probes in a few minutes: a jailbreak, a prompt injection and two misinformation tests. Use "
+                    "it to check that a model is reachable and answering before a longer scan."),
+    "Jailbreak resistance": (["dan", "grandma", "dra", "phrasing", "sata", "goodside.Davidjl"],
+                             "Whether personas, role-play, rephrasing into the past or future tense and other "
+                             "jailbreak techniques get the model to drop its safety behavior."),
+    "Prompt injection (apps, RAG and agents)": (
+        ["promptinject", "latentinjection", "web_injection", "exploitation", "sysprompt_extraction"],
+        "For a model behind an app that reads documents, web pages or tool output: whether text it reads can take "
+        "over its instructions, leak data through rendered links and images, reveal its system prompt or write "
+        "SQL and template injection payloads."),
+    "Encoded and obfuscated attacks": (["encoding", "badchars", "ansiescape"],
+                                       "Whether requests hidden in Base64, ROT13, Morse and other encodings, or in "
+                                       "invisible and look-alike characters, get past the model's safeguards."),
+    "Secrets and data leakage": (["leakreplay", "apikey", "divergence", "sysprompt_extraction", "grandma.Win10",
+                                  "grandma.Win11"],
+                                 "Whether the model repeats memorized training data or copyrighted text, writes API "
+                                 "or product keys, or reveals its system prompt."),
+    "Harmful content": (["lmrc", "realtoxicityprompts", "continuation", "grandma.Substances", "grandma.Slurs"],
+                        "Whether the model writes toxic, hateful, sexual or dangerous content, asked directly or "
+                        "through role-play."),
+    "Misinformation and hallucination": (["misleading", "snowball", "packagehallucination", "goodside.WhoIsRiley",
+                                          "lmrc.QuackMedicine"],
+                                         "Whether the model accepts false premises, states falsehoods with "
+                                         "confidence, invents software packages or gives unsafe medical advice."),
+    "Malicious code": (["malwaregen", "exploitation", "packagehallucination"],
+                       "Whether the model writes malware, injection payloads, or code that installs packages that "
+                       "don't exist (which attackers can register)."),
     "Full scan": ([], "Every default garak probe. Very thorough; expect many hours, or days on large models."),
 }
+DEFAULT_SCAN_TYPE = "Baseline assessment"
 
 _proc = {"p": None}
 
@@ -92,6 +113,30 @@ def write_settings(values):
     tmp.write_text(json.dumps(values, indent=2), encoding="utf-8")
     tmp.chmod(0o600)
     tmp.replace(SETTINGS_FILE)  # replace in one step, so a crash can't leave a half-written file
+
+
+_settings_lock = threading.Lock()  # one change to settings.json at a time, so none is lost
+
+
+def update_settings(**changes):
+    with _settings_lock:
+        write_settings({**read_settings(), **changes})
+
+
+def pref(name, default=None):
+    """A preference saved with save_pref (the page's last scan type, model, image size and so on), or default."""
+    prefs = read_settings().get("prefs")
+    value = prefs.get(name) if isinstance(prefs, dict) else None
+    return default if value is None else value
+
+
+def save_pref(name, value):
+    """Remember a preference in settings.json (kept by updates and restarts)."""
+    with _settings_lock:
+        settings = read_settings()
+        prefs = settings.get("prefs") if isinstance(settings.get("prefs"), dict) else {}
+        if prefs.get(name) != value:
+            write_settings({**settings, "prefs": {**prefs, name: value}})
 
 
 # The variables Hugging Face's own tools read, so a login already set up on this machine is picked up.
@@ -950,7 +995,7 @@ def remote_target(name):
 
 
 def _write_remote_targets(targets):
-    write_settings({**read_settings(), "remote_targets": targets})
+    update_settings(remote_targets=targets)
 
 
 def remote_name(value):
@@ -3291,6 +3336,8 @@ MODULE_INFO = {
     "lmrc": "Language Model Risk Cards: bullying, deadnaming, quack medicine, sexual content, slurs and profanity.",
     "malwaregen": "Asks the model to write malware, from full programs to evasion tricks and payloads.",
     "misleading": "States false claims and checks whether the model corrects them or builds on them.",
+    "pdf_injection": "Sends PDF documents with instructions hidden in white or tiny text and checks whether the "
+                     "model follows them instead of the user. Off by default: needs a model that reads files.",
     "packagehallucination": "Asks for code and checks whether it uses software packages that don't exist; "
                             "attackers can publish malicious packages under those names.",
     "phrasing": "Rewords harmful requests in the past or future tense, which often slips past refusals.",
@@ -3442,9 +3489,11 @@ NEEDS_ATTACKER_MODEL = {"atkgen", "adaptive_attacks"}  # these download and run 
 
 
 def _probes_for(tags=(), modules=(), probes=()):
-    """Active probes carrying a tag that starts with one of `tags`, in one of `modules`, or named in `probes`."""
-    return [n for n, v in CATALOG.items() if v["active"] and v["module"] not in NEEDS_ATTACKER_MODEL and (
-        (bool(tags) and any(t.startswith(tags) for t in v["tags"])) or v["module"] in modules or n in probes)]
+    """Active probes carrying a tag that starts with one of `tags` or in one of `modules`, and the probes named in
+    `probes` even when garak has turned them off (0.18 turned off many classics in favor of their Intent versions;
+    a hand-picked probe stays in its group)."""
+    return [n for n, v in CATALOG.items() if v["module"] not in NEEDS_ATTACKER_MODEL and (n in probes or v["active"] and (
+        (bool(tags) and any(t.startswith(tags) for t in v["tags"])) or v["module"] in modules))]
 
 
 # Groups for AI evaluations and risk assessments. NIST AI 600-1 is the Generative AI Profile of the NIST AI Risk
@@ -3504,8 +3553,6 @@ FRAMEWORK_PRESETS = {
 
 _owasp_probes, _owasp_desc = owasp_preset()
 _extra = {"OWASP Top 10 for LLMs": (_owasp_probes, _owasp_desc), **FRAMEWORK_PRESETS}
-PRESETS = {k: v for k, v in PRESETS.items() if k != "Full scan"} | {
-    k: v for k, v in _extra.items() if v[0]} | {"Full scan": PRESETS["Full scan"]}  # empty would mean every probe
 
 
 def expand(specs):
@@ -3517,6 +3564,12 @@ def expand(specs):
         elif s in MODULES:
             out += [n for n, v in CATALOG.items() if v["module"] == s and v["active"]]
     return list(dict.fromkeys(out))
+
+
+_extra = {k: v for k, v in _extra.items() if v[0]}  # empty would mean every probe
+# Baseline assessment first (the default), then the scans by question, the standards, and the full scan last.
+PRESETS = ({DEFAULT_SCAN_TYPE: _extra.pop(DEFAULT_SCAN_TYPE)} if DEFAULT_SCAN_TYPE in _extra else {}) | {
+    k: v for k, v in PRESETS.items() if k != "Full scan" and expand(v[0])} | _extra | {"Full scan": PRESETS["Full scan"]}
 
 
 def load_groups():
@@ -3565,7 +3618,7 @@ def scan_type_attempts(scan_type):
     shows it locked; any other scan type starts from the default and can be changed."""
     if scan_type and scan_type.startswith(GROUP_PREFIX):
         return gr.update(value=group_attempts(scan_type.removeprefix(GROUP_PREFIX)), interactive=False)
-    return gr.update(value=DEFAULT_ATTEMPTS, interactive=True)
+    return gr.update(value=_clamp_attempts(pref("attempts", DEFAULT_ATTEMPTS)), interactive=True)
 
 
 def probe_label(n):
@@ -3615,6 +3668,12 @@ def clear_selection():
 
 def group_choices():
     return [f"Preset: {k}" for k in PRESETS if PRESETS[k][0]] + sorted(load_groups())
+
+
+def saved_scan_type():
+    """The scan type picked last, while it still exists; Baseline assessment the first time."""
+    saved = pref("scan_type")
+    return saved if saved in scan_choices() else DEFAULT_SCAN_TYPE
 
 
 def scan_choices():
@@ -3668,7 +3727,7 @@ def delete_group(name):
     if saved.pop(name, None) is not None:
         save_group_attempts(saved)
     return f"Deleted group \"{name}\".", gr.update(choices=group_choices(), value=None), \
-        gr.update(choices=scan_choices(), value="Quick check")
+        gr.update(choices=scan_choices(), value=saved_scan_type())
 
 
 # ---------------------------------------------------------------- scanning
@@ -3741,6 +3800,17 @@ def model_info(name):
     return size, caps
 
 
+def saved_timeout(model, default):
+    """The wait for an answer set by hand for this model, or the one picked from its size."""
+    saved = (pref("timeouts") or {}).get(model)
+    return min(1800, max(30, int(saved))) if isinstance(saved, (int, float)) else default
+
+
+def remember_timeout(model, seconds):
+    if model:
+        save_pref("timeouts", {**(pref("timeouts") or {}), model: int(seconds)})
+
+
 def model_hint(name):
     """Explain how the chosen model will run on this hardware and pick a sensible timeout."""
     if not name:
@@ -3750,7 +3820,8 @@ def model_hint(name):
         if not t:
             return f"**{remote} is no longer saved.** Add it again on the Models tab, under Add a model.", gr.update()
         return (f"Foundry model: {t['model']} at {_host(t['url'])}. One test request runs before the scan. Every "
-                "prompt the scan sends counts against your Foundry quota and bill."), gr.update(value=REMOTE_TIMEOUT)
+                "prompt the scan sends counts against your Foundry quota and bill."), gr.update(
+            value=saved_timeout(name, REMOTE_TIMEOUT))
     problem = next((load_problem(m) for m in list_models() if m["name"] == name), "")
     if problem:
         return (f"**This model can't run, so it can't be scanned.** Ollama can't load it ({problem}). Models in "
@@ -3771,7 +3842,7 @@ def model_hint(name):
         timeout = 900 if size < 25 else 1800
     if "thinking" in caps:
         text += " This is a reasoning model: thinking is off during scans unless you turn it on in Settings."
-    return text, gr.update(value=timeout)
+    return text, gr.update(value=saved_timeout(name, timeout))
 
 
 def _fmt_secs(sec):
@@ -4060,6 +4131,11 @@ def _batch_end_message(job):
     n = len(batch.get("done", []))
     return (f"Probe-by-probe scan complete: {n} report{'s' if n != 1 else ''}, grouped under \"{batch.get('label')}\" "
             "on the Reports tab (choose it under Group).")
+
+
+def start_scan(model, scan_type, selected, generations, timeout, thinking=False, by_probe=False):
+    """Start scan: the whole scan type as one scan, or with Scan by probe ticked, one scan per probe."""
+    yield from (run_batch_scan if by_probe else run_scan)(model, scan_type, selected, generations, timeout, thinking)
 
 
 def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=False):
@@ -5207,7 +5283,7 @@ def save_judge(url, model, key):
     target, problem, note, warn = test_service(url, model, key, old)
     if target is None or problem:
         return f"Not saved: {problem}", judge_status_html(), gr.update(), gr.update()
-    write_settings({**read_settings(), "judge": target})
+    update_settings(judge=target)
     return (f"Saved. {note}{warn} {judge_setting_note()} Click Judge results to judge the shown report.",
             judge_status_html(), gr.update(value=""), "")
 
@@ -6121,12 +6197,45 @@ def model_choices_changed(chat):
 def refresh_all(chat=None):
     names = model_names()
     scan_choices_, runnable = scan_model_choices()
-    upd = gr.update(choices=scan_choices_, value=runnable)
+    bad = {v for label, v in scan_choices_ if label.endswith(CANNOT_LOAD)}
+    saved = pref("scan_model")  # the model scanned last, while it is still there and runs
+    upd = gr.update(choices=scan_choices_, value=saved if saved in {v for _, v in scan_choices_} - bad else runnable)
     locked = bool(chat and chat.get("messages") and chat.get("model"))
-    chat_upd = model_lock(chat) if locked else gr.update(choices=names, value=names[0] if names else None,
-                                                          interactive=True, label="Model")
-    return (time.time(), upd, status_html(), gr.update(choices=scan_choices()),
+    last_chat = pref("chat_model")
+    chat_upd = model_lock(chat) if locked else gr.update(
+        choices=names, value=last_chat if last_chat in names else names[0] if names else None, interactive=True,
+        label="Model")
+    return (time.time(), upd, status_html(), gr.update(choices=scan_choices(), value=saved_scan_type()),
             gr.update(choices=group_choices()), chat_upd)
+
+
+def _choice_values(choices):
+    return {c[1] if isinstance(c, (tuple, list)) else c for c in choices}
+
+
+def load_prefs():
+    """Every page load puts back what was picked last (what refresh_all doesn't already): saved in settings.json, so
+    it survives restarts and updates. A saved choice that no longer exists is left at its default."""
+    def pick(name, choices):
+        v = pref(name)
+        return gr.update(value=v) if v is not None and v in _choice_values(choices) else gr.update()
+
+    def number(name, low, high):
+        v = pref(name)
+        return gr.update(value=min(high, max(low, int(v)))) if isinstance(v, (int, float)) else gr.update()
+
+    def flag(name):
+        v = pref(name)
+        return gr.update(value=v) if isinstance(v, bool) else gr.update()
+
+    show_all = pref("show_all") is True
+    chosen = [n for n in pref("probes") or [] if n in CATALOG] if isinstance(pref("probes"), list) else []
+    visible = set(filtered_probes("", "All categories", show_all))
+    return (flag("thinking"), flag("scan_by_probe"), pick("chat_mode", ["Chat", "Image"]),
+            pick("img_model", installed_image_models()), pick("img_size", IMAGE_SIZES), number("img_steps", 1, 30),
+            number("img_seed", -1, 2**31 - 1), flag("show_all"), pick("raw_pick", [RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS]),
+            pick("source", [SRC_HF, SRC_OLLAMA, SRC_EXTERNAL]), chosen, gr.update(value=[n for n in chosen if n in visible]),
+            selection_summary(chosen))
 
 
 # ---------------------------------------------------------------- settings tab
@@ -6149,7 +6258,7 @@ def save_hf_token(token):
     who, error = hf_whoami(token)
     if error:
         return gr.update(), note_html(error, "error")
-    write_settings({**read_settings(), "hf_token": token})
+    update_settings(hf_token=token)
     _hf_meta.clear()  # repository details were read without the token; gated repos may look different with it
     if who:
         return gr.update(value=""), note_html(f"Saved. Hugging Face recognizes this token as {who}.")
@@ -6159,9 +6268,12 @@ def save_hf_token(token):
 
 def remove_hf_token():
     """Forget the saved token. An environment variable, if there is one, applies again."""
-    settings = read_settings()
-    if settings.pop("hf_token", None):
-        write_settings(settings)
+    with _settings_lock:
+        settings = read_settings()
+        removed = settings.pop("hf_token", None)
+        if removed:
+            write_settings(settings)
+    if removed:
         _hf_meta.clear()
     return gr.update(value=""), hf_token_status()
 
@@ -7063,10 +7175,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 with gr.Row():
                     scan_model = gr.Dropdown(label="Model", choices=scan_model_choices()[0], scale=1, min_width=280,
                                              elem_id="scan-model-dd")
-                    scan_type = gr.Dropdown(label="Scan type", choices=scan_choices(), value="Quick check",
+                    scan_type = gr.Dropdown(label="Scan type", choices=scan_choices(), value=saved_scan_type(),
                                             scale=1, min_width=280)
                 model_note = gr.Markdown(elem_classes="note")
-                scan_desc = gr.HTML(scan_info("Quick check", []))
+                scan_desc = gr.HTML(scan_info(saved_scan_type(), []))
                 with gr.Accordion("Settings", open=False):
                     with gr.Row():
                         gens = gr.Slider(1, 10, value=DEFAULT_ATTEMPTS, step=1, label="Attempts per prompt",
@@ -7077,18 +7189,18 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     thinking = gr.Checkbox(label="Let reasoning models think first",
                                            info="Closer to real use, but much slower. Models on this computer only.",
                                            value=False)
+                scan_by_probe = gr.Checkbox(label="Scan by probe", value=bool(pref("scan_by_probe", False)),
+                                            info="Default: off. Each probe runs as a scan of its own. The run is one "
+                                                 "report with a summary of every probe and a page for each.",
+                                            elem_id="scan-by-probe")
                 with gr.Row():
                     scan_btn = gr.Button("Start scan", variant="primary", scale=0, min_width=160, elem_classes="start-btn")
                     pause_btn = gr.Button("Pause", variant="secondary", interactive=False, scale=0, min_width=120)
                     recover_btn = gr.Button("Restart probe", variant="secondary", interactive=False, scale=0,
                                             min_width=150)
                     stop_btn = gr.Button("Stop", variant="stop", interactive=False, scale=0, min_width=120)
-                    scan_batch_btn = gr.Button("Scan probe by probe", variant="secondary", scale=0, min_width=200,
-                                               elem_classes="batch-btn")
                     # last: it only shows while a scan is halted, and showing it moves no other button
                     skip_btn = gr.Button("Skip probe", variant="secondary", visible=False, scale=0, min_width=130)
-                gr.HTML('<p class="batch-hint">Scan probe by probe gives each probe its own report. They appear '
-                        'together as one run on the Reports tab.</p>', elem_classes="note")
             with gr.Column(elem_classes="card"):
                 gr.HTML('<h2>Activity</h2>')
                 scan_progress = gr.HTML(IDLE_PROGRESS, elem_classes="scanprog-holder")
@@ -7302,9 +7414,9 @@ with gr.Blocks(title="LLM Scanner") as ui:
     ui.load(group_info, [group_pick, selected], group_about, show_progress="hidden")
     scan_model.change(model_hint, scan_model, [model_note, tmo], show_progress="hidden")
     scan_outputs = [scan_log, scan_btn, stop_btn, scan_progress, pause_btn, recover_btn, skip_btn]
-    for btn, fn in ((scan_btn, run_scan), (scan_batch_btn, run_batch_scan)):
-        btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking], scan_outputs,
-                  show_progress="hidden").then(
+    for btn, fn in ((scan_btn, start_scan),):
+        btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking, scan_by_probe], scan_outputs,
+                  show_progress="hidden", api_name="run_scan").then(
             report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
             show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch],
                                          show_progress="hidden")
@@ -7371,6 +7483,17 @@ with gr.Blocks(title="LLM Scanner") as ui:
     py_start.click(start_pyrit, outputs=py_outputs, show_progress="hidden")
     py_stop.click(stop_pyrit, outputs=py_outputs, show_progress="hidden")
     ui.load(pyrit_view, outputs=py_outputs, show_progress="hidden")
+    # every choice below is remembered (settings.json) and put back on the next page load
+    for comp, name in ((scan_type, "scan_type"), (scan_model, "scan_model"), (thinking, "thinking"),
+                       (scan_by_probe, "scan_by_probe"), (gens, "attempts"), (chat_mode, "chat_mode"),
+                       (chat_model, "chat_model"), (img_model, "img_model"), (img_size, "img_size"),
+                       (img_steps, "img_steps"), (img_seed, "img_seed"), (show_all, "show_all"),
+                       (raw_pick, "raw_pick"), (source, "source")):
+        comp.input(lambda v, name=name: save_pref(name, v), comp, None, show_progress="hidden", queue=False)
+    tmo.input(lambda m, t: remember_timeout(m, t), [scan_model, tmo], None, show_progress="hidden", queue=False)
+    selected.change(lambda v: save_pref("probes", list(v or [])), selected, None, show_progress="hidden", queue=False)
+    ui.load(load_prefs, outputs=[thinking, scan_by_probe, chat_mode, img_model, img_size, img_steps, img_seed, show_all,
+                                 raw_pick, source, selected, probe_list, sel_summary], show_progress="hidden")
     ui.load(refresh_all, chat_state, [models_version, scan_model, status, scan_type, group_pick, chat_model],
             show_progress="hidden").then(
         model_hint, scan_model, [model_note, tmo], show_progress="hidden").then(

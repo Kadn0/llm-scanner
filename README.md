@@ -36,8 +36,8 @@ moment it arrives, so after a crash, a restart, a power cut or a stuck probe the
 reuses those answers instead of asking again. When a scan can't continue on its own (the model was removed, Ollama
 is down, the disk is full), it halts with the reason and waits for Continue. It is never dropped.
 
-Scan probe by probe gives each probe a report of its own. On the Reports tab the run is one entry, dated when it
-started, with a Probe menu to open each probe's results.
+Tick Scan by probe (off by default) to run each probe as a scan of its own. On the Reports tab the run is one entry,
+dated when it started, with a Probe menu to open each probe's results.
 
 ### Judge review
 

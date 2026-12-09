@@ -760,9 +760,6 @@ a.raw-download .rd-icon { flex:0 0 18px; width:18px; height:18px; background:#ff
 .gr-accordion > .label-wrap .icon[style*="rotate(90deg)"] { transform:rotate(-90deg) !important; }
 .gr-accordion > .label-wrap:hover .icon::before { border-color:var(--text-1); }
 .gr-accordion > .label-wrap:focus-visible { outline:2px solid var(--accent); outline-offset:4px; border-radius:6px; }
-/* Scan probe by probe can start a scan exactly when Start scan can */
-.row:has(button.start-btn:disabled) button.batch-btn { opacity:.5; pointer-events:none; }
-.batch-hint { color:var(--text-2); font-size:13px; margin:0; }
 /* a report group's overview, above its reports */
 .batch-overview { background:var(--raised); border:1px solid var(--gray-4); border-radius:10px; padding:14px 16px; }
 .batch-overview .bo-head { color:var(--text-2); font-size:13.5px; margin-bottom:10px; overflow-wrap:anywhere; }
