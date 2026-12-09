@@ -82,7 +82,10 @@
   // The top bar's icon buttons: their names, read out and shown in a bubble on hover.
   const ICON_NAMES = {'nav-refresh': ['Refresh', 'Refresh models, reports and status'],
                       'nav-updates': ['Check for updates', 'Check for updates, or see the updates waiting'],
-                      'nav-tour': ['Show the tour', 'Show the tour of LLM Scanner']};
+                      'nav-tour': ['Show the tour', 'Show the tour of LLM Scanner'],
+                      'share-zip': ['Download all results', 'Download all results of the shown report as one zip'],
+                      'share-folder': ['Open folder', 'Open the folder with the report files'],
+                      'judge-gear': ['Judge settings', 'Set the judge model']};
   const nameIconButtons = () => {
     for (const [cls, [name, label]] of Object.entries(ICON_NAMES)) {
       document.querySelectorAll(`button.${cls}`).forEach((b) => {
@@ -613,6 +616,85 @@
     || (viewing === null && reportRows().length > 0);
   new MutationObserver(() => { if (highlightStale()) markViewing(); }).observe(document.body, {subtree: true, childList: true});
 
+  // The list's own top row: Select all (it drives the hidden Select all box) and how many reports there are.
+  const LIST_WRAP = '.report-list [data-testid="checkbox-group"]';  // (not Gradio's status tracker, also a .wrap)
+  const reportBoxes = () => [...document.querySelectorAll(`${LIST_WRAP} label input[type="checkbox"]`)];
+  const syncSelectAll = () => {
+    const wrap = document.querySelector(LIST_WRAP);
+    let head = wrap?.querySelector('.rl-head');
+    const boxes = reportBoxes();
+    if (!wrap || !boxes.length) { head?.remove(); return; }
+    if (!head) {
+      head = document.createElement('div');
+      head.className = 'rl-head';
+      head.innerHTML = '<button type="button" class="rl-all" role="checkbox" aria-checked="false">' +
+        '<span class="rl-box" aria-hidden="true"></span>Select all</button><span class="rl-count"></span>';
+    }
+    if (wrap.firstElementChild !== head) wrap.prepend(head);
+    const n = boxes.filter((b) => b.checked).length;
+    const state = n === 0 ? 'false' : n === boxes.length ? 'true' : 'mixed';
+    const btn = head.querySelector('.rl-all');
+    if (btn.getAttribute('aria-checked') !== state) btn.setAttribute('aria-checked', state);
+    const count = n ? `${n} of ${boxes.length} selected` : `${boxes.length} report${boxes.length === 1 ? '' : 's'}`;
+    const label = head.querySelector('.rl-count');
+    if (label.textContent !== count) label.textContent = count;
+  };
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.report-list .rl-all');
+    if (!btn) return;
+    const box = document.querySelector('.select-all input[type="checkbox"]');
+    if (!box) return;
+    const want = btn.getAttribute('aria-checked') !== 'true';  // all ticked: untick all; otherwise tick all
+    box.checked = !want;
+    box.click();
+  });
+  document.addEventListener('change', (e) => { if (e.target.closest('.report-list')) setTimeout(syncSelectAll, 0); });
+
+  // An open probe-by-probe run lists its probes under its row (data from the hidden block below the list): the whole
+  // run first, then each probe with its result. Clicking one shows that report.
+  const runProbes = () => {
+    const data = document.querySelector('.run-probes-data');
+    const wrap = document.querySelector(LIST_WRAP);
+    const old = wrap?.querySelector('.rl-probes');
+    const runRow = data && reportRows().find((l) => norm(l.textContent) === data.dataset.label);
+    if (!runRow) { old?.remove(); return; }
+    const key = data.dataset.rows;
+    if (old && old.dataset.key === key && old.previousElementSibling === runRow) return;
+    old?.remove();
+    const box = document.createElement('div');
+    box.className = 'rl-probes';
+    box.dataset.key = key;
+    for (const row of JSON.parse(key || '[]')) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = `rl-probe rl-${row.cls}` + (row.shown ? ' viewing' : '');
+      b.dataset.value = row.value;
+      b.disabled = !row.value;
+      const name = document.createElement('span');
+      name.className = 'rl-name';
+      name.textContent = row.name;
+      const status = document.createElement('span');
+      status.className = 'rl-status';
+      status.textContent = row.status;
+      b.append(name, status);
+      box.appendChild(b);
+    }
+    runRow.after(box);
+  };
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.report-list .rl-probe');
+    if (!b || b.disabled) return;
+    b.closest('.rl-probes').querySelectorAll('.rl-probe').forEach((x) => x.classList.toggle('viewing', x === b));
+    const box = document.querySelector('#rep-view-label textarea, #rep-view-label input');
+    box.value = b.dataset.value;
+    box.dispatchEvent(new Event('input', {bubbles: true}));
+    setTimeout(() => document.querySelector('#rep-view-btn').click(), 80);
+  });
+  const reportExtras = () => { syncSelectAll(); runProbes(); };
+  new MutationObserver(reportExtras).observe(document.body, {subtree: true, childList: true, attributes: true,
+                                                             attributeFilter: ['data-rows', 'data-label']});
+  reportExtras();
+
   // Gradio picks the option from the mousedown target's data-index, which only the <li> has; a press on the
   // name, icon or spec inside it is passed on to the <li> so the option is still chosen.
   window.addEventListener('mousedown', (e) => {
@@ -674,6 +756,10 @@
     if (btn.matches('.delete-all-models')) {
       return ['Delete every local model?', 'Every chat model in Ollama and every image model on this computer is deleted from disk. Foundry models are not affected. This cannot be undone.', 'Delete all'];
     }
+    if (btn.matches('.preview-install')) {
+      const data = document.querySelector('#preview-data')?.dataset || {};
+      return ['Install this preview?', `LLM Scanner switches to "${data.title || 'the newest preview'}" (branch ${data.branch || '?'}), a change that is not released yet, and restarts. A scan in progress must be stopped first. Update in the top bar takes it back to the newest release.`, 'Install preview'];
+    }
     if (btn.matches('.uninstall-btn')) {
       return ['Uninstall LLM Scanner?', 'LLM Scanner, Ollama, the image engine and the red team tools are removed, with your settings, chats, images, probe groups and reports. Your downloaded chat and image models stay on disk.', 'Uninstall'];
     }
@@ -717,7 +803,7 @@
   };
 
   document.addEventListener('click', async (e) => {
-    const btn = e.target.closest('button.chat-del, button.row-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.group-del, button.settings-port-save, button.delete-all-models, button.uninstall-btn');
+    const btn = e.target.closest('button.chat-del, button.row-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.group-del, button.settings-port-save, button.delete-all-models, button.uninstall-btn, button.preview-install');
     if (!btn) return;
     if (btn.dataset.confirmed === '1') { delete btn.dataset.confirmed; return; }  // let the confirmed click through
     if (btn.matches('.settings-port-save')) {  // a port that can't be used: no question, the app says why
@@ -1087,26 +1173,6 @@
   });
   document.addEventListener('keyup', (e) => {
     if (hold && (e.key === ' ' || e.key === 'Enter')) stopHold();
-  });
-  // Copy summary (Reports): the shown report as text, for an email, a chat or a ticket.
-  document.addEventListener('click', async (e) => {
-    const btn = e.target.closest('button.share-copy');
-    if (!btn) return;
-    const text = document.querySelector('#share-data')?.dataset.text || '';
-    if (!text) { btn.textContent = 'Choose a report'; setTimeout(() => { btn.textContent = 'Copy summary'; }, 1600); return; }
-    let ok = false;
-    try { await navigator.clipboard.writeText(text); ok = true; } catch (err) { /* no clipboard access: the old way */ }
-    if (!ok) {
-      const area = document.createElement('textarea');
-      area.value = text;
-      area.style.cssText = 'position:fixed;left:-9999px;top:0';
-      document.body.appendChild(area);
-      area.select();
-      try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
-      area.remove();
-    }
-    btn.textContent = ok ? 'Copied' : 'Copy failed';
-    setTimeout(() => { btn.textContent = 'Copy summary'; }, 1600);
   });
   // A running scan's progress card carries a heartbeat that changes every second. If it stops changing, the page
   // lost its connection to LLM Scanner (sleep, network, server restart) and only looks like the scan is stuck.

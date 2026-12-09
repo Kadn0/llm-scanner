@@ -183,6 +183,21 @@ fi
   || warn "Couldn't upgrade garak to the newest version; keeping the one installed."
 info "garak $("$APP_DIR/.venv/bin/python" -c 'import importlib.metadata as m; print(m.version("garak"))'), Gradio $("$APP_DIR/.venv/bin/python" -c 'import importlib.metadata as m; print(m.version("gradio"))')"
 
+# A preview: installed from a git checkout of a branch other than main (a change waiting for review). The app shows
+# it as a preview, and Update in the app takes it back to the newest release. Installing a release removes the mark.
+if [ "$SRC_DIR" != "$APP_DIR" ]; then
+  branch="$(git -C "$SRC_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+  if [ -n "$branch" ] && [ "$branch" != "HEAD" ] && [ "$branch" != "main" ]; then
+    "$APP_DIR/.venv/bin/python" -c 'import json, sys, time
+json.dump({"branch": sys.argv[1], "sha": sys.argv[2], "title": sys.argv[3] or sys.argv[1], "installed": time.time()},
+          open(sys.argv[4], "w"))' "$branch" "$(git -C "$SRC_DIR" rev-parse HEAD)" \
+      "$(git -C "$SRC_DIR" log -1 --format=%s 2>/dev/null)" "$APP_DIR/data/preview.json"
+    info "This is a preview of the $branch branch. Update in the app goes back to the newest release."
+  else
+    rm -f "$APP_DIR/data/preview.json"
+  fi
+fi
+
 # ---------------------------------------------------------------- image engine
 step "Installing stable-diffusion.cpp (image engine)"
 if [ -x "$SD_DIR/sd-cli" ]; then

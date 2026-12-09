@@ -693,7 +693,7 @@ button[role="tab"], .segmented label { transition:color .3s ease, background-col
 a.mt-model-name { color:inherit !important; text-decoration:none !important; }
 a.mt-model-name:hover { color:var(--accent) !important; text-decoration:underline !important; text-underline-offset:3px; }
 /* Reports: the list of runs with a tick box each */
-.report-list .wrap { display:flex !important; flex-direction:column !important; gap:0 !important; max-height:320px;
+.report-list .wrap { display:flex !important; flex-direction:column !important; flex-wrap:nowrap !important; gap:0 !important; max-height:320px;
         overflow-y:auto; overscroll-behavior:contain; border:1px solid var(--gray-4); border-radius:12px; background:var(--inset); }
 .report-list label { border:none !important; border-radius:0 !important; background:transparent !important;
         padding:9px 14px !important; border-bottom:1px solid var(--gray-3) !important; font-size:14px; }
@@ -701,13 +701,11 @@ a.mt-model-name:hover { color:var(--accent) !important; text-decoration:underlin
 .report-list label:hover { background:var(--gray-3) !important; }
 .report-list label.selected, .report-list label:has(input:checked) { background:var(--accent-bg) !important; }
 .report-actions { align-items:center !important; margin-top:10px; }
-.report-actions .select-all label { background:transparent !important; border:none !important; padding-left:2px !important; }
 
-/* Reports: with reports ticked, the actions are about the selection (Select all, Delete); with none ticked, about the
-   report being viewed (Open in browser). */
+/* Reports: with reports ticked, the actions are about the selection (Delete); with none ticked, about the report
+   being viewed (Open in browser). */
 /* (hidden but keeping its place, so the buttons after it don't move) */
 .card:has(.report-list input:checked) .report-actions .rep-open { visibility:hidden !important; }
-.card:has(.report-list):not(:has(.report-list input:checked)) .report-actions .select-all { visibility:hidden !important; }
 .report-list label { cursor:pointer; }
 .report-list label.viewing { box-shadow:inset 3px 0 0 var(--accent); }
 .report-list label.viewing:not(:has(input:checked)) { background:var(--gray-3) !important; }
@@ -789,23 +787,6 @@ a.raw-download .rd-icon { flex:0 0 18px; width:18px; height:18px; background:#ff
 .gr-accordion > .label-wrap:hover .icon::before { border-color:var(--text-1); }
 .gr-accordion > .label-wrap:focus-visible { outline:2px solid var(--accent); outline-offset:4px; border-radius:6px; }
 /* a report group's overview, above its reports */
-.batch-overview { background:var(--raised); border:1px solid var(--gray-4); border-radius:12px; padding:14px 16px; }
-.batch-overview .bo-head { color:var(--text-2); font-size:13.5px; margin-bottom:10px; overflow-wrap:anywhere; }
-.batch-overview .bo-head b { color:var(--text-1); font-weight:600; }
-.batch-overview table { width:100%; border-collapse:collapse; font-size:13.5px; }
-.batch-overview th { text-align:left; color:var(--text-2); font-weight:500; padding:6px 8px; border-bottom:1px solid var(--gray-6); }
-.batch-overview td { padding:7px 8px; border-bottom:1px solid var(--gray-4); vertical-align:top; color:var(--text-1); }
-.batch-overview td code { overflow-wrap:anywhere; }
-.batch-overview td.bo-fail { color:var(--red-text); } .batch-overview td.bo-pass { color:var(--green-text); }
-.batch-overview td.bo-wait { color:var(--accent); } .batch-overview td.bo-skip { color:var(--text-2); }
-.batch-overview .bo-hint { color:var(--text-2); font-size:12.5px; margin-top:10px; }
-.batch-overview table, .batch-overview th, .batch-overview td { border-left:0 !important; border-right:0 !important;
-        border-top:0 !important; background:transparent !important; }
-.batch-overview th { border-bottom:1px solid var(--gray-6) !important; }
-.batch-overview td { border-bottom:1px solid var(--gray-4) !important; }
-.batch-overview tr:last-child td { border-bottom:0 !important; }
-.batch-overview tr { border:0 !important; }  /* (Gradio's prose tables frame every row in light grey) */
-.batch-overview table, .batch-overview tbody, .batch-overview thead { border:0 !important; }
 /* external models in the Chat models list: a cloud for the source, the model and its host after the name */
 .src-icon.ext svg { fill:none; stroke:var(--text-2); }
 .mt-external .mt-model-name { color:var(--text-1); }
@@ -1014,11 +995,11 @@ button.stop { border-width:1px !important; border-style:solid !important; box-sh
 .kpi-v { font-size:20px; font-weight:700; color:var(--text-1); }
 /* inner panels and collapsible sections */
 .block.gr-accordion { border:none !important; background:var(--inset) !important; border-radius:12px !important; }
-.scanprog, .hf-token-panel, .probe-info, .batch-overview { border-radius:12px; }
+.scanprog, .hf-token-panel, .probe-info { border-radius:12px; }
 .models-table, .report-list .wrap, .probe-list .wrap { border-radius:12px; }
 /* table headings: small, bold, uppercase, on no fill */
 .models-table .mt-row.mt-head { background:transparent; }
-.mt-head .mt-cell, .batch-overview th { text-transform:uppercase; font-size:11.5px !important; font-weight:700 !important;
+.mt-head .mt-cell { text-transform:uppercase; font-size:11.5px !important; font-weight:700 !important;
         letter-spacing:.04em; }
 .chat .message.user { background:var(--bubble) !important; }
 
@@ -1207,6 +1188,8 @@ body.reduce-motion .gradio-container .contain .theme-toggle::after { animation:n
 .scan-mini .sm-bar i { display:block; height:100%; border-radius:3px; background:var(--solid); transition:width .6s ease; }
 .scan-mini .sm-pct { flex:0 0 auto; font-size:15px; font-weight:700; color:var(--text-1); font-variant-numeric:tabular-nums; }
 .scan-mini { --sm-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 7V5a2 2 0 0 1 2-2h2'/%3E %3Cpath d='M17 3h2a2 2 0 0 1 2 2v2'/%3E %3Cpath d='M21 17v2a2 2 0 0 1-2 2h-2'/%3E %3Cpath d='M7 21H5a2 2 0 0 1-2-2v-2'/%3E %3Ccircle cx='12' cy='12' r='3'/%3E %3Cpath d='m16 16-1.9-1.9'/%3E%3C/svg%3E"); }
+.top-progress { display:flex; flex-direction:column; gap:8px; }
+.scan-mini.judge-mini { --sm-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 3v18'/%3E %3Cpath d='m19 8 3 8a5 5 0 0 1-6 0zV7'/%3E %3Cpath d='M3 7h1a17 17 0 0 0 8-2 17 17 0 0 0 8 2h1'/%3E %3Cpath d='m5 8 3 8a5 5 0 0 1-6 0zV7'/%3E %3Cpath d='M7 21h10'/%3E%3C/svg%3E"); }
 
 /* the short how-to above the Foundry fields */
 .foundry-steps { margin:0 0 6px; padding-left:20px; color:var(--text-1); font-size:14px; line-height:1.6; }
@@ -1246,11 +1229,6 @@ body.reduce-motion .gradio-container .contain .theme-toggle::after { animation:n
 .image-main .block.gr-accordion { margin:4px 0 2px !important; padding:10px 14px !important; }
 
 /* Reports: share the shown report without signing in to anything (static/app.js copies the text) */
-.share-actions { align-items:center !important; flex-wrap:wrap !important; gap:8px !important; }
-.share-holder { flex:0 0 auto !important; width:auto !important; min-width:0 !important; align-self:center; }
-.share-hint-holder { flex:1 1 240px !important; min-width:0 !important; }
-.share-label { color:var(--text-2); font-size:12.5px; font-weight:700; text-transform:uppercase; letter-spacing:.06em; margin-right:4px; }
-.share-hint, .share-off { color:var(--text-2); font-size:13px; }
 
 /* Settings page */
 .settings-card .wrap:has(> label) { gap:10px !important; }
@@ -1296,3 +1274,52 @@ body.reduce-motion .updating-icon, body.reduce-motion .gradio-container .contain
         border:1px solid var(--input-line) !important; border-radius:8px !important; }
 .block:not(.padded):not(#chat-input):not(#img-prompt):not(.hidden-control) label.show_textbox_border :is(input, textarea):focus {
         border-color:var(--accent) !important; }
+
+/* Reports: the list's top row (Select all, added by app.js; it drives the hidden Select all box) */
+.report-list .rl-head { position:sticky; top:0; z-index:2; display:flex; align-items:center; justify-content:space-between;
+        gap:12px; padding:8px 14px; background:var(--inset); border-bottom:1px solid var(--gray-4); }
+.report-list .rl-all { display:inline-flex; align-items:center; gap:10px; background:none; border:none; padding:0;
+        color:var(--text-2); font:inherit; font-size:11.5px; font-weight:700; text-transform:uppercase;
+        letter-spacing:.05em; cursor:pointer; }
+.report-list .rl-all:hover { color:var(--text-1); }
+.report-list .rl-all:focus-visible { outline:2px solid var(--accent); outline-offset:3px; border-radius:4px; }
+.report-list .rl-box { width:16px; height:16px; border-radius:4px; border:1px solid var(--gray-8); background:var(--card);
+        position:relative; flex:0 0 16px; }
+.report-list .rl-all[aria-checked="true"] .rl-box, .report-list .rl-all[aria-checked="mixed"] .rl-box {
+        background:var(--solid); border-color:var(--solid); }
+.report-list .rl-all[aria-checked="true"] .rl-box::after { content:""; position:absolute; left:4.5px; top:1.5px; width:4px;
+        height:8px; border:solid #ffffff; border-width:0 2px 2px 0; transform:rotate(45deg); }
+.report-list .rl-all[aria-checked="mixed"] .rl-box::after { content:""; position:absolute; left:3px; right:3px; top:6.5px;
+        height:2px; border-radius:1px; background:#ffffff; }
+.report-list .rl-count { color:var(--text-soft); font-size:12.5px; }
+/* an open probe-by-probe run: its probes, indented under its row */
+.report-list .rl-probes { display:flex; flex-direction:column; background:var(--card); border-bottom:1px solid var(--gray-3); }
+.report-list .rl-probe { display:flex; align-items:baseline; justify-content:space-between; gap:12px; width:100%;
+        padding:7px 14px 7px 44px; background:none; border:none; border-top:1px solid var(--gray-3); color:var(--text-1);
+        font:inherit; font-size:13.5px; text-align:left; cursor:pointer; }
+.report-list .rl-probe:first-child { border-top:none; }
+.report-list .rl-probe:hover:not(:disabled) { background:var(--gray-3); }
+.report-list .rl-probe:disabled { cursor:default; color:var(--text-2); }
+.report-list .rl-probe:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+.report-list .rl-probe.viewing { box-shadow:inset 3px 0 0 var(--accent); background:var(--gray-3); }
+.report-list .rl-probe .rl-name { font-family:"IBM Plex Mono", ui-monospace, monospace; font-size:12.5px; min-width:0;
+        overflow-wrap:anywhere; }
+.report-list .rl-probe.rl-whole .rl-name { font-family:inherit; font-size:13.5px; font-weight:600; }
+.report-list .rl-probe .rl-status { flex:0 0 auto; font-size:12.5px; color:var(--text-2); text-align:right; }
+.report-list .rl-fail .rl-status { color:var(--red-text); } .report-list .rl-pass .rl-status { color:var(--green-text); }
+.report-list .rl-wait .rl-status { color:var(--accent); }
+/* the Reports card's top-right icons beside the judge's gear: Download all results and Open folder */
+.reports-head { padding-right:120px; }
+button.card-icon { position:absolute !important; top:22px; z-index:15; width:32px !important; height:32px !important;
+        min-width:0 !important; padding:0 !important; border-radius:50% !important; border:none !important;
+        background:transparent !important; box-shadow:none !important; }
+button.card-icon.share-folder { right:60px; } button.card-icon.share-zip { right:98px; }
+button.card-icon::before { content:""; position:absolute; inset:7px; background-color:var(--text-2); opacity:.85;
+        -webkit-mask:var(--glyph) center / contain no-repeat; mask:var(--glyph) center / contain no-repeat; }
+button.card-icon:hover { background:var(--gray-4) !important; }
+button.card-icon:hover::before { opacity:1; background-color:var(--text-1); }
+button.card-icon:disabled, button.card-icon[disabled] { cursor:default; }
+button.card-icon:disabled::before { opacity:.35; }
+button.card-icon:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+button.card-icon.share-zip { --glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 15V3'/%3E%3Cpath d='M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4'/%3E%3Cpath d='m7 10 5 5 5-5'/%3E%3C/svg%3E"); }
+button.card-icon.share-folder { --glyph:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2'/%3E%3C/svg%3E"); }

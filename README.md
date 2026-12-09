@@ -42,13 +42,15 @@ reuses those answers instead of asking again. When a scan can't continue on its 
 is down, the disk is full), it halts with the reason and waits for Continue. It is never dropped.
 
 Tick Scan by probe (off by default) to run each probe as a scan of its own. On the Reports tab the run is one
-report: its summary and judge review cover every probe, and the Probe menu opens each probe's own report. Each probe
+report: its summary and judge review cover every probe, and opening it lists its probes under it, each with its
+result, to open each probe's own report. Each probe
 also gets its own results table (CSV): the Results table download under Raw data is a zip of them.
 
-An example report, made from sample data and marked as such, is in the Reports list until you delete it. Copy
-summary puts the shown report's summary on the clipboard as text. Download all results saves one zip of the shown
-report's files: the security summary, the CSVs, the judge review as Excel and PDF, garak's own report and the raw
-data (and for a probe-by-probe run, each probe's CSV in a probes folder). Open folder shows the report files.
+An example report, made from sample data and marked as such, is in the Reports list until you delete it. The
+icons in the Reports card's top-right corner are Download all results, which saves one zip of the shown report's
+files (the security summary, the CSVs, the judge review as Excel and PDF, garak's own report and the raw data, and
+for a probe-by-probe run each probe's CSV in a probes folder), Open folder, which shows the report files, and the
+judge's settings. Select all is the top row of the list.
 
 ### Judge review
 
@@ -62,7 +64,12 @@ every response: garak's result, the judge's verdict, the adjudicated result, tru
 severity, confidence, the reason and a quote as evidence), a short PDF workup, the same tables as CSV, and a page
 in the app. Judging runs in the background and keeps each answer as it arrives, so a stopped run, or a scan that
 continued since, only sends what hasn't been judged. Responses the judge declines to review keep garak's result and
-are listed for review.
+are listed for review. Its progress is pinned to the top of every page, under the scan's while both run.
+
+A rate limit never stops judging. When the judge's service refuses a request (429) or says it is busy, every request
+waits for the time the service names (Retry-After, or when its rate limit window resets), fewer go at once, and they
+build back up as answers come in. A response saying the window's requests or tokens are used up pauses judging
+before anything is refused. It keeps trying until it is done or you press Stop judging.
 
 ### Models on this computer, chat and images
 
@@ -92,6 +99,13 @@ while keeping the downloaded models, and does a factory reset: hold the button f
 LLM Scanner is as freshly installed in its newest release, with only the downloaded models and the port kept. The
 port change, deleting the models, uninstalling and the reset ask first; the switches take effect at once. The port
 change restarts LLM Scanner's service and moves the page; a copy started by hand saves the port for its next start.
+
+The Preview card tries a change before it is released. Check for a preview looks on GitHub for the newest change
+waiting for review (an open pull request from a branch of this repository, never from a fork), and Install preview
+puts LLM Scanner on that exact commit, after the same checks as an update, keeping your data. The sidebar then shows
+the version as a preview, and Update in the top bar takes it back to the newest release, even one with a lower
+number. Installing from a git checkout of a branch other than `main` with `install.sh` marks the install as a
+preview the same way.
 
 ### Red team tools and upkeep
 
@@ -205,7 +219,8 @@ LLM Scanner:
 2. Starts the new version on a spare port to confirm it works, without touching your models or data.
 3. Only if that check passes, backs up the current version to `data/backups/`, switches over, and restarts.
 
-If the check fails, nothing changes. Ollama and garak updates work the same way, with automatic rollback.
+If the check fails, nothing changes. Ollama and garak updates work the same way, with automatic rollback. On a
+preview (see Settings), the box offers the newest release whatever its number, so Update returns to it.
 
 ### Publishing a new version (maintainer)
 
@@ -279,6 +294,13 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
+  list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
+  the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named
+  on hover. The judge honors Retry-After and rate limit headers, sends fewer requests at once after a 429, and never
+  gives up on a busy service: it carries on until done or Stop judging. Its progress is pinned to the top of every
+  page, under the scan's when both run. Settings has a Preview card that installs the newest change waiting for
+  review, and Update takes a preview back to the newest release.
 - **1.2.6**: Claude deployments on Foundry can be added again. The key now goes to the Claude address in the
   x-api-key header: Foundry refused it in api-key with "Access denied due to invalid subscription key", although its
   documentation says both headers work. Scans, chat and the judge send it the same way.

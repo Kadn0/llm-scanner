@@ -25,6 +25,8 @@ os.environ["LLM_SCANNER_CHECK"] = "1"
 import app  # noqa: E402
 from test_app import FakeResponse, TempDataTest  # noqa: E402
 
+CHECK_UPDATES = app.check_updates  # (some fixtures replace it)
+
 PY = sys.executable
 SKIP_IN_RELEASE = {"data", ".venv", ".git", "__pycache__", ".ruff_cache"}
 
@@ -81,6 +83,9 @@ class UpdateState(unittest.TestCase):
         p = mock.patch.dict(app._updates, {"checked": 0.0, "ollama": None, "garak": None, "promptfoo": None,
                                            "pyrit": None, "app": None, "busy": None, "pct": None, "msg": "", "ok": True,
                                            "restarting": False})
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(app, "PREVIEW_FILE", Path(tempfile.mkdtemp()) / "preview.json")  # on a release
         p.start()
         self.addCleanup(p.stop)
         for tool in ("promptfoo_version", "pyrit_version"):  # not installed here: no update check for them
@@ -383,6 +388,123 @@ class AppUpdates(TempDataTest):
         self.assertFalse(app._updates["ok"])
         self.assertIn("app update failed", app._updates["msg"])
         self.assertEqual((self.app_dir / "app.py").read_text(), "old app.py")
+
+
+def pull(number, sha, repo="Kadn0/llm-scanner", title="Try it", ref="claude/try-it", updated="2026-12-09T10:00:00Z"):
+    return {"number": number, "title": title, "updated_at": updated,
+            "head": {"ref": ref, "sha": sha, "repo": {"full_name": repo} if repo else None}}
+
+
+class Previews(TempDataTest):
+    """Install preview on the Settings page: the newest change waiting for review, and Update back to the release."""
+
+    def setUp(self):
+        super().setUp()
+        self.app_dir = self.tmp / "app"
+        self.app_dir.mkdir()
+        for name in ("app.py", "VERSION", "requirements.txt"):
+            (self.app_dir / name).write_text(f"old {name}")
+        for target in (mock.patch.object(app, "APP_DIR", self.app_dir), mock.patch.object(app, "UPDATE_REPO",
+                                                                                           "Kadn0/llm-scanner"),
+                       mock.patch.dict(app._updates, {"app": None, "busy": None, "msg": "", "ok": True,
+                                                      "restarting": False}),
+                       mock.patch.dict(app._preview, {"found": None, "error": "", "checked": False}),
+                       mock.patch.object(app, "check_updates")):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def test_only_a_branch_of_the_repository_itself_is_offered(self):
+        sha = "a" * 40
+        pulls = [pull(9, "f" * 40, repo="stranger/llm-scanner", title="From a fork"), pull(8, "e" * 40, repo=None),
+                 pull(7, sha)]
+        with mock.patch.object(app.requests, "get", return_value=FakeResponse(pulls)) as get:
+            found = app.newest_preview()
+        self.assertEqual(found, {"pr": 7, "title": "Try it", "branch": "claude/try-it", "sha": sha,
+                                 "updated": "2026-12-09T10:00:00Z"}, "a fork's pull request is never installed")
+        self.assertEqual(get.call_args.kwargs["params"]["sort"], "updated", "the most recently changed first")
+        with mock.patch.object(app.requests, "get", return_value=FakeResponse(pulls[:2])):
+            self.assertIsNone(app.newest_preview())
+
+    def test_check_for_a_preview_shows_install_only_for_a_new_one(self):
+        sha = "b" * 40
+        with mock.patch.object(app.requests, "get", return_value=FakeResponse([pull(3, sha)])):
+            note, install = app.check_preview()
+        self.assertTrue(install["visible"])
+        self.assertIn("Waiting for review: Try it (branch claude/try-it, commit bbbbbbb, updated 2026-12-09)", note)
+        self.assertIn('data-branch="claude/try-it"', note, "what the Install this preview? question names")
+        app.PREVIEW_FILE.write_text(json.dumps({"branch": "claude/try-it", "sha": sha, "title": "Try it"}))
+        with mock.patch.object(app.requests, "get", return_value=FakeResponse([pull(3, sha)])):
+            note, install = app.check_preview()
+        self.assertFalse(install["visible"], "already on it")
+        self.assertIn("It is the newest preview", note)
+        with mock.patch.object(app.requests, "get", return_value=FakeResponse([])):
+            note, install = app.check_preview()
+        self.assertFalse(install["visible"])
+        self.assertIn("No change is waiting for review", note)
+        with mock.patch.object(app.requests, "get", side_effect=app.requests.ConnectionError("offline")):
+            note, install = app.check_preview()
+        self.assertIn("Couldn&#x27;t reach GitHub", note)
+        app._preview["found"] = None
+        self.assertIn("Check for a preview first", app.install_preview()[0])
+
+    def test_a_preview_installs_that_commit_and_update_goes_back_to_the_release(self):
+        sha = "c" * 40
+        app._preview["found"] = {"pr": 3, "title": "Try it", "branch": "claude/try-it", "sha": sha, "updated": ""}
+        real_run = subprocess.run
+        urls = []
+
+        def get(url, *a, **kw):
+            urls.append(url)
+            return Download(release_tarball(app.APP_VERSION))  # (a preview's VERSION is whatever the branch has)
+        with mock.patch.object(app.requests, "get", side_effect=get), \
+                mock.patch.object(app, "_installed_garak", return_value="0.18.0"), \
+                mock.patch.object(app, "_verify_app_candidate", return_value=(True, "ok")), \
+                mock.patch.object(app.subprocess, "run",
+                                  lambda cmd, **kw: real_run(cmd, **kw) if cmd[0] == "tar" else mock.Mock(returncode=0)), \
+                mock.patch.object(app, "_restart_soon") as restart:
+            app._run_update("preview")
+        self.assertTrue(app._updates["ok"], app._updates["msg"])
+        self.assertEqual(urls, [f"https://codeload.github.com/Kadn0/llm-scanner/tar.gz/{sha}"], "exactly that commit")
+        restart.assert_called_once_with("app")
+        self.assertEqual(app.on_preview()["sha"], sha)
+        self.assertEqual(app.version_text(), f"{app.APP_VERSION} preview")
+        self.assertIn("Installed the preview 'Try it'", app._updates["msg"])
+        self.assertEqual((app.DATA_DIR / "backups" / app.APP_VERSION / "app.py").read_text(), "old app.py")
+        self.assertIn("This install is on the preview Try it", app.preview_status_html())
+
+    def test_a_preview_is_offered_the_release_even_an_older_one_and_update_ends_the_preview(self):
+        release = {"tag_name": "v1.0.0", "body": "notes", "prerelease": False}
+
+        def get(url, *a, **kw):
+            return FakeResponse(release) if "/releases/latest" in url else FakeResponse({"info": {"version": "0"}})
+        checks = (mock.patch.object(app, "check_updates", CHECK_UPDATES), mock.patch.object(app.requests, "get", get),
+                  mock.patch.object(app, "ollama_up", return_value=""),
+                  mock.patch.object(app, "promptfoo_version", return_value=""),
+                  mock.patch.object(app, "pyrit_version", return_value=""))
+        for c in checks:
+            c.start()
+        try:
+            app.check_updates()
+            self.assertIsNone(app._updates["app"], "on a release, an older one is not offered")
+            app.PREVIEW_FILE.write_text(json.dumps({"branch": "claude/try-it", "sha": "d" * 40, "title": "Try it"}))
+            app.check_updates()
+        finally:
+            for c in checks:
+                c.stop()
+        self.assertEqual(app._updates["app"]["version"], "1.0.0", "a preview is offered the release, to go back")
+        self.assertEqual(app.update_versions("app"), (f"{app.APP_VERSION} preview", "1.0.0"))
+        real_run = subprocess.run
+        with mock.patch.object(app.requests, "get", return_value=Download(release_tarball("1.0.0"))), \
+                mock.patch.object(app, "_installed_garak", return_value="0.18.0"), \
+                mock.patch.object(app, "_verify_app_candidate", return_value=(True, "ok")), \
+                mock.patch.object(app.subprocess, "run",
+                                  lambda cmd, **kw: real_run(cmd, **kw) if cmd[0] == "tar" else mock.Mock(returncode=0)), \
+                mock.patch.object(app, "_restart_soon"):
+            app._run_update("app")
+        self.assertTrue(app._updates["ok"], app._updates["msg"])
+        self.assertIsNone(app.on_preview(), "Update took it back to the release")
+        self.assertTrue((app.DATA_DIR / "backups" / f"{app.APP_VERSION}-preview" / "app.py").exists(),
+                        "the preview's backup does not overwrite the release's")
 
 
 class OllamaAndGarakUpdates(UpdateState):
