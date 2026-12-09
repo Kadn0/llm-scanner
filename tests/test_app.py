@@ -2164,24 +2164,34 @@ class ProbeByProbe(TempDataTest):
         grouped = app.reports(batch["id"])
         self.assertEqual([lbl.split()[0] for lbl, _ in grouped], quick, "labelled by probe, in the order they ran")
         self.assertEqual(len(app.reports("*")), 4)
-        self.assertEqual(app.report_groups()[1], (f"Quick check on m · 4 probes · "
-                                                  f"{time.strftime('%b %d, %H:%M', time.localtime(batch['created']))}",
-                                                  batch["id"]))
+        when = time.strftime('%b %d, %H:%M', time.localtime(batch['created']))
+        run = app.RUN_PREFIX + batch["id"]
+        self.assertEqual(app.report_entries(), [(f"Quick check on m   probe by probe, 4 probes   {when}", run)],
+                         "the run is one entry in the Reports list, dated when it started")
         overview = app.batch_overview(batch["id"])
         self.assertEqual(overview.count("50% failed (1 of 2)"), 4)
         self.assertIn("finished", overview)
-        group, listing, *_rest, files, view = app.report_group_changed(batch["id"], app.RAW_FULL)
-        self.assertEqual(group, batch["id"])
-        self.assertEqual([n for _, n in listing["choices"]], [n for _, n in grouped])
-        self.assertTrue(app._known_report(grouped[0][1]), "a group's report can be shown and judged")
-
         names = [n for _, n in grouped]
+        delete, selected, shown, group, *view = app.reports_ticked([run], [], None, app.RAW_FULL)
+        self.assertEqual((shown, group), (names[0], batch["id"]), "choosing the run shows its first probe")
+        self.assertEqual(delete["value"], "Delete 4 reports")
+        menu, group, overview = app.run_menu(group, shown)
+        self.assertTrue(menu["visible"])
+        self.assertEqual([n for _, n in menu["choices"]], names, "the Probe menu lists the run's probes in order")
+        picked, *view = app.probe_picked(names[2], app.RAW_FULL)
+        self.assertEqual(picked, names[2])
+        shown, group, *view = app.view_report(f"Quick check on m   probe by probe, 4 probes   {when}", None,
+                                              app.RAW_FULL)
+        self.assertEqual((shown, group), (names[0], batch["id"]), "clicking the run's name opens it the same way")
+        self.assertFalse(app.run_menu("", None)[0]["visible"], "no Probe menu for a scan run on its own")
+        self.assertTrue(app._known_report(names[0]), "a group's report can be shown and judged")
+
         app.delete_reports(names[:1], True, names[0], app.RAW_FULL, batch["id"])
         self.assertEqual(len(app.reports(batch["id"])), 3)
         self.assertTrue(app._batch_file(batch["id"]).exists())
-        app.delete_reports(names[1:], True, names[1], app.RAW_FULL, batch["id"])
-        self.assertEqual(app.batches(), [], "deleting the group's last report deletes the group")
-        self.assertEqual(app.report_groups(), [("Single scans", "")])
+        app.delete_reports([run], True, names[1], app.RAW_FULL, batch["id"])
+        self.assertEqual(app.batches(), [], "deleting the run deletes all of its reports and the group")
+        self.assertEqual(app.report_entries(), [])
 
     def test_stop_ends_the_whole_group(self):
         self.fake_garak("time.sleep(60)")
@@ -2446,34 +2456,38 @@ class ExternalServices(TempDataTest):
         app.check_remote({**self.TARGET, "api_key": ""})
         self.assertEqual(sent[0]["headers"]["Authorization"], "Bearer none")
 
-    def test_save_test_rename_and_delete(self):
+    def test_add_update_and_remove_on_the_models_tab(self):
         self.answers(self.ok(), self.ok(), self.ok())
-        out = app.save_remote(app.NEW_REMOTE, "My API", "https://api.example.com/v1/", "gpt-x",
-                              " sk-secret-1234567890 ")
-        menu, name, url, key, delete, note, scan_menu = out
-        self.assertIn("Saved. Connected", note)
+        out = app.add_external("My API", "https://api.example.com/v1/", "gpt-x", " sk-secret-1234567890 ")
+        *boxes, note, version = out
+        self.assertIn("Added My API. Connected", note)
         self.assertNotIn("sk-secret-1234567890", json.dumps([str(o) for o in out]),
                          "the key never goes back to the page")
-        self.assertEqual(key["value"], "")
-        self.assertEqual(scan_menu["value"], "remote:My API")
-        self.assertIn(("My API   (external: gpt-x at api.example.com)", "remote:My API"), scan_menu["choices"])
+        self.assertIn(("My API   (external: gpt-x at api.example.com)", "remote:My API"), app.scan_model_choices()[0])
         saved = json.loads(app.SETTINGS_FILE.read_text())["remote_targets"]["My API"]
         self.assertEqual((saved["url"], saved["api_key"]), ("https://api.example.com/v1", "sk-secret-1234567890"))
         self.assertEqual(app.SETTINGS_FILE.stat().st_mode & 0o777, 0o600)
-        self.assertNotIn("sk-secret-1234567890", json.dumps([str(o) for o in app.remote_pick("My API")]))
+        added = saved["added"]
 
-        out = app.save_remote("My API", "Renamed", "https://api.example.com/v1", "gpt-y", "")  # empty key: keep it
-        self.assertEqual(list(app.remote_targets()), ["Renamed"])
-        self.assertEqual(app.remote_target("Renamed")["api_key"], "sk-secret-1234567890")
-        self.assertIn("already saved", app.save_remote(app.NEW_REMOTE, "Renamed", "https://x/v1", "m", "")[5])
+        *_, note, _ = app.add_external("My API", "https://api.example.com/v1", "gpt-y", "")  # same name: update it
+        self.assertIn("Updated My API", note)
+        saved = app.remote_target("My API")
+        self.assertEqual((saved["model"], saved["api_key"], saved["added"]), ("gpt-y", "sk-secret-1234567890", added),
+                         "an empty key box keeps the saved key, and the model keeps its place in the list")
 
-        out = app.save_remote("Renamed", "Renamed", "http://api.example.com/v1", "gpt-y", "")
-        self.assertIn("travels unencrypted", out[5])
+        *_, note, _ = app.add_external("My API", "http://api.example.com/v1", "gpt-y", "")
+        self.assertIn("travels unencrypted", note)
 
-        out = app.delete_remote("Renamed", "remote:Renamed")
+        note, version = app.delete_external("My API", True)
         self.assertEqual(app.remote_targets(), {})
-        self.assertIn("Deleted Renamed", out[6])
-        self.assertIsNone(out[7]["value"], "the Scan tab's menu moves off the deleted service")
+        self.assertIn("Removed My API", note)
+
+    def test_a_failed_update_keeps_the_saved_model(self):
+        self.save("Svc")
+        self.answers(FakeResponse({"error": {"message": "bad key"}}, status=401))
+        *_, note, version = app.add_external("Svc", "https://api.example.com/v1", "gpt-x", "wrong")
+        self.assertIn("Not updated", note)
+        self.assertEqual(app.remote_target("Svc")["api_key"], self.TARGET["api_key"])
 
     def test_models_tab_adds_an_external_model_only_once_it_answers(self):
         self.assertEqual([u["visible"] for u in app.source_boxes(app.SRC_EXTERNAL)], [False, True])
@@ -2493,7 +2507,6 @@ class ExternalServices(TempDataTest):
         self.assertEqual((saved["url"], saved["model"], saved["api_key"]), ("https://api.example.com/v1", "gpt-x",
                                                                             "sk-secret-1234567890"))
         self.assertIn(("Mine   (external: gpt-x at api.example.com)", "remote:Mine"), app.scan_model_choices()[0])
-        self.assertIn("already saved", app.add_external("Mine", "https://x/v1", "m", "")[4])
         self.assertIn("Give the model a name", app.add_external("", "https://x/v1", "m", "")[4])
 
     def test_external_models_are_listed_after_the_installed_ones_and_removed_alone(self):
@@ -2509,12 +2522,6 @@ class ExternalServices(TempDataTest):
         self.assertEqual(app.remote_targets(), {})
         css = (APP_DIR / "static" / "app.js").read_text()
         self.assertIn("Remove external model?", css, "removing one asks first")
-
-    def test_a_failed_test_still_saves(self):
-        self.answers(FakeResponse({"error": {"message": "bad key"}}, status=401))
-        out = app.save_remote(app.NEW_REMOTE, "Down", "https://api.example.com/v1", "gpt-x", "k")
-        self.assertIn("Saved, but the test failed", out[5])
-        self.assertIn("Down", app.remote_targets())
 
     def test_menu_lists_services_after_ollama_models(self):
         self.save()
@@ -2597,7 +2604,7 @@ class ExternalServices(TempDataTest):
         self.assertIn("Scan halted on a.A", log)
         job = json.loads(app.SCAN_JOB.read_text())
         self.assertIn("refused the API key or access to the model", job["halted"])
-        self.assertIn("External services", job["halted"])
+        self.assertIn("Models tab", job["halted"])
 
     def test_remote_scan_does_not_hold_the_gpu_or_ollama(self):
         app._scan["job"] = {"model": "gpt-x", "remote": "Svc"}
@@ -3552,7 +3559,7 @@ class Reports(TempDataTest):
         write_run(app.GARAK_RUNS, "m_20260917-100000")
         write_run(app.GARAK_RUNS, "m_20260917-110000")
         newest, older = (n for _, n in app.reports())
-        button, picked, shown, summary, *_ = app.reports_ticked([older], [], newest, "Full report (report.jsonl)")
+        button, picked, shown, group, summary, *_ = app.reports_ticked([older], [], newest, "Full report (report.jsonl)")
         self.assertEqual(shown, older, "the report just ticked is the one displayed")
         self.assertEqual(picked, [older])
         self.assertIn("LLM security assessment", summary)

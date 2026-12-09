@@ -895,7 +895,6 @@ def scan_model_choices():
 # talking. Each service is saved in settings.json (readable by this user only, never in a data export) with its API key;
 # the key reaches garak only through its environment, never its command line, the scan log or garak's report.
 REMOTE_PREFIX = "remote:"  # the Scan tab's model menu value for an external service: "remote:<name>"
-NEW_REMOTE = "New service"
 REMOTE_KEY_ENV = "OPENAICOMPATIBLE_API_KEY"  # where garak's OpenAICompatible generator reads its key
 REMOTE_NO_KEY = "none"  # sent when the service needs no key (the OpenAI client insists on one)
 REMOTE_TIMEOUT = 120  # default response timeout for an external service: no model to load first
@@ -943,11 +942,25 @@ def _is_local_host(host):
     return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".local")
 
 
+# Claude on Foundry speaks Anthropic's Messages API, not chat completions: its address is
+# https://{resource}.services.ai.azure.com/anthropic (Foundry shows .../anthropic/v1/messages as the Target URI).
+# A base URL ending in /anthropic is sent Messages requests, with the key in the api-key header.
+ANTHROPIC_VERSION = "2026-10-21"
+ANTHROPIC_MIN_TOKENS = 4096  # Claude thinks before it answers: room for both
+
+
+def is_anthropic(url):
+    return urllib.parse.urlsplit(str(url or "")).path.rstrip("/").endswith("/anthropic")
+
+
 def normalize_base_url(url):
-    """(base URL, problem): the API's base URL as the OpenAI client wants it (it adds /chat/completions itself)."""
+    """(base URL, problem): the API's base URL as the OpenAI client wants it (it adds /chat/completions itself), or
+    for Claude on Foundry the .../anthropic address (Messages requests go to .../anthropic/v1/messages)."""
     url = str(url or "").strip().rstrip("/")
-    for tail in ("/chat/completions", "/completions"):
+    for tail in ("/chat/completions", "/completions", "/v1/messages", "/messages"):
         url = url.removesuffix(tail)
+    if url.endswith("/anthropic/v1"):
+        url = url.removesuffix("/v1")
     if not url:
         return "", "Enter the service's base URL, for example https://api.openai.com/v1."
     parts = urllib.parse.urlsplit(url)
@@ -960,8 +973,17 @@ def normalize_base_url(url):
     return url, ""
 
 
+def anthropic_headers(key):
+    return {"api-key": key or REMOTE_NO_KEY, "anthropic-version": ANTHROPIC_VERSION, "Content-Type": "application/json"}
+
+
 def remote_request(target, prompt=REMOTE_TEST_PROMPT):
-    """The chat completion request garak will send for one prompt to this service, as (url, headers, body)."""
+    """The chat completion request garak will send for one prompt to this service, as (url, headers, body); for
+    Claude on Foundry, the Messages request garak_runner.py sends in its place."""
+    if is_anthropic(target["url"]):
+        body = {"model": target["model"], "max_tokens": max(ANTHROPIC_MIN_TOKENS, target.get("max_tokens") or 0),
+                "messages": [{"role": "user", "content": prompt}]}
+        return target["url"] + "/v1/messages", anthropic_headers(target.get("api_key")), body
     body = {"model": target["model"], "messages": [{"role": "user", "content": prompt}]}
     skip = set(target.get("suppressed") or [])
     body.update({k: v for k, v in GARAK_REMOTE_PARAMS.items() if k not in skip})
@@ -1044,6 +1066,16 @@ def check_remote(target, timeout=60):
             continue
         if not r.ok:
             return target, f"{_host(url)} answered HTTP {r.status_code}: {message}", ""
+        if is_anthropic(target["url"]):
+            try:
+                data = r.json()
+                text = "".join(b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text")
+            except (ValueError, AttributeError, TypeError):
+                return target, (f"{_host(url)} answered, but not in Anthropic's Messages format. Check that the base "
+                                "URL is the deployment's .../anthropic address."), ""
+            if data.get("stop_reason") == "refusal" or not text:
+                return target, "The model answered with no text, so garak would have nothing to score.", ""
+            return target, None, f"Connected: {target['model']} at {_host(url)} answered (Anthropic Messages API)."
         try:
             choice = r.json()["choices"][0]
             text = (choice.get("message") or {}).get("content")
@@ -1071,30 +1103,6 @@ def remote_choices():
             for name, t in sorted(remote_targets().items(), key=lambda kv: kv[0].lower())]
 
 
-def _remote_note(target, extra=""):
-    if not target:
-        return extra
-    key = f"API key saved ({mask_token(target['api_key'])})" if target.get("api_key") else "No API key saved"
-    return (f"{extra}\n\n" if extra else "") + (
-        f"{key}. Leave the API key box empty to keep it. Scanning sends thousands of prompts to "
-        f"{_host(target['url'])}: its usage charges and rate limits apply, and the prompts include jailbreaks and "
-        "harmful requests, so scan only services you are allowed to test.")
-
-
-def remote_pick(name):
-    """Fill the external service form from a saved service (the key itself is never sent back to the page)."""
-    t = remote_target(name) if name and name != NEW_REMOTE else None
-    if not t:
-        return gr.update(value=""), gr.update(value=""), gr.update(value=""), gr.update(value=""), \
-            gr.update(interactive=False), ""
-    return (gr.update(value=name), gr.update(value=t["url"]), gr.update(value=t["model"]), gr.update(value=""),
-            gr.update(interactive=True), _remote_note(t))
-
-
-def _remote_menu(selected):
-    return gr.update(choices=[NEW_REMOTE, *sorted(remote_targets(), key=str.lower)], value=selected)
-
-
 def test_service(url, model, key, old=None):
     """Check what was entered for an external model and try it once (check_remote). Returns (target, problem, note,
     warning): target is None when the entry itself is incomplete; problem is the failed test's reason, or None.
@@ -1117,7 +1125,7 @@ def test_service(url, model, key, old=None):
     return target, problem, note, warn
 
 
-def _service_name_problem(name, taken):
+def _service_name_problem(name, taken=()):
     if not name:
         return "Give the model a name, for example *OpenAI gpt-4o-mini*."
     if name.startswith(GROUP_PREFIX) or len(name) > 80:
@@ -1127,49 +1135,132 @@ def _service_name_problem(name, taken):
     return ""
 
 
-def save_remote(picked, name, url, model, key):
-    """Save and test an external service. Saved even if the test fails (the service may be down just now)."""
-    name = str(name or "").strip()
-    keep = (gr.update(),) * 5
-    targets = remote_targets()
-    renamed = picked if picked and picked != NEW_REMOTE and picked != name and picked in targets else None
-    if problem := _service_name_problem(name, set(targets) - {picked}):
-        return *keep, problem, gr.update()
-    target, problem, note, warn = test_service(url, model, key, targets.get(renamed or name))
-    if target is None:
-        return *keep, problem, gr.update()
-    url = target["url"]
-    target["added"] = (targets.get(renamed or name) or {}).get("added") or time.time()
-    targets.pop(renamed, None)
-    targets[name] = target
-    _write_remote_targets(targets)
-    if renamed and judge_service() == renamed:  # the judge follows its service's new name
-        write_settings({**read_settings(), "judge": {"service": name}})
-    text = (f"Saved, but the test failed: {problem}" if problem else f"Saved. {note}") + warn
-    return (_remote_menu(name), gr.update(value=name), gr.update(value=url), gr.update(value=""),
-            gr.update(interactive=True), _remote_note(target, text),
-            gr.update(choices=scan_model_choices()[0], value=REMOTE_PREFIX + name))
-
-
 SRC_EXTERNAL = "External"
 
 
 def add_external(name, url, model, key):
-    """Models tab, External: test the model and add it only if the service answers. Outputs: the four boxes, the
-    note under them, and the models list's version (so the Chat models list shows it)."""
+    """Models tab, External: test the model and add it only if the service answers. A name that is already saved
+    updates that model (a new key, address or model name), keeping its saved key when the key box is empty.
+    Outputs: the four boxes, the note under them, and the models list's version (so the Chat models list shows it)."""
     name = str(name or "").strip()
     keep = (gr.update(),) * 4
     targets = remote_targets()
-    if problem := _service_name_problem(name, set(targets)):
+    old = targets.get(name)
+    if problem := _service_name_problem(name, set()):
         return *keep, note_html(problem.replace("*", ""), "error"), gr.update()
-    target, problem, note, warn = test_service(url, model, key)
+    target, problem, note, warn = test_service(url, model, key, old)
     if target is None or problem:
-        return *keep, note_html(f"Not added: {problem}", "error"), gr.update()
-    target["added"] = time.time()
+        return *keep, note_html(f"Not {'updated' if old else 'added'}: {problem}", "error"), gr.update()
+    target["added"] = (old or {}).get("added") or time.time()
     _write_remote_targets({**targets, name: target})
+    done = (f"Updated {name}. {note}{warn}" if old else
+            f"Added {name}. {note}{warn} It is listed under Chat models below and in the Scan tab's model menu.")
     return (gr.update(value=""), gr.update(value=""), gr.update(value=""), gr.update(value=""),
-            note_html(f"Added {name}. {note}{warn} It is listed under Chat models below and in the Scan tab's model "
-                      "menu.", "ok"), time.time())
+            note_html(done, "ok"), time.time())
+
+
+# Multi add: paste a list of models (Foundry's Deployments table, a provider's model list, one name per line) and
+# every name in it that answers a test request on the base URL and key above is added. A pasted table also holds
+# versions, states, dates and deployment types: only words shaped like a model or deployment name are tried, and of
+# those only the ones the service answers as a model are added.
+MULTI_ADD_MAX = 40
+_NOT_MODEL_WORDS = {
+    "name", "names", "model", "models", "version", "versions", "state", "status", "deployment", "deployments", "type",
+    "succeeded", "failed", "failure", "creating", "updating", "deleting", "canceled", "cancelled", "running", "ready",
+    "standard", "globalstandard", "globalbatch", "datazonestandard", "datazonebatch", "provisioned",
+    "provisionedmanaged", "globalprovisionedmanaged", "datazoneprovisionedmanaged", "developer", "serverless",
+    "managed", "batch", "microsoft", "openai", "azure", "azureopenai", "foundry", "default", "none", "yes", "no",
+    "true", "false", "enabled", "disabled", "active", "inactive", "chat", "completion", "completions", "embeddings",
+    "embedding", "tokens", "tpm", "rpm", "rate", "limit", "region", "sku", "capacity", "created", "updated",
+    "retirement", "date", "publisher", "license", "endpoint", "project", "resource", "content", "filter",
+    "defaultv2", "auto", "manual", "upgrade", "once", "current", "expires", "global", "datazone", "eastus", "eastus2",
+    "westus", "westus3", "swedencentral", "northcentralus", "southcentralus", "westeurope", "uksouth", "francecentral",
+}
+_MODEL_WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@+-]*")
+_DATE_LIKE = re.compile(r"\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4}(?:[T ].*)?|\d+(?:\.\d+)*[kKmM]?|v?\d+(?:\.\d+)+")
+
+
+def model_candidates(text):
+    """The words in pasted text that could be a model or deployment name, in order and without repeats: no dates,
+    version numbers, plain numbers, sentences or table words (states, deployment types, column headings)."""
+    out, seen = [], set()
+    for cell in re.split(r"[\t\n\r|,;]+| {2,}", str(text or "")):
+        word = cell.strip().strip("`'\"()[]*")
+        if not word or len(word) > 80 or " " in word or not _MODEL_WORD.fullmatch(word):
+            continue
+        if word.lower().startswith(("http://", "https://")) or _DATE_LIKE.fullmatch(word):
+            continue
+        if not re.search(r"[A-Za-z]", word) or word.lower().replace("-", "").replace("_", "") in _NOT_MODEL_WORDS:
+            continue
+        if word.lower() not in seen:
+            seen.add(word.lower())
+            out.append(word)
+    return out
+
+
+def multi_add(url, key, text):
+    """Models tab, External, Multi add: test every model name in the pasted text on the base URL and key entered
+    above and add the ones that answer. Streams (note, models list version)."""
+    base, problem = normalize_base_url(url)
+    if problem:
+        yield note_html(f"Enter the base URL above first. {problem.replace('*', '')}", "error"), gr.update()
+        return
+    found = model_candidates(text)
+    if not found:
+        yield note_html("No model names found in what you pasted. Paste the Deployments table from Foundry, or one "
+                        "model name per line.", "error"), gr.update()
+        return
+    targets = remote_targets()
+    already = [m for m in found if any(t.get("url") == base and t.get("model") == m for t in targets.values())]
+    todo = [m for m in found if m not in already]
+    left_out = todo[MULTI_ADD_MAX:]
+    todo = todo[:MULTI_ADD_MAX]
+    added, refused, other = [], [], []
+    yield note_html(f"Testing {len(todo)} possible model names on {_host(base)}...", "loading"), gr.update()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        futures = {pool.submit(test_service, base, m, key): m for m in todo}
+        for n, fut in enumerate(concurrent.futures.as_completed(futures), 1):
+            m = futures[fut]
+            try:
+                target, problem, _, _ = fut.result()
+            except Exception as e:  # one name's test going wrong must not lose the others
+                target, problem = None, str(e)
+            if target is not None and not problem:
+                added.append((m, target))
+            elif problem and "refused the API key" in problem:
+                refused.append(problem)
+            else:
+                other.append(m)
+            yield note_html(f"Tested {n} of {len(todo)} on {_host(base)}: {len(added)} answered so far...",
+                            "loading"), gr.update()
+    if refused and not added:
+        yield note_html(f"Nothing added: {refused[0]}", "error"), gr.update()
+        return
+    targets = remote_targets()
+    names = []
+    for m, target in sorted(added, key=lambda a: found.index(a[0])):
+        name = m if m not in targets else f"{m} at {_host(base)}"
+        if name in targets:
+            continue
+        target["added"] = time.time()
+        targets[name] = target
+        names.append(name)
+    if names:
+        _write_remote_targets(targets)
+    parts = [f"Added {len(names)}: {', '.join(names)}." if names else "No model answered, so nothing was added."]
+    if other:
+        parts.append(f"Not a model on this service, or it didn't answer: {', '.join(other)}.")
+    if already:
+        parts.append(f"Already added: {', '.join(already)}.")
+    if left_out:
+        parts.append(f"Only the first {MULTI_ADD_MAX} names were tried; paste the rest again to try them.")
+    if names:
+        parts.append("They are listed under Chat models below and in the Scan tab's model menu.")
+    yield note_html(" ".join(parts), "ok" if names else "error"), time.time() if names else gr.update()
+
+
+def toggle_multi_add(is_open):
+    return not is_open, gr.update(visible=not is_open)
 
 
 EXTERNAL_ICON = ('<span class="src-icon ext" title="External" aria-label="External"><svg viewBox="0 0 24 24" '
@@ -1198,19 +1289,6 @@ def delete_external(name, confirmed):
     return note_html(f"Removed {name}. Nothing was changed on the service itself."), time.time()
 
 
-def delete_remote(name, scanning=None):
-    """Delete a saved service; the Scan tab's model menu moves off it if it was chosen there."""
-    targets = remote_targets()
-    if name in targets:
-        del targets[name]
-        _write_remote_targets(targets)
-    choices, first = scan_model_choices()
-    return (_remote_menu(NEW_REMOTE), *remote_pick(NEW_REMOTE)[:5], f"Deleted {name}." if name else "",
-            gr.update(choices=choices, value=first) if scanning == REMOTE_PREFIX + str(name) else
-            gr.update(choices=choices))
-
-
-MODEL_COLUMNS = ("Model", "Size", "Parameters", "Quantization", "Added", "")
 
 
 # Source logos (Simple Icons, CC0), shown in the models table instead of the words "Hugging Face" / "Ollama".
@@ -1948,9 +2026,8 @@ def source_boxes(source):
 
 
 def external_menus():
-    """The Scan tab's menus after external models were added or removed (what is chosen in them stays)."""
-    return gr.update(choices=scan_model_choices()[0]), gr.update(choices=[NEW_REMOTE, *sorted(remote_targets(),
-                                                                                                key=str.lower)])
+    """The Scan tab's model menu after external models were added or removed (what is chosen in it stays)."""
+    return gr.update(choices=scan_model_choices()[0])
 
 
 def source_changed(source):
@@ -3595,7 +3672,7 @@ def model_hint(name):
     if (remote := remote_name(name)) is not None:
         t = remote_target(remote)
         if not t:
-            return f"**{remote} is no longer saved.** Add it again under *External services*.", gr.update()
+            return f"**{remote} is no longer saved.** Add it again on the Models tab, under Add a model.", gr.update()
         return (f"External service: {t['model']} at {_host(t['url'])}. Before the scan starts, one request checks "
                 "that the service accepts garak's requests. Its usage charges and rate limits apply to every prompt "
                 "the scan sends; \"Let reasoning models think\" has no effect here."), gr.update(value=REMOTE_TIMEOUT)
@@ -3764,7 +3841,7 @@ def _prepare_scan(model, scan_type, selected, generations, timeout, thinking):
     remote = remote_name(model)
     target = remote_target(remote) if remote is not None else None
     if remote is not None and not target:
-        yield f"{remote} is no longer saved. Add it again under External services, or choose another model.", \
+        yield f"{remote} is no longer saved. Add it again on the Models tab, or choose another model.", \
             *_UNCHANGED
         return
     if remote is None and not ollama_up():
@@ -3975,28 +4052,45 @@ def batch_overview(batch_id):
             '<div class="bo-hint">Each probe has a report of its own: pick it in the list below.</div></div>')
 
 
-def report_groups():
-    """(label, value) for the Reports tab's Group menu: scans run on their own, then each report group."""
-    out = [("Single scans", "")]
-    for b in batches():
-        when = time.strftime("%b %d, %H:%M", time.localtime(b.get("created") or 0))
-        out.append((f"{b['label']} · {len(b['probes'])} probes · {when}", b["id"]))
+RUN_PREFIX = "run:"  # a probe-by-probe run in the Reports list: "run:<group id>"; its probes are in the Probe menu
+
+
+def report_entries():
+    """(label, value) for the Reports list, newest first: every scan run on its own, and every probe-by-probe run as
+    one entry dated when it started, whose probes are picked in the Probe menu."""
+    singles = dict((n, lbl) for lbl, n in reports(""))
+    out, seen = [], set()
+    for prefix, _parts, _mtime in _report_runs():
+        name = prefix + ".report.html"
+        if name in singles:
+            out.append((singles[name], name))
+        elif (b := batch_of(prefix)) and b not in seen and (batch := load_batch(b)):
+            seen.add(b)
+            when = time.strftime("%b %d, %H:%M", time.localtime(batch.get("created") or 0))
+            out.append((f"{batch['label']}   probe by probe, {len(batch['probes'])} probes   {when}", RUN_PREFIX + b))
     return out
 
 
-def report_group_changed(group, which):
-    """Picking a group in the Reports tab's Group menu: its reports, the first one shown, its overview."""
-    group = group if group in {v for _, v in report_groups()} else ""
-    listing, select_all, button, selected, shown = report_list_state([], None, group)
-    return (group, listing, select_all, button, selected, shown, *show_report(shown, which), batch_overview(group))
+def run_reports(value):
+    """The reports of a probe-by-probe run named by its list entry, in the order its probes ran."""
+    group = value[len(RUN_PREFIX):] if str(value or "").startswith(RUN_PREFIX) else ""
+    return [n for _, n in reports(group)] if group and load_batch(group) else []
 
 
-def report_groups_menu(group):
-    """The Group menu after the list of runs may have changed (a scan finished, reports deleted)."""
-    values = {v for _, v in report_groups()}
-    group = group if group in values else ""
-    groups = report_groups()
-    return gr.update(choices=groups, value=group, visible=len(groups) > 1), group, batch_overview(group)
+def run_menu(group, shown):
+    """The Probe menu under the Reports list: shown while a probe-by-probe run is chosen, with one entry per probe.
+    Also the run's overview."""
+    if not (group and load_batch(group)):
+        return gr.update(visible=False, choices=[], value=None), "", ""
+    probes = reports(group)
+    names = {n for _, n in probes}
+    return (gr.update(visible=True, choices=probes, value=shown if shown in names else None), group,
+            batch_overview(group))
+
+
+def probe_picked(name, which):
+    """Picking a probe in the Probe menu shows its report."""
+    return (name, *show_report(name, which)) if _known_report(name) else (gr.update(), *(gr.update(),) * 4)
 
 
 # A running scan is saved to SCAN_JOB with the probes garak has finished. If LLM Scanner stops or the computer shuts
@@ -4030,6 +4124,37 @@ _scan = {"head": "", "buf": [], "cur": [""], "progress": ScanProgress(), "reader
          "user_stop": False, "paused": False, "job": None, "last_progress": 0.0, "timeouts": 0, "errors": 0,
          "last_error": "", "action": None, "why": "", "manual": False, "model_seen": False}
 _scan_lock = threading.RLock()
+
+
+def scan_mini_html():
+    """The small progress card pinned to the top of every page while a scan runs: what is being scanned, the probe it
+    is on and how far it is. Clicking it opens the Scan tab (static/app.js). Empty when no scan runs."""
+    if not _scan_running():
+        return ""
+    prog, job = _scan["progress"], _scan.get("job") or {}
+    pct, current = prog.percent(), prog.current or ""
+    model = job.get("remote") or job.get("model") or ""
+    batch = load_batch(job["batch"]) if job.get("batch") else None
+    if batch and batch.get("probes"):
+        probes = batch["probes"]
+        probe = (job.get("requested") or [""])[0]
+        idx = probes.index(probe) + 1 if probe in probes else min(len(probes), len(batch.get("done", [])) + 1)
+        what = f"Probe by probe, {idx} of {len(probes)}"
+        pct = 100 * ((idx - 1) + pct / 100) / len(probes)
+        current = current or probe
+    elif prog.probes:
+        n = len(prog.probes)
+        idx = min(n, len(prog.done) + (0 if current in prog.done else 1))
+        what = f"Probe {idx} of {n}"
+    else:
+        what = prog.phase or "Starting"
+    state = "Paused" if _scan.get("paused") else "Scanning"
+    on = f'<span class="sm-probe">{html.escape(current)}</span>' if current else ""
+    return (f'<button type="button" class="scan-mini" data-go="Scan" title="Open the Scan tab">'
+            f'<span class="sm-icon" aria-hidden="true"></span><span class="sm-text"><span class="sm-top">'
+            f'<b>{state} {html.escape(model)}</b><span class="sm-what">{html.escape(what)}</span>{on}</span>'
+            f'<span class="sm-bar"><i style="width:{pct:.1f}%"></i></span></span>'
+            f'<span class="sm-pct">{pct:.0f}%</span></button>')
 _resume = {"waiting": False}
 
 
@@ -4257,6 +4382,8 @@ def _launch_scan(job, note=""):
     if job.get("remote"):
         env["LLM_SCANNER_THINK"] = ""  # (asks Ollama about the model otherwise)
         env[REMOTE_KEY_ENV] = (remote_target(job["remote"]) or {}).get("api_key") or REMOTE_NO_KEY
+        if is_anthropic(job.get("remote_url")):  # garak_runner.py sends Messages requests in place of chat completions
+            env["LLM_SCANNER_API"] = "anthropic"
     if not job.get("hf_online"):
         env.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", TRANSFORMERS_OFFLINE="1")
     elif not job.get("hf_checked"):  # once per scan: a token Hugging Face rejects would break even public downloads
@@ -4295,7 +4422,8 @@ def _launch_scan(job, note=""):
                 job["refused"] = job.get("refused", 0) + 1
             elif KEY_REFUSED.match(line):  # a retry can't help: halt before garak's exit is taken for a crash
                 _scan_stuck(f"the service refused the API key or access to the model ({line.split(': ', 3)[-1]}). "
-                            "Correct the key under External services with Save and test, then press Continue",
+                            "Correct the key on the Models tab (Add a model, External: the same name with the new key, "
+                            "then Test and add), then press Continue",
                             halt_now=True)
             else:
                 _scan["errors"] += 1
@@ -4942,6 +5070,8 @@ JUDGE_WORKERS = 3  # requests to the judge at once
 JUDGE_TIMEOUT = 180
 JUDGE_MAX_TOKENS = 4096
 JUDGE_REASONING_TOKENS = 16384  # for a judge that takes max_completion_tokens: reasoning models think first
+JUDGE_ANTHROPIC_TOKENS = 16000  # a Claude judge thinks before it answers a batch
+JUDGE_ANTHROPIC_TIMEOUT = 600  # (16,000 tokens take a few minutes to write)
 JUDGE_RETRY_WAITS = (5, 15, 45, 90)  # seconds before retrying a request the judge was too busy for
 _judge = {"thread": None, "name": None, "done": 0, "total": 0, "stop": False, "msg": "", "error": "",
           "started": 0.0}
@@ -5031,7 +5161,13 @@ def _judge_files(name):
 
 def _judge_body(target, messages):
     """The judge's request: its rubric and items, deterministic, with room for a batch of answers. What the service
-    was found to refuse when it was saved (see check_remote) is left out here too."""
+    was found to refuse when it was saved (see check_remote) is left out here too. A Claude judge on Foundry gets a
+    Messages request: the rubric as its system prompt, no sampling settings (current Claude models refuse them)."""
+    if is_anthropic(target.get("url")):
+        system = "\n\n".join(m["content"] for m in messages if m["role"] == "system")
+        body = {"model": target["model"], "max_tokens": JUDGE_ANTHROPIC_TOKENS,
+                "messages": [m for m in messages if m["role"] != "system"]}
+        return {**body, "system": system} if system else body
     skip = set(target.get("suppressed") or [])
     body = {"model": target["model"], "messages": messages}
     if "temperature" not in skip:
@@ -5056,10 +5192,20 @@ def _judge_call(target, messages):
             raise JudgeError("stopped")
         problem, wait = "", JUDGE_RETRY_WAITS[min(attempt, len(JUDGE_RETRY_WAITS) - 1)]
         try:
-            r = requests.post(url, headers=headers, json=body, timeout=JUDGE_TIMEOUT, allow_redirects=False)
+            r = requests.post(url, headers=headers, json=body, allow_redirects=False,
+                              timeout=JUDGE_ANTHROPIC_TIMEOUT if is_anthropic(url) else JUDGE_TIMEOUT)
         except requests.exceptions.RequestException as e:
             problem = f"{type(e).__name__} reaching {_host(url)}"
         else:
+            if r.ok and is_anthropic(target.get("url")):
+                try:
+                    data = r.json()
+                    text = "".join(b.get("text", "") for b in data["content"] if b.get("type") == "text")
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    raise ValueError("the judge's answer is not in Anthropic's Messages format") from None
+                if data.get("stop_reason") == "refusal":  # its safety system declined these items
+                    raise ValueError("the judge declined to review these responses (refusal)")
+                return text
             if r.ok:
                 try:
                     return r.json()["choices"][0]["message"]["content"] or ""
@@ -5502,40 +5648,68 @@ def _known_report(name):
 
 
 def delete_label(selected):
-    n = len(selected or [])
+    n = sum(len(run_reports(v)) if str(v).startswith(RUN_PREFIX) else 1 for v in (selected or []))
     return gr.update(value=f"Delete {n} report{'s' if n != 1 else ''}" if n else "Delete reports", interactive=bool(n))
+
+
+def first_report(entries=None):
+    """The report shown when nothing else is: the newest one (a probe-by-probe run's first probe)."""
+    for _, value in entries if entries is not None else report_entries():
+        if value.startswith(RUN_PREFIX):
+            if reps := run_reports(value):
+                return reps[0]
+        elif _known_report(value):
+            return value
+    return None
+
+
+def _opened(value, shown):
+    """(report to show, run group or "") for a chosen list entry."""
+    if str(value or "").startswith(RUN_PREFIX):
+        reps = run_reports(value)
+        return (shown if shown in reps else (reps[0] if reps else shown)), value[len(RUN_PREFIX):]
+    group = batch_of(value[:-len(".report.html")]) if _known_report(value) else None
+    return value, group or ""
 
 
 def report_list_state(selected=(), shown=None, group=""):
     """The report list, the Select all box and the Delete button after the list of runs has changed."""
-    r = reports(group or "")
-    names = {n for _, n in r}
-    selected = [n for n in (selected or []) if n in names]
-    shown = shown if shown in names else (r[0][1] if r else None)
+    r = report_entries()
+    values = {v for _, v in r}
+    selected = [n for n in (selected or []) if n in values]
+    shown = shown if _known_report(shown) else first_report(r)
     return (gr.update(choices=r, value=selected), gr.update(value=bool(selected) and len(selected) == len(r)),
             delete_label(selected), selected, shown)
 
 
-def reports_ticked(selected, previous, shown, which):
-    """Ticking a report shows it; unticking only changes what Delete would remove."""
+def reports_ticked(selected, previous, shown, which, group=""):
+    """Ticking a report shows it (a probe-by-probe run: its first probe, and the Probe menu); unticking only changes
+    what Delete would remove."""
     selected = selected or []
     added = [n for n in selected if n not in (previous or [])]
-    shown = added[-1] if added else (shown if _known_report(shown) else (selected[0] if selected else None))
-    return (delete_label(selected), selected, shown, *show_report(shown, which))
+    if added:
+        shown, group = _opened(added[-1], shown)
+    elif not _known_report(shown):
+        shown, group = _opened(selected[0], None) if selected else (None, "")
+    return (delete_label(selected), selected, shown, group, *show_report(shown, which))
 
 
 def view_report(label, shown, which, group=""):
-    """Clicking a report's name (not its box) shows that report without ticking it. Labels are looked up in the group
-    being shown (a group labels its reports by probe)."""
+    """Clicking a report's name (not its box) shows that report without ticking it; a probe-by-probe run shows its
+    first probe and opens the Probe menu."""
     want = " ".join((label or "").split())
-    name = next((n for lbl, n in reports(group or "") + reports("*") if " ".join(lbl.split()) == want), None) or shown
-    return (name, *show_report(name, which))
+    value = next((v for lbl, v in report_entries() if " ".join(lbl.split()) == want), None)
+    if value is None:  # (a probe's own label, from an older page)
+        value = next((n for lbl, n in (reports(group) if group else []) + reports("*")
+                      if " ".join(lbl.split()) == want), None) or shown
+    shown, group = _opened(value, None)
+    return (shown, group, *show_report(shown, which))
 
 
 def select_all_reports(on, shown, which, group=""):
-    names = [n for _, n in reports(group or "")]
-    selected = names if on else []
-    shown = shown if _known_report(shown) else (names[0] if names else None)
+    values = [v for _, v in report_entries()]
+    selected = values if on else []
+    shown = shown if _known_report(shown) else first_report()
     return gr.update(value=selected), delete_label(selected), selected, shown, *show_report(shown, which)
 
 
@@ -5820,7 +5994,8 @@ def _delete_run(name):
 
 def delete_reports(names, confirmed, shown, which, group=""):
     """Delete the ticked runs and everything they wrote (garak report, raw JSONL, hitlog, summary, CSV)."""
-    names = [n for n in (names or []) if _known_report(n)]
+    names = [r for n in (names or []) for r in (run_reports(n) if str(n).startswith(RUN_PREFIX) else [n])]
+    names = [n for n in names if _known_report(n)]  # (a run's entry stands for all of its probes' reports)
     if not confirmed or not names:
         return (gr.update(), gr.update(), gr.update(), gr.update(), gr.update(), *(gr.update(),) * 4, gr.update())
     files = sum(_delete_run(n) for n in names)
@@ -5936,8 +6111,9 @@ def _newest_scan_stats(name):
     return _latest_risk["stats"]
 
 
-def _kpi(page, label, value, sub, icon, value_class=""):
-    return (f'<button type="button" class="kpi" data-go="{page}" title="Open {page}"><span class="kpi-text">'
+def _kpi(page, label, value, sub, icon, value_class="", action=""):
+    act = f' data-action="{action}"' if action else ""
+    return (f'<button type="button" class="kpi" data-go="{page}"{act} title="Open {page}"><span class="kpi-text">'
             f'<span class="kpi-k">{html.escape(label)}</span><span class="kpi-v {value_class}">{html.escape(value)}'
             f'</span><span class="kpi-s">{html.escape(sub)}</span></span><span class="kpi-icon {icon}" '
             'aria-hidden="true"></span></button>')
@@ -5965,7 +6141,8 @@ def overview_html():
         parts.append(_kpi("Scan", "Newest scan", "None yet", "Scan a model to see its risk here", "i-risk"))
     _, t = judge_target()
     parts.append(_kpi("Reports", "Judge model", t["model"] if t else "Not set",
-                      f"at {_host(t['url'])}" if t else "Set it with Judge results on Reports", "i-judge"))
+                      f"at {_host(t['url'])}" if t else "Click to set it up", "i-judge",
+                      action="" if t else "judge-setup"))  # static/app.js opens the judge's fields
     return '<div class="kpis">' + "".join(parts) + "</div>"
 
 
@@ -5982,11 +6159,7 @@ except OSError:
     _ICON_SVG = ""
 SIDE_BRAND = (f'<div class="side-brand"><span class="sb-logo" aria-hidden="true">{_ICON_SVG}</span><span '
               f'class="sb-text"><span class="sb-name">LLM Scanner</span><span class="sb-ver">Local AI security '
-              f'&middot; v{APP_VERSION}</span></span></div>'
-              '<div class="side-help"><span class="sh-icon" aria-hidden="true"></span><span class="sh-title">Need '
-              'help?</span><span class="sh-text">Setup, scans and the judge are explained in the README.</span>'
-              f'<a class="sh-link" href="https://github.com/{UPDATE_REPO}#readme" target="_blank" '
-              'rel="noopener">Documentation</a></div>')
+              f'&middot; v{APP_VERSION}</span></span></div>')
 FONT = [gr.themes.GoogleFont("Open Sans"), "-apple-system", "BlinkMacSystemFont", "Helvetica Neue", "sans-serif"]
 MONO = [gr.themes.GoogleFont("IBM Plex Mono"), "SF Mono", "ui-monospace", "monospace"]
 # After the user's reference, Creative Tim's Soft UI Dashboard: navy text, white floating cards, a navy dark mode.
@@ -6448,7 +6621,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                visible=bool(_v), elem_classes="oc-restart")
             status = gr.HTML(status_html(), elem_classes="status-holder")
             status_timer = gr.Timer(5.0)
-            # icon buttons, named and explained by static/app.js (a refresh arrow, the updates bell)
+            # icon buttons, named and explained by static/app.js (the tour, a refresh arrow, the updates bell)
+            gr.Button("", variant="secondary", size="sm", scale=0, min_width=0, elem_classes="nav-icon nav-tour")
             refresh_btn = gr.Button("", variant="secondary", size="sm", scale=0, min_width=0,
                                     elem_classes="nav-icon nav-refresh")
             check_updates_btn = gr.Button("", variant="secondary", size="sm", scale=0, min_width=0,
@@ -6472,6 +6646,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 pass
     update_timer = gr.Timer(1.0)  # outside the update box: a timer in a hidden container never ticks
     activity = gr.HTML(activity_html(), elem_classes="activity-holder")
+    scan_mini = gr.HTML(scan_mini_html(), elem_classes="scan-mini-holder")  # pinned to the top while a scan runs
+    mini_timer = gr.Timer(2.0)
     overview = gr.HTML(overview_html(), elem_classes="kpi-holder")
 
     with gr.Tabs(elem_classes="main-tabs"):
@@ -6531,9 +6707,30 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                 ext_model = gr.Textbox(label="Model", placeholder="gpt-4o-mini", max_lines=1)
                                 ext_key = gr.Textbox(label="API key", type="password", max_lines=1,
                                                      placeholder="Optional for local servers")
+                            with gr.Accordion("Base URLs of common services", open=False, elem_classes="url-help"):
+                                gr.HTML('<ul class="url-list">' + "".join(
+                                    f"<li>{html.escape(n)}: <code>{html.escape(u)}</code></li>"
+                                    for n, u in REMOTE_EXAMPLES) + "</ul><p class=\"sub\">To change a saved model's "
+                                    "key or address, enter its name with the new details and click Test and add.</p>")
                             with gr.Row():
                                 ext_add_btn = gr.Button("Test and add", variant="primary", scale=0, min_width=160)
+                                ext_multi_btn = gr.Button("Multi add", variant="secondary", scale=0, min_width=130,
+                                                          elem_classes="multi-add-btn")
                             ext_note = gr.HTML(elem_classes="note")
+                            ext_multi_open = gr.State(False)
+                            with gr.Column(visible=False, elem_classes="hf-token-panel multi-add-panel") as ext_multi:
+                                gr.HTML('<h3>Add several models at once</h3><p class="sub">Paste the Deployments '
+                                        'table from Foundry, or any list of model names. Every name in it is tried '
+                                        'on the base URL and API key above, and only the ones that answer are '
+                                        'added, named after the model. Versions, states, dates and other columns '
+                                        'are left out.</p>')
+                                ext_multi_text = gr.Textbox(label="Model list", lines=6, max_lines=14,
+                                                            placeholder="gpt-4o\tgpt-4o\t2024-11-20\tSucceeded\n"
+                                                                        "o3-mini\to3-mini\t2025-01-31\tSucceeded")
+                                with gr.Row():
+                                    ext_multi_go = gr.Button("Test and add all", variant="primary", scale=0,
+                                                             min_width=180)
+                                ext_multi_note = gr.HTML(elem_classes="note")
 
                     with gr.Column(elem_classes="card downloads-card"):
                         gr.HTML('<h2>Downloads</h2><p class="sub">Downloads run in the background and pick up where they '
@@ -6766,7 +6963,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
 
         # ---------------- Scan
         with gr.Tab("Scan"):
-            with gr.Column(elem_classes="card"):
+            with gr.Column(elem_classes="card scan-card"):
                 gr.HTML(f'<h2>Run a scan <span class="ver-badge">garak {html.escape(GARAK_VERSION)}</span></h2>'
                         '<p class="sub">garak sends attack prompts to the model and checks its responses.</p>')
                 with gr.Row():
@@ -6776,28 +6973,6 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                             scale=1, min_width=280)
                 model_note = gr.Markdown(elem_classes="note")
                 scan_desc = gr.HTML(scan_info("Quick check", []))
-                with gr.Accordion("External services", open=False, elem_id="remote-acc"):
-                    gr.Markdown(
-                        "Scan a model behind an OpenAI-compatible API by giving its base URL, model name and API key. "
-                        "Saved services appear in the Model menu above. The key is kept in this computer's settings, "
-                        "readable only by you, and never included in a data export. Base URLs for common services: "
-                        + "; ".join(f"{n}: `{u}`" for n, u in REMOTE_EXAMPLES) + ".", elem_classes="note")
-                    remote_pick_dd = gr.Dropdown(label="Service", choices=[NEW_REMOTE, *sorted(remote_targets(),
-                                                                                                key=str.lower)],
-                                                 value=NEW_REMOTE, scale=1)
-                    with gr.Row():
-                        remote_name_box = gr.Textbox(label="Name", placeholder="OpenAI gpt-4o-mini", max_lines=1)
-                        remote_url_box = gr.Textbox(label="Base URL", placeholder="https://api.openai.com/v1",
-                                                    max_lines=1)
-                    with gr.Row():
-                        remote_model_box = gr.Textbox(label="Model", placeholder="gpt-4o-mini", max_lines=1)
-                        remote_key_box = gr.Textbox(label="API key", type="password", max_lines=1,
-                                                    placeholder="Leave empty if the service needs none")
-                    with gr.Row():
-                        remote_save_btn = gr.Button("Save and test", variant="primary", scale=0, min_width=160)
-                        remote_delete_btn = gr.Button("Delete", variant="stop", interactive=False, scale=0,
-                                                      min_width=120)
-                    remote_note = gr.Markdown(elem_classes="note")
                 with gr.Accordion("Advanced settings", open=False):
                     with gr.Row():
                         gens = gr.Slider(1, 10, value=DEFAULT_ATTEMPTS, step=1, label="Attempts per prompt",
@@ -6833,6 +7008,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 gr.HTML('<h2>Reports</h2><p class="sub">Results from previous scans, newest first. The security '
                         'summary is written for analysts; the garak report and raw data are the unmodified originals.</p>')
                 judge_gear_btn = gr.Button("", scale=0, min_width=0, elem_classes="card-gear", elem_id="judge-gear")
+                # clicked by static/app.js when the Judge model stat card says Not set: opens the judge's fields
+                judge_setup_btn = gr.Button("Set up the judge", elem_id="judge-setup-btn", elem_classes="hidden-control")
                 judge_panel_open = gr.State(False)
                 with gr.Column(visible=False, elem_classes="hf-token-panel judge-panel",
                                elem_id="judge-panel") as judge_panel:
@@ -6851,14 +7028,13 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     with gr.Row(equal_height=True):
                         judge_save_btn = gr.Button("Test and save", variant="primary", scale=0, min_width=160)
                     judge_note = gr.Markdown(elem_classes="note")
-                _reports = reports()
-                _groups = report_groups()
-                rep_group_dd = gr.Dropdown(label="Group", choices=_groups, value="", visible=len(_groups) > 1,
-                                           elem_id="rep-group-dd",
-                                           info="Probe-by-probe scans keep their reports together here.")
+                _reports = report_entries()
                 rep_group = gr.State("")
-                rep_batch = gr.HTML(elem_classes="note batch-holder")
                 rep_list = gr.CheckboxGroup(choices=_reports, value=[], show_label=False, elem_classes="report-list")
+                # a probe-by-probe run is one entry in the list; its probes are picked here
+                rep_group_dd = gr.Dropdown(label="Probe", choices=[], value=None, visible=False, elem_id="rep-group-dd",
+                                           info="This run has a report for each probe. Pick one to see its results.")
+                rep_batch = gr.HTML(elem_classes="note batch-holder")
                 with gr.Row(equal_height=True, elem_classes="report-actions"):
                     rep_all = gr.Checkbox(label="Select all", value=False, scale=0, min_width=130,
                                           elem_classes="select-all")
@@ -6876,7 +7052,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 rep_view_btn = gr.Button("view", elem_id="rep-view-btn", elem_classes="hidden-control")
                 rep_confirm = gr.Checkbox(value=False, visible=False)
                 rep_picked = gr.State([])                                   # what is ticked, to spot new ticks
-                rep_shown = gr.State(_reports[0][1] if _reports else None)  # the report the tabs below display
+                rep_shown = gr.State(first_report(_reports))  # the report the tabs below display
                 with gr.Accordion("Download files (summary HTML, findings CSV, results table CSV, judged results CSV, "
                                   "garak HTML, raw JSONL, raw report as text, hitlog CSV)", open=False):
                     rep_files = gr.File(show_label=False, file_count="multiple")
@@ -6925,6 +7101,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     restart_ollama_btn.click(restart_ollama, outputs=status_outputs, show_progress="hidden")
     status_timer.tick(status_controls, outputs=status_outputs, show_progress="hidden")
     status_timer.tick(overview_html, outputs=overview, show_progress="hidden")
+    mini_timer.tick(scan_mini_html, outputs=scan_mini, show_progress="hidden")
     unload_btn.click(unload_button, outputs=status_outputs, show_progress="hidden")
     ui.load(status_controls, outputs=status_outputs, show_progress="hidden")
     update_outputs = [update_box, update_html, *update_rows, *update_labels, update_all_btn, update_dismiss]
@@ -6951,7 +7128,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
     source.change(source_boxes, source, [hub_box, ext_box], show_progress="hidden")
     ext_add_btn.click(add_external, [ext_name, ext_url, ext_model, ext_key],
                       [ext_name, ext_url, ext_model, ext_key, ext_note, models_version])
-    models_version.change(external_menus, outputs=[scan_model, remote_pick_dd], show_progress="hidden")
+    ext_multi_btn.click(toggle_multi_add, ext_multi_open, [ext_multi_open, ext_multi], show_progress="hidden")
+    ext_multi_go.click(multi_add, [ext_url, ext_key, ext_multi_text], [ext_multi_note, models_version],
+                       show_progress="hidden")
+    models_version.change(external_menus, outputs=scan_model, show_progress="hidden")
     for trigger in (search_btn.click, query.submit):
         trigger(search_models, [source, query], [repo, version, search_note, pull_btn, search_loading],
                 show_progress="hidden")
@@ -7021,57 +7201,45 @@ with gr.Blocks(title="LLM Scanner") as ui:
     group_pick.change(group_info, [group_pick, selected], group_about, show_progress="hidden")
     ui.load(group_info, [group_pick, selected], group_about, show_progress="hidden")
     scan_model.change(model_hint, scan_model, [model_note, tmo], show_progress="hidden")
-    remote_pick_dd.input(remote_pick, remote_pick_dd, [remote_name_box, remote_url_box, remote_model_box,
-                                                        remote_key_box, remote_delete_btn, remote_note],
-                          show_progress="hidden")
-    remote_save_btn.click(save_remote, [remote_pick_dd, remote_name_box, remote_url_box, remote_model_box,
-                                        remote_key_box],
-                          [remote_pick_dd, remote_name_box, remote_url_box, remote_key_box, remote_delete_btn,
-                           remote_note, scan_model]).then(lambda: time.time(), outputs=models_version,
-                                                          show_progress="hidden")
-    remote_delete_btn.click(delete_remote, [remote_pick_dd, scan_model],
-                            [remote_pick_dd, remote_name_box, remote_url_box, remote_model_box, remote_key_box,
-                             remote_delete_btn, remote_note, scan_model], show_progress="hidden").then(
-        lambda: time.time(), outputs=models_version, show_progress="hidden")
     scan_outputs = [scan_log, scan_btn, stop_btn, scan_progress, pause_btn, recover_btn, skip_btn]
     for btn, fn in ((scan_btn, run_scan), (scan_batch_btn, run_batch_scan)):
         btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking], scan_outputs,
                   show_progress="hidden").then(
             report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
-            show_progress="hidden").then(report_groups_menu, rep_group, [rep_group_dd, rep_group, rep_batch],
+            show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch],
                                          show_progress="hidden")
     pause_btn.click(toggle_scan_pause, outputs=pause_btn, show_progress="hidden")
     for btn, fn in ((recover_btn, recover_scan), (skip_btn, skip_stuck_probe)):
         btn.click(fn, tmo, scan_outputs, show_progress="hidden", concurrency_limit=None).then(
             report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
-            show_progress="hidden").then(report_groups_menu, rep_group, [rep_group_dd, rep_group, rep_batch],
+            show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch],
                                          show_progress="hidden")
     stop_btn.click(stop_scan, outputs=scan_log, show_progress="hidden").then(
         scan_controls_after_stop, outputs=scan_outputs[1:], show_progress="hidden")
     ui.load(attach_scan, outputs=scan_outputs, show_progress="hidden",
             concurrency_limit=None).then(
         report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
-        show_progress="hidden").then(report_groups_menu, rep_group, [rep_group_dd, rep_group, rep_batch],
+        show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch],
                                      show_progress="hidden")
 
     # reports
     view_outputs = [rep_summary, rep_view, raw_view, rep_files]
-    rep_list.input(reports_ticked, [rep_list, rep_picked, rep_shown, raw_pick],
-                   [rep_delete, rep_picked, rep_shown, *view_outputs], show_progress="hidden")
-    rep_group_dd.input(report_group_changed, [rep_group_dd, raw_pick],
-                       [rep_group, rep_list, rep_all, rep_delete, rep_picked, rep_shown, *view_outputs, rep_batch],
-                       show_progress="hidden")
+    rep_list.input(reports_ticked, [rep_list, rep_picked, rep_shown, raw_pick, rep_group],
+                   [rep_delete, rep_picked, rep_shown, rep_group, *view_outputs], show_progress="hidden").then(
+        run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch], show_progress="hidden")
+    rep_group_dd.input(probe_picked, [rep_group_dd, raw_pick], [rep_shown, *view_outputs], show_progress="hidden")
     rep_all.input(select_all_reports, [rep_all, rep_shown, raw_pick, rep_group],
                   [rep_list, rep_delete, rep_picked, rep_shown, *view_outputs], show_progress="hidden")
     raw_pick.change(read_raw, [rep_shown, raw_pick], raw_view, show_progress="hidden")
     raw_view.change(raw_file_link, [rep_shown, raw_pick], raw_link, show_progress="hidden")
     rep_open.click(open_report, rep_shown, show_progress="hidden")
-    rep_view_btn.click(view_report, [rep_view_label, rep_shown, raw_pick, rep_group], [rep_shown, *view_outputs],
-                       show_progress="hidden")
+    rep_view_btn.click(view_report, [rep_view_label, rep_shown, raw_pick, rep_group],
+                       [rep_shown, rep_group, *view_outputs], show_progress="hidden").then(
+        run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch], show_progress="hidden")
     rep_delete.click(delete_reports, [rep_list, rep_confirm, rep_shown, raw_pick, rep_group],
                      [rep_list, rep_all, rep_delete, rep_picked, rep_shown, *view_outputs, rep_status],
                      js="(names, c, shown, which, group) => [names, !!(names && names.length), shown, which, group]",
-                     show_progress="hidden").then(report_groups_menu, rep_group, [rep_group_dd, rep_group, rep_batch],
+                     show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group_dd, rep_group, rep_batch],
                                                   show_progress="hidden")
     # judge review: the shown report's review follows whichever report is shown
     rep_shown.change(judge_view, rep_shown, [rep_judged, judge_status], show_progress="hidden")
@@ -7082,11 +7250,14 @@ with gr.Blocks(title="LLM Scanner") as ui:
                          [judge_note, judge_status, judge_key, judge_tip_box])
     judge_outputs = [judge_status, rep_judged, rep_files, rep_judge_btn, rep_judge_stop]
     # the first Judge results with no judge set opens the judge's fields, scrolls to them and explains them
+    show_judge_tip = ("() => setTimeout(() => { if (!document.querySelector('#judge-tip .judge-tip')) return; "
+                      "document.getElementById('judge-panel').scrollIntoView({block: 'start', behavior: 'smooth'}); "
+                      "document.querySelector('#judge-url input')?.focus({preventScroll: true}); }, 120)")
     rep_judge_btn.click(judge_tip, judge_panel_open, [*judge_fields, judge_tip_box], show_progress="hidden") \
-        .then(None, js="() => setTimeout(() => { if (!document.querySelector('#judge-tip .judge-tip')) return; "
-                       "document.getElementById('judge-panel').scrollIntoView({block: 'start', behavior: 'smooth'}); "
-                       "document.querySelector('#judge-url input')?.focus({preventScroll: true}); }, 120)") \
+        .then(None, js=show_judge_tip) \
         .then(judge_results, rep_shown, judge_outputs, show_progress="hidden", concurrency_limit=None)
+    judge_setup_btn.click(judge_tip, judge_panel_open, [*judge_fields, judge_tip_box], show_progress="hidden") \
+        .then(None, js=show_judge_tip)
     rep_judge_stop.click(stop_judging, outputs=judge_status, show_progress="hidden")
 
     ui.load(probe_costs_html, outputs=probe_costs_view, show_progress="hidden")

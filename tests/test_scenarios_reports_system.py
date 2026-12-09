@@ -171,7 +171,7 @@ class ReportTicking(RunsTest):
     def test_ticking_several_at_once_shows_the_last_one_added(self):
         a = self.make_run("a_20260917-100000", mtime=1_000_000)
         b = self.make_run("b_20260917-100000", mtime=2_000_000)
-        button, picked, shown, summary, garak_view, raw, files = app.reports_ticked([a, b], [], None, JSONL_PICK)
+        button, picked, shown, group, summary, garak_view, raw, files = app.reports_ticked([a, b], [], None, JSONL_PICK)
         self.assertEqual((picked, shown), ([a, b], b))
         self.assertEqual(button["value"], "Delete 2 reports")
         self.assertIn(str(self.runs / "b_20260917-100000.analyst.html"), files)
@@ -184,7 +184,7 @@ class ReportTicking(RunsTest):
 
     def test_nothing_ticked_and_an_unknown_shown_report_empties_the_viewer(self):
         a = self.make_run("a_20260917-100000")
-        button, picked, shown, summary, garak_view, raw, files = app.reports_ticked(None, [a], "gone.report.html",
+        button, picked, shown, group, summary, garak_view, raw, files = app.reports_ticked(None, [a], "gone.report.html",
                                                                                      JSONL_PICK)
         self.assertEqual((picked, shown, files), ([], None, None))
         self.assertIn("No reports yet", summary)
@@ -194,7 +194,7 @@ class ReportTicking(RunsTest):
         a = self.make_run("a_20260917-100000", mtime=1_000_000)
         b = self.make_run("b_20260917-100000", mtime=2_000_000)
         label = next(lbl for lbl, n in app.reports() if n == a)
-        name, summary, garak_view, raw, files = app.view_report("  " + " ".join(label.split()) + " ", b, JSONL_PICK)
+        name, group, summary, garak_view, raw, files = app.view_report("  " + " ".join(label.split()) + " ", b, JSONL_PICK)
         self.assertEqual(name, a)
         self.assertIn("LLM security assessment", summary)
 

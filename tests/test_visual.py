@@ -34,6 +34,7 @@ TABS = ["Models", "Images", "Probes", "Scan", "Reports", "Red team tools"]
 VIEWPORTS = {"desktop": (1920, 1080), "laptop": (1366, 768), "small": (1024, 768), "narrow": (820, 1000)}
 SCHEMES = ["dark", "light"]
 SHOTS = os.environ.get("LLM_SCANNER_SHOTS")
+TOUR_SEEN = "localStorage.setItem('llm-scanner-tour', 'done')"  # the first-run tour would cover the page
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
                     "1f15c4890000000d4944415478da6364f8ffbf1e000502027fa1d5b40000000049454e44ae426082")
 
@@ -277,6 +278,7 @@ class AppInBrowser(unittest.TestCase):
         if key not in self.pages:
             w, h = VIEWPORTS[viewport]
             ctx = self.browser.new_context(viewport={"width": w, "height": h}, color_scheme=scheme)
+            ctx.add_init_script(TOUR_SEEN)
             page = ctx.new_page()
             page.goto(self.url)
             page.wait_for_selector("button[role=tab]", timeout=60000)
@@ -329,9 +331,11 @@ for _tab in TABS:
 class Interactions(AppInBrowser):
     """States that only appear after doing something: panels, menus, hovers, replies and confirmations."""
 
-    def fresh(self, scheme="dark", viewport="laptop"):
+    def fresh(self, scheme="dark", viewport="laptop", tour=False):
         w, h = VIEWPORTS[viewport]
         ctx = self.browser.new_context(viewport={"width": w, "height": h}, color_scheme=scheme)
+        if not tour:
+            ctx.add_init_script(TOUR_SEEN)
         self.addCleanup(ctx.close)
         page = ctx.new_page()
         page.goto(self.url)

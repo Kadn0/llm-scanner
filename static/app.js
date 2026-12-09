@@ -64,14 +64,21 @@
   new MutationObserver(showPageName).observe(document.body, {subtree: true, attributes: true, attributeFilter: ['aria-selected']});
   showPageName();
   document.addEventListener('click', (e) => {
-    const card = e.target.closest('.kpi[data-go]');
+    const card = e.target.closest('.kpi[data-go], .scan-mini[data-go]');
     if (!card) return;
     const tab = mainTabs().find((b) => b.textContent.trim() === card.dataset.go);
-    if (tab) { tab.click(); window.scrollTo({top: 0, behavior: 'smooth'}); }
+    if (!tab) return;
+    tab.click();
+    if (card.dataset.action === 'judge-setup') {  // no judge yet: open its fields on the Reports card
+      setTimeout(() => document.getElementById('judge-setup-btn')?.click(), 250);
+    } else {
+      window.scrollTo({top: 0, behavior: 'smooth'});
+    }
   });
 
   // The top bar's icon buttons: their names (read out, and shown on hover).
-  const ICON_NAMES = {'nav-refresh': 'Refresh models, reports and status', 'nav-updates': 'Check for updates'};
+  const ICON_NAMES = {'nav-refresh': 'Refresh models, reports and status', 'nav-updates': 'Check for updates',
+                      'nav-tour': 'Show the tour of LLM Scanner'};
   const nameIconButtons = () => {
     for (const [cls, label] of Object.entries(ICON_NAMES)) {
       document.querySelectorAll(`button.${cls}`).forEach((b) => {
@@ -81,6 +88,107 @@
   };
   nameIconButtons();
 
+  // The tour: shown once, the first time LLM Scanner opens in this browser, and again from the ? button in the top
+  // bar. Each step lights up one part of the page and says what it is for.
+  const TOUR_KEY = 'llm-scanner-tour';
+  const TOUR = [
+    {title: 'Welcome to LLM Scanner', text: 'It runs AI models on this computer and tests them for security problems with garak. This tour shows where everything is; it takes about a minute.'},
+    {sel: '.main-tabs > .tab-wrapper > [role="tablist"]', page: 'Models', title: 'The pages',
+     text: 'Models is where you add models, chat with them and make images. Probes, Scan and Reports are for testing a model and reading the results. Red team tools runs promptfoo for more testing.'},
+    {sel: '.add-model-card', page: 'Models', title: 'Add a model',
+     text: 'Download a model from Hugging Face or Ollama to run it here, or add one by its API under External. Multi add takes a whole list at once, such as the Deployments table from Foundry.'},
+    {sel: '.chat-card', page: 'Models', title: 'Chat and images',
+     text: 'Talk to a model you installed, or switch to Image to generate pictures. Your chats and images are kept on the left.'},
+    {sel: '.top-row > .statusrow', page: 'Models', title: 'Status and settings',
+     text: 'Ollama, the graphics card and memory at a glance. The buttons replay this tour, refresh everything, check for updates and switch between light and dark.'},
+    {sel: '.kpis', page: 'Models', title: 'At a glance',
+     text: 'How many models you have, your reports, how the newest scan went and which judge is set. Click a card to open its page.'},
+    {sel: '.scan-card', page: 'Scan', title: 'Run a scan',
+     text: 'Pick a model and a scan type, then Start scan. Scan probe by probe gives each probe a report of its own. Scans keep going in the background.'},
+    {sel: '.reports-card', page: 'Reports', title: 'Read the results',
+     text: 'Every scan is listed here with a security summary. Judge results has a second model check what garak flagged and drop its false alarms; set the judge once with the gear.'},
+    {sel: 'button.nav-tour', page: 'Models', title: 'That is it',
+     text: 'Run this tour again any time with this button.'},
+  ];
+  let tourAt = -1;
+  const tourEls = {};
+  const closeTour = (done) => {
+    tourAt = -1;
+    Object.values(tourEls).forEach((el) => el.remove());
+    if (done) localStorage.setItem(TOUR_KEY, 'done');
+  };
+  const placeTour = () => {
+    if (tourAt < 0) return;
+    const step = TOUR[tourAt];
+    const target = step.sel && [...document.querySelectorAll(step.sel)].find((el) => el.offsetParent || el.getClientRects().length);
+    const {spot, card} = tourEls;
+    const pad = 8;
+    if (target) {
+      const r = target.getBoundingClientRect();
+      Object.assign(spot.style, {display: 'block', left: `${r.left - pad}px`, top: `${r.top - pad}px`,
+                                 width: `${r.width + 2 * pad}px`, height: `${r.height + 2 * pad}px`});
+      spot.classList.remove('center');
+      const cw = card.offsetWidth, ch = card.offsetHeight;
+      let left = r.right + 20, top = r.top;  // beside the part, else below it, else above it
+      if (left + cw > innerWidth - 16) { left = Math.min(r.left, innerWidth - cw - 16); top = r.bottom + 20; }
+      if (top + ch > innerHeight - 16) top = Math.max(16, r.top - ch - 20);
+      card.style.left = `${Math.max(16, left)}px`;
+      card.style.top = `${Math.max(16, Math.min(top, innerHeight - ch - 16))}px`;
+    } else {
+      spot.style.display = 'block';
+      spot.classList.add('center');
+      Object.assign(spot.style, {left: '50%', top: '50%', width: '0px', height: '0px'});
+      card.style.left = `${(innerWidth - card.offsetWidth) / 2}px`;
+      card.style.top = `${(innerHeight - card.offsetHeight) / 2}px`;
+    }
+  };
+  const showStep = (i) => {
+    tourAt = i;
+    const step = TOUR[i];
+    const {card} = tourEls;
+    card.querySelector('.tour-count').textContent = `${i + 1} of ${TOUR.length}`;
+    card.querySelector('h3').textContent = step.title;
+    card.querySelector('p').textContent = step.text;
+    card.querySelector('.tour-back').style.visibility = i ? 'visible' : 'hidden';
+    card.querySelector('.tour-next').textContent = i === TOUR.length - 1 ? 'Done' : 'Next';
+    const tab = step.page && mainTabs().find((b) => b.textContent.trim() === step.page);
+    if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();
+    setTimeout(() => {
+      const target = step.sel && document.querySelector(step.sel);
+      if (target) target.scrollIntoView({block: 'center', behavior: 'instant'});
+      placeTour();
+      card.querySelector('.tour-next').focus({preventScroll: true});
+    }, tab ? 450 : 60);
+  };
+  const startTour = () => {
+    closeTour(false);
+    const spot = document.createElement('div');
+    spot.className = 'tour-spot';
+    const card = document.createElement('div');
+    card.className = 'tour-card';
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-label', 'Tour of LLM Scanner');
+    card.innerHTML = '<span class="tour-count"></span><h3></h3><p></p><div class="tour-actions">'
+      + '<button type="button" class="tour-skip">Skip tour</button><span class="tour-gap"></span>'
+      + '<button type="button" class="tour-back">Back</button><button type="button" class="tour-next">Next</button></div>';
+    document.body.append(spot, card);
+    Object.assign(tourEls, {spot, card});
+    card.querySelector('.tour-skip').addEventListener('click', () => closeTour(true));
+    card.querySelector('.tour-back').addEventListener('click', () => showStep(Math.max(0, tourAt - 1)));
+    card.querySelector('.tour-next').addEventListener('click', () => (tourAt >= TOUR.length - 1 ? closeTour(true) : showStep(tourAt + 1)));
+    showStep(0);
+  };
+  document.addEventListener('keydown', (e) => {
+    if (tourAt < 0) return;
+    if (e.key === 'Escape') closeTour(true);
+    else if (e.key === 'ArrowRight') tourEls.card.querySelector('.tour-next').click();
+    else if (e.key === 'ArrowLeft' && tourAt > 0) showStep(tourAt - 1);
+  });
+  window.addEventListener('resize', placeTour);
+  window.addEventListener('scroll', placeTour, true);
+  document.addEventListener('click', (e) => { if (e.target.closest('button.nav-tour')) startTour(); });
+  if (localStorage.getItem(TOUR_KEY) !== 'done') setTimeout(startTour, 1500);
+
   // Section headings in the sidebar, above the page they start (only while the pages are a sidebar).
   const NAV_SECTIONS = {'Probes': 'Security testing', 'Red team tools': 'Tools'};
   const placeSections = () => {
@@ -88,6 +196,9 @@
     if (!list) return;
     const asSidebar = getComputedStyle(list).position === 'fixed';
     for (const tab of mainTabs()) {
+      // the page's name as an attribute: static/style.css gives each page its icon by it
+      const page = tab.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      if (tab.dataset.page !== page) tab.dataset.page = page;
       const title = NAV_SECTIONS[tab.textContent.trim()];
       if (!title) continue;
       let head = list.querySelector(`:scope > .nav-section[data-for="${title}"]`);
@@ -100,7 +211,7 @@
         list.prepend(head);
       }
       head.hidden = !asSidebar;
-      if (asSidebar) head.style.transform = `translate(${tab.offsetLeft + 10}px, ${tab.offsetTop - 26}px)`;
+      if (asSidebar) head.style.transform = `translate(${tab.offsetLeft + 12}px, ${tab.offsetTop - 30}px)`;
     }
   };
   placeSections();
