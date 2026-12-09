@@ -107,9 +107,11 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   and `XDG_DATA_HOME` set so garak's runs folder is `LLM_SCANNER_GARAK_RUNS`.
 - garak (0.17 and 0.18) exits 0 when an OpenAI-compatible service refuses the key; `garak_runner.py` exits 3 instead.
 - Claude on Foundry has no chat completions route: a base URL ending in `/anthropic` gets Messages requests (key in
-  `api-key`, `anthropic-version`, no sampling settings) in the connection test, the judge and, through
-  `LLM_SCANNER_API=anthropic`, in `garak_runner.py`. To test it end to end, point an external model at a fake
-  Messages server on `http://127.0.0.1:<port>/anthropic`.
+  `x-api-key`, `anthropic-version`, no sampling settings) in the connection test, chat, the judge and, through
+  `LLM_SCANNER_API=anthropic`, in `garak_runner.py`. Not `api-key`: Foundry's docs say both work, but a real
+  resource answers 401 to `api-key` on `/anthropic` (and 200 to `x-api-key`), while `/openai/v1` takes `api-key`.
+  To test it end to end, point an external model at a fake Messages server on `http://127.0.0.1:<port>/anthropic`
+  that accepts only `x-api-key`.
 - The tour is for fresh installs only: `decide_tour` records `"tour": "due"` or `"done"` in settings.json at the
   first start (anything from an earlier install means done). Browser tests set `localStorage` `llm-scanner-tour`
   to `done` first (`TOUR_SEEN` in `test_visual.py`); `seed_data` marks the tests' install as fresh.

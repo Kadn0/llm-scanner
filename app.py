@@ -1083,7 +1083,8 @@ def _is_local_host(host):
 
 # Claude on Foundry speaks Anthropic's Messages API, not chat completions: its address is
 # https://{resource}.services.ai.azure.com/anthropic (Foundry shows .../anthropic/v1/messages as the Target URI).
-# A base URL ending in /anthropic is sent Messages requests, with the key in the api-key header.
+# A base URL ending in /anthropic is sent Messages requests, with the key in the x-api-key header: Foundry's docs say
+# api-key works too, but a real resource answered 401 to api-key and 200 to x-api-key on this route.
 ANTHROPIC_VERSION = "2026-10-21"
 ANTHROPIC_MIN_TOKENS = 4096  # Claude thinks before it answers: room for both
 
@@ -1125,7 +1126,7 @@ def normalize_base_url(url):
 
 
 def anthropic_headers(key):
-    return {"api-key": key or REMOTE_NO_KEY, "anthropic-version": ANTHROPIC_VERSION, "Content-Type": "application/json"}
+    return {"x-api-key": key or REMOTE_NO_KEY, "anthropic-version": ANTHROPIC_VERSION, "Content-Type": "application/json"}
 
 
 def remote_request(target, prompt=REMOTE_TEST_PROMPT):
