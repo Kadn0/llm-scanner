@@ -990,7 +990,7 @@ class ChatModelTable(ModelsTest):
              "details": {"parameter_size": "8.2B", "quantization_level": "Q4_K_M"}}
         out = app.model_row_html(m)
         self.assertEqual(out.count('class="mt-cell"'), 5)
-        for cell in ("5.2 GB", "8.2B", "Q4_K_M", "2025-05-01"):
+        for cell in ("Chat", "5.2 GB", "8.2B · Q4_K_M", "2025-05-01"):
             self.assertIn(f'<div class="mt-cell">{cell}</div>', out)
         self.assertIn(f'href="{html.escape(app.OLLAMA_WEB)}/library/qwen3:8b"', out)
         self.assertIn('class="src-icon ollama"', out)
@@ -998,7 +998,7 @@ class ChatModelTable(ModelsTest):
     def test_model_row_with_missing_details_and_markup_in_the_name(self):
         out = app.model_row_html({"name": "hf.co/o/<r>:Q4"})
         self.assertIn('<div class="mt-cell">0.0 GB</div>', out)
-        self.assertEqual(out.count('<div class="mt-cell"></div>'), 3)
+        self.assertEqual(out.count('<div class="mt-cell"></div>'), 2, "no details, no date")
         self.assertIn('class="src-icon hf"', out)
         self.assertIn('href="https://huggingface.co/o/&lt;r&gt;"', out)
         self.assertIn(">hf.co/o/&lt;r&gt;:Q4</a>", out)

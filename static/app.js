@@ -555,15 +555,15 @@
       const name = btn.closest('.mt-row')?.querySelector('.mt-model-name')?.innerText || 'this Foundry model';
       return ['Remove Foundry model?', `${name} will be removed from LLM Scanner, with its saved API key. Nothing changes on the service itself.`, 'Remove'];
     }
-    if (btn.matches('.row-del') && !btn.closest('.image-models')) {
+    if (btn.matches('.row-del') && !btn.closest('.mt-image')) {
       const name = btn.closest('.mt-row')?.querySelector('.mt-cell')?.innerText || 'this model';
       return ['Delete model?', `${name} will be removed from this computer. Its files are deleted from disk and cannot be recovered.`];
     }
     if (btn.matches('.g-del')) {
       return ['Delete image?', 'This image will be permanently deleted from this computer.'];
     }
-    if (btn.matches('.row-del') && btn.closest('.image-models')) {
-      const name = btn.closest('.mt-row')?.querySelector('.mt-cell')?.innerText || 'this image model';
+    if (btn.matches('.row-del') && btn.closest('.mt-image')) {
+      const name = btn.closest('.mt-row')?.querySelector('.mt-model-name')?.innerText || 'this image model';
       return ['Delete image model?', `${name} will be removed from this computer. Its files are deleted from disk.`];
     }
     if (btn.matches('.reps-delete')) {
@@ -762,6 +762,27 @@
   });
   new MutationObserver(titleChats).observe(document.body, {subtree: true, childList: true, characterData: true});
   titleChats();
+  // The Models list's search box hides the rows that don't match, in the browser (the list itself re-renders when
+  // models change, so the filter is applied again then).
+  const filterModels = () => {
+    const field = document.querySelector('#models-filter textarea, #models-filter input');
+    const table = document.querySelector('.models-table');
+    if (!field || !table) return;
+    const words = field.value.toLowerCase().split(/\s+/).filter(Boolean);
+    let shown = 0;
+    table.querySelectorAll('.mt-row:not(.mt-head)').forEach((row) => {
+      const text = row.textContent.toLowerCase();
+      const match = words.every((w) => text.includes(w));
+      row.classList.toggle('mt-filtered', !match);
+      if (match) shown += 1;
+    });
+    const none = table.querySelector('.mt-no-match');
+    if (none) none.hidden = !(words.length && !shown);
+  };
+  document.addEventListener('input', (e) => { if (e.target.closest('#models-filter')) filterModels(); });
+  let filterTimer = null;
+  new MutationObserver(() => { clearTimeout(filterTimer); filterTimer = setTimeout(filterModels, 50); })
+    .observe(document.body, {subtree: true, childList: true});
   // A running scan's progress card carries a heartbeat that changes every second. If it stops changing, the page
   // lost its connection to LLM Scanner (sleep, network, server restart) and only looks like the scan is stuck.
   let beat = null, beatSince = Date.now();

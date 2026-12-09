@@ -2397,6 +2397,51 @@ class ProbeByProbe(TempDataTest):
         each.assert_called_once_with("m", "Quick check", [], 1, 60, False)
 
 
+class ModelsList(TempDataTest):
+    """One Models list: chat models in Ollama, Foundry models and image models, with what they take on disk."""
+
+    def test_every_row_has_the_same_columns(self):
+        self.assertEqual(app.MODEL_COLUMNS, ("Model", "Kind", "Size", "Details", "Added"))
+        chat = app.model_row_html({"name": "qwen3:8b", "size": 5.2e9, "modified_at": "2026-12-01T00:00:00",
+                                   "details": {"parameter_size": "8.2B", "quantization_level": "Q4_K_M"}})
+        ext = app.external_row_html("gpt-4o", {"model": "gpt-4o", "url": "https://r.openai.azure.com/openai/v1"})
+        key = next(iter(app.image_models()))
+        image = app.image_models_version_html(key)
+        for row in (chat, ext, image):
+            self.assertEqual(row.count('class="mt-cell"'), len(app.MODEL_COLUMNS), row)
+        self.assertIn("8.2B · Q4_K_M", chat)
+        self.assertIn(">Chat<", chat)
+        self.assertIn(">Foundry<", ext)
+        self.assertIn(">Image<", image)
+        self.assertIn("Not installed", image)
+
+    def test_disk_total_adds_chat_and_image_models_and_counts_shared_files_once(self):
+        keys = list(app.image_models())[:2]
+        shared = app.SHARED_DIR / "shared.bin"
+        shared.parent.mkdir(parents=True, exist_ok=True)
+        shared.write_bytes(b"x" * 1000)
+        files = {k: {"model": app.IMAGE_MODEL_DIR / k / "m.gguf", "vae": shared} for k in keys}
+        for k in keys:
+            files[k]["model"].parent.mkdir(parents=True, exist_ok=True)
+            files[k]["model"].write_bytes(b"x" * 500)
+        with mock.patch.object(app, "list_models", return_value=[{"name": "a", "size": 2e9}]), \
+                mock.patch.object(app, "image_model_files", side_effect=lambda k: files.get(k, {})), \
+                mock.patch.object(app, "image_model_installed", side_effect=lambda k: k in files):
+            line = app.models_disk_html()
+        self.assertIn("use 2.0 GB of disk: 2.0 GB of chat models and 0.0 GB of image models", line)
+        with mock.patch.object(app, "list_models", return_value=[]), \
+                mock.patch.object(app, "image_model_installed", return_value=False):
+            self.assertIn("No models on this computer yet", app.models_disk_html())
+
+    def test_custom_image_size_is_rounded_for_the_engine(self):
+        self.assertEqual(app.image_dimensions(app.CUSTOM_SIZE, 1000, 700), (1024, 704))
+        self.assertEqual(app.image_dimensions(app.CUSTOM_SIZE, 10, 99999), (256, 2048))
+        self.assertEqual(app.image_dimensions(app.CUSTOM_SIZE, None, "x"), (1024, 1024))
+        self.assertEqual(app.image_dimensions("Wide 1280 x 720", 300, 300), (1280, 720), "presets ignore the fields")
+        self.assertTrue(app.size_picked(app.CUSTOM_SIZE)["visible"])
+        self.assertFalse(app.size_picked("Wide 1280 x 720")["visible"])
+
+
 class Preferences(TempDataTest):
     """What was picked last is saved in settings.json (which updates keep) and put back on the next page load."""
 
@@ -2431,7 +2476,7 @@ class Preferences(TempDataTest):
                             ("raw_pick", "no longer a choice"), ("source", app.SRC_EXTERNAL),
                             ("probes", [probe, "gone.Probe"])):
             app.save_pref(name, value)
-        (thinking, by_probe, mode, img_model, size, steps, seed, show_all, raw, source, selected, shown,
+        (thinking, by_probe, mode, img_model, size, steps, seed, width, height, show_all, raw, source, selected, shown,
          summary) = app.load_prefs()
         self.assertEqual((thinking["value"], by_probe["value"], mode["value"]), (True, True, "Image"))
         self.assertEqual((size["value"], steps["value"], seed["value"]), ("Wide 1280 x 720", 30, 42))
@@ -2440,6 +2485,13 @@ class Preferences(TempDataTest):
         self.assertEqual(source["value"], app.SRC_EXTERNAL)
         self.assertEqual(selected, [probe])
         self.assertEqual(shown["value"], [probe])
+
+    def test_custom_image_size_comes_back(self):
+        app.save_pref("img_size", app.CUSTOM_SIZE)
+        app.save_pref("img_w", 1600)
+        _, _, _, _, size, _, _, width, height, *_ = app.load_prefs()
+        self.assertEqual((size["value"], width["value"]), (app.CUSTOM_SIZE, 1600))
+        self.assertNotIn("value", height)
 
     def test_a_hand_set_timeout_is_kept_per_model(self):
         app.remember_timeout("m", 1200)
@@ -2692,6 +2744,11 @@ class ExternalServices(TempDataTest):
     def test_models_tab_adds_an_external_model_only_once_it_answers(self):
         self.assertEqual([u["visible"] for u in app.source_boxes(app.SRC_EXTERNAL)], [False, True])
         self.assertEqual([u["visible"] for u in app.source_boxes(app.SRC_HF)], [True, False])
+        self.assertEqual([u["visible"] for u in app.source_boxes(app.SRC_HF, "Image models")], [False, False])
+        self.assertEqual([u["visible"] for u in app.add_kind_changed("Image models", app.SRC_EXTERNAL)],
+                         [False, False, False, True], "image models: no source switch, only the image search")
+        self.assertEqual([u["visible"] for u in app.add_kind_changed("Chat models", app.SRC_EXTERNAL)],
+                         [True, False, True, False])
         self.answers(FakeResponse({"error": {"message": "Incorrect API key"}}, status=401))
         *boxes, note, version = app.add_external("Mine", "https://api.example.com/v1", "gpt-x", "bad")
         self.assertIn("Not added", note)

@@ -690,8 +690,8 @@ class DownloadWorker(ImagesBase):
 class ModelTable(ImagesBase):
     def test_version_html_not_installed(self):
         html = app.image_models_version_html(Z)
-        self.assertEqual(html.count('class="mt-cell"'), 4)
-        self.assertIn('<div class="mt-cell">-</div><div class="mt-cell">Not installed</div>', html)
+        self.assertEqual(html.count('class="mt-cell"'), 5, "the Models list's columns")
+        self.assertIn('<div class="mt-cell">-</div><div class="mt-cell">Not installed. ', html)
         self.assertIn("Z-Image Turbo", html)
 
     def test_version_html_installed_sums_sizes(self):
@@ -701,14 +701,15 @@ class ModelTable(ImagesBase):
             with open(p, "wb") as fh:
                 fh.truncate(sizes[role])  # sparse: no real disk space used
         html = app.image_models_version_html(Z)
-        self.assertIn('<div class="mt-cell">1.5 GB</div><div class="mt-cell">Installed</div>', html)
+        self.assertIn('<div class="mt-cell">1.5 GB</div>', html)
+        self.assertNotIn("Not installed", html)
 
     def test_version_html_partial_download_shows_size_but_not_installed(self):
         p = app.image_model_files(Z)["diffusion-model"]
         p.parent.mkdir(parents=True)
         with open(p, "wb") as fh:
             fh.truncate(300_000_000)
-        self.assertIn('<div class="mt-cell">0.3 GB</div><div class="mt-cell">Not installed</div>',
+        self.assertIn('<div class="mt-cell">0.3 GB</div><div class="mt-cell">Not installed. ',
                       app.image_models_version_html(Z))
 
     def test_version_html_escapes_custom_text(self):
@@ -904,7 +905,7 @@ class Generate(ImagesBase):
     def test_missing_model_file_asks_for_download(self):
         app.image_model_files(Z)["llm"].unlink()
         outs = self.run_gen()
-        self.assertEqual(outs, [(app.IMAGE_IDLE, app.note_html("Download an image model first (Image models below).",
+        self.assertEqual(outs, [(app.IMAGE_IDLE, app.note_html("Download an image model first: Add a model, then Image models.",
                                                                 "error"), *[app.gr.update()] * 4)])
         self.assertFalse(self.log.exists(), "the engine must not start")
         self.unload.assert_not_called()

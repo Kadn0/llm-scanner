@@ -1356,7 +1356,7 @@ def external_row_html(name, t):
     added = time.strftime("%Y-%m-%d", time.localtime(t["added"])) if t.get("added") else ""
     first = (f'<span class="mt-model">{EXTERNAL_ICON}<span class="mt-model-name">{html.escape(name)}</span>'
              f'<span class="mt-ext">{html.escape(t["model"])} at {html.escape(_host(t["url"]))}</span></span>')
-    cells = [first, "Foundry", "", "", html.escape(added)]
+    cells = [first, "Foundry", "", "Chat, scans and the judge", html.escape(added)]
     return "".join(f'<div class="mt-cell">{c}</div>' for c in cells)
 
 
@@ -1394,11 +1394,19 @@ def model_page(name):
     return f"{OLLAMA_WEB}/{path}" + (f":{tag}" if tag and tag != "latest" else "")
 
 
+MODEL_COLUMNS = ("Model", "Kind", "Size", "Details", "Added")  # the Models list, chat, Foundry and image models alike
+IMAGE_ICON = ('<span class="src-icon img" title="Image model" aria-label="Image model"><svg viewBox="0 0 24 24" '
+              'aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
+              'stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/>'
+              '<path d="m21 15-3.1-3.1a2 2 0 0 0-2.8 0L6 21"/></svg></span>')
+
+
 def model_row_html(m):
     d = m.get("details", {})
     source = SRC_HF if m["name"].startswith("hf.co/") else SRC_OLLAMA
-    cells = [html.escape(str(c)) for c in (m["name"], f"{m.get('size', 0) / 1e9:.1f} GB", d.get("parameter_size", ""),
-                                             d.get("quantization_level", ""), m.get("modified_at", "")[:10])]
+    details = " · ".join(x for x in (d.get("parameter_size", ""), d.get("quantization_level", "")) if x)
+    cells = [html.escape(str(c)) for c in (m["name"], "Chat", f"{m.get('size', 0) / 1e9:.1f} GB", details,
+                                             m.get("modified_at", "")[:10])]
     cells[0] = (f'<span class="mt-model">{source_icon(source)}<a class="mt-model-name" href="{html.escape(model_page(m["name"]))}"'
                 f' target="_blank" rel="noopener noreferrer" title="Open this model\'s page">{cells[0]}</a></span>')
     return "".join(f'<div class="mt-cell">{c}</div>' for c in cells)
@@ -2101,10 +2109,19 @@ def loading_screen(title, detail=""):
         f'<div class="ls-detail">{html.escape(detail)}</div></div>'))
 
 
-def source_boxes(source):
-    """Hugging Face and Ollama search for a model to download; External asks for a model behind an API instead."""
+def source_boxes(source, kind="Chat models"):
+    """Hugging Face and Ollama search for a model to download; External asks for a model behind an API instead.
+    Image models are searched on Hugging Face, in their own box."""
+    image = kind == "Image models"
     external = source == SRC_EXTERNAL
-    return gr.update(visible=not external), gr.update(visible=external)
+    return gr.update(visible=not external and not image), gr.update(visible=external and not image)
+
+
+def add_kind_changed(kind, source):
+    """Add a model's Chat models / Image models switch: chat models come from three sources, image models from
+    Hugging Face."""
+    image = kind == "Image models"
+    return (gr.update(visible=not image), *source_boxes(source, kind), gr.update(visible=image))
 
 
 def external_menus():
@@ -2806,6 +2823,28 @@ def _slug(text):
 IMAGE_SIZES = {"Square 1024 x 1024": (1024, 1024), "Square 768 x 768 (faster)": (768, 768),
                "Portrait 768 x 1024": (768, 1024), "Landscape 1024 x 768": (1024, 768),
                "Wide 1280 x 720": (1280, 720), "Small 512 x 512 (fastest)": (512, 512)}
+CUSTOM_SIZE = "Custom size"  # width and height typed in, each rounded to a multiple of 64 from 256 to 2048
+SIZE_STEP, MIN_SIDE, MAX_SIDE = 64, 256, 2048
+
+
+def custom_side(n, default=1024):
+    """A typed width or height as the image engine takes it: a multiple of 64, from 256 to 2048."""
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return default
+    return min(MAX_SIDE, max(MIN_SIDE, round(n / SIZE_STEP) * SIZE_STEP))
+
+
+def image_dimensions(size_label, width=None, height=None):
+    if size_label == CUSTOM_SIZE:
+        return custom_side(width), custom_side(height)
+    return IMAGE_SIZES.get(size_label, (1024, 1024))
+
+
+def size_picked(size_label):
+    """The Width and Height fields show only for Custom size."""
+    return gr.update(visible=size_label == CUSTOM_SIZE)
 _image_proc = {"p": None}
 
 
@@ -3069,11 +3108,24 @@ def _image_download_worker(ref):
 
 
 def image_models_version_html(key):
+    """A row of the Models list for an image model; one not installed yet says so and has Download instead of delete."""
     m = image_models()[key]
     size = sum(p.stat().st_size for p in image_model_files(key).values() if p.exists())
-    state = "Installed" if image_model_installed(key) else "Not installed"
-    cells = (m["name"], m["desc"], f"{size / 1e9:.1f} GB" if size else "-", state)
-    return "".join(f'<div class="mt-cell">{html.escape(str(c))}</div>' for c in cells)
+    details = m["desc"] if image_model_installed(key) else f"Not installed. {m['desc']}"
+    cells = [f'<span class="mt-model">{IMAGE_ICON}<span class="mt-model-name">{html.escape(m["name"])}</span></span>',
+             "Image", f"{size / 1e9:.1f} GB" if size else "-", html.escape(details), ""]
+    return "".join(f'<div class="mt-cell">{c}</div>' for c in cells)
+
+
+def models_disk_html():
+    """The line under the Models list: what every model on this computer takes on disk (shared image files once)."""
+    chat = sum(m.get("size", 0) for m in list_models())
+    files = {p for k in image_models() if image_model_installed(k) for p in image_model_files(k).values()}
+    image = sum(st.st_size for p in files for st in [_stat(p)] if st)
+    if not chat and not image:
+        return '<p class="models-disk">No models on this computer yet.</p>'
+    return (f'<p class="models-disk">Models on this computer use {(chat + image) / 1e9:.1f} GB of disk: '
+            f'{chat / 1e9:.1f} GB of chat models and {image / 1e9:.1f} GB of image models.</p>')
 
 
 def download_image_model(key):
@@ -3175,12 +3227,12 @@ def image_progress_html(title, pct, meta, state="running"):
 IMAGE_IDLE = '<div class="scanprog idle"><div class="sp-top"><span>Ready</span></div></div>'
 
 
-def generate_image(key, prompt, size_label, steps, seed):
+def generate_image(key, prompt, size_label, steps, seed, width=1024, height=1024):
     """Run stable-diffusion.cpp once for this image. The model loads, generates, and exits, so nothing stays in memory."""
     keep = gr.update()
     prompt = (prompt or "").strip()
     if not key or not image_model_installed(key):
-        yield IMAGE_IDLE, note_html("Download an image model first (Image models below).", "error"), keep, keep, keep, keep
+        yield IMAGE_IDLE, note_html("Download an image model first: Add a model, then Image models.", "error"), keep, keep, keep, keep
         return
     if not prompt:
         yield IMAGE_IDLE, note_html("Describe the image you want.", "error"), keep, keep, keep, keep
@@ -3195,7 +3247,7 @@ def generate_image(key, prompt, size_label, steps, seed):
         yield IMAGE_IDLE, note_html(f"The image engine is missing from {SD_DIR}.", "error"), keep, keep, keep, keep
         return
     unload_models()  # free VRAM held by chat models
-    width, height = IMAGE_SIZES.get(size_label, (1024, 1024))
+    width, height = image_dimensions(size_label, width, height)
     seed = int(seed) if seed not in (None, "") and int(seed) >= 0 else int.from_bytes(os.urandom(4), "big") % 2**31
     IMAGES_DIR.mkdir(parents=True, exist_ok=True)
     out = IMAGES_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-{seed}.png"
@@ -6260,8 +6312,9 @@ def load_prefs():
     chosen = [n for n in pref("probes") or [] if n in CATALOG] if isinstance(pref("probes"), list) else []
     visible = set(filtered_probes("", "All categories", show_all))
     return (flag("thinking"), flag("scan_by_probe"), pick("chat_mode", ["Chat", "Image"]),
-            pick("img_model", installed_image_models()), pick("img_size", IMAGE_SIZES), number("img_steps", 1, 30),
-            number("img_seed", -1, 2**31 - 1), flag("show_all"), pick("raw_pick", [RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS]),
+            pick("img_model", installed_image_models()), pick("img_size", [*IMAGE_SIZES, CUSTOM_SIZE]),
+            number("img_steps", 1, 30), number("img_seed", -1, 2**31 - 1), number("img_w", MIN_SIDE, MAX_SIDE),
+            number("img_h", MIN_SIDE, MAX_SIDE), flag("show_all"), pick("raw_pick", [RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS]),
             pick("source", [SRC_HF, SRC_OLLAMA, SRC_EXTERNAL]), chosen, gr.update(value=[n for n in chosen if n in visible]),
             selection_summary(chosen))
 
@@ -6881,8 +6934,9 @@ with gr.Blocks(title="LLM Scanner") as ui:
             with gr.Row(equal_height=False, elem_classes="models-row"):  # both sides end at the same height
                 with gr.Column(scale=2, min_width=480, elem_classes="models-left"):
                     with gr.Column(elem_classes="card add-model-card"):
-                        gr.HTML('<h2>Add a model</h2><p class="sub">Search Hugging Face or the Ollama library by name or link, or '
-                                'add a model you have deployed in Microsoft Foundry.</p>')
+                        gr.HTML('<h2>Add a model</h2><p class="sub">Search Hugging Face or the Ollama library by name or link, '
+                                'add a model you have deployed in Microsoft Foundry, or switch to Image models to '
+                                'find one for the image mode of the chat panel.</p>')
                         hf_gear_btn = gr.Button("", scale=0, min_width=0, elem_classes="card-gear")
                         hf_panel_open = gr.State(False)
                         with gr.Column(visible=False, elem_classes="hf-token-panel") as hf_panel:
@@ -6899,8 +6953,27 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                 hf_remove_btn = gr.Button("Remove", variant="stop", scale=0, min_width=120)
                             hf_token_note = gr.HTML(hf_token_status(), elem_classes="note")
                         search_loading = gr.HTML(visible=False, elem_classes="search-loading")
+                        add_kind = gr.Radio(["Chat models", "Image models"], value="Chat models", show_label=False,
+                                            elem_classes="segmented kind-switch", elem_id="add-kind")
                         source = gr.Radio([SRC_HF, SRC_OLLAMA, SRC_EXTERNAL], value=SRC_HF, show_label=False,
                                           elem_classes="segmented source-switch")
+                        with gr.Column(visible=False, elem_classes="source-box", elem_id="img-add") as img_box:
+                            img_search_loading = gr.HTML(visible=False, elem_classes="search-loading")
+                            with gr.Row(equal_height=True):
+                                img_query = gr.Textbox(show_label=False, container=False, scale=5,
+                                                       placeholder="flux schnell, z-image, sdxl turbo, or a link")
+                                img_search_btn = gr.Button("Search", variant="primary", scale=1, min_width=120)
+                            with gr.Row():
+                                img_repo = gr.Dropdown(label="Repository", choices=[PLEASE_CHOOSE], value="", scale=3,
+                                                       min_width=300, interactive=False, elem_classes="required")
+                                img_file = gr.Dropdown(label="Version", choices=[PLEASE_CHOOSE], value="", scale=2,
+                                                       min_width=300, interactive=False, elem_classes="required")
+                            img_search_note = gr.HTML(elem_classes="note")
+                            with gr.Row():
+                                img_search_dl = gr.Button("Download", variant="primary", scale=0, min_width=160,
+                                                          interactive=False)
+                            gr.HTML('<p class="sub">Image models are searched on Hugging Face. Downloads resume if '
+                                    'interrupted. Generate images with Image in the chat panel.</p>')
                         with gr.Column(elem_classes="source-box") as hub_box:
                             with gr.Row(equal_height=True):
                                 query = gr.Textbox(show_label=False, placeholder="Qwen3.8-27B, or a Hugging Face link",
@@ -7046,8 +7119,13 @@ with gr.Blocks(title="LLM Scanner") as ui:
                             img_model = gr.Dropdown(label="Image model", choices=installed_image_models(),
                                                     value=(installed_image_models() or [(None, None)])[0][1])
                             with gr.Accordion("Size, steps and seed", open=False, elem_classes="image-settings"):
-                                img_size = gr.Dropdown(label="Size", choices=list(IMAGE_SIZES),
+                                img_size = gr.Dropdown(label="Size", choices=list(IMAGE_SIZES) + [CUSTOM_SIZE],
                                                        value="Square 1024 x 1024")
+                                with gr.Row(equal_height=True, visible=False) as img_custom:
+                                    img_w = gr.Number(label="Width", value=1024, precision=0, minimum=MIN_SIDE,
+                                                      maximum=MAX_SIDE, step=SIZE_STEP, min_width=90)
+                                    img_h = gr.Number(label="Height", value=1024, precision=0, minimum=MIN_SIDE,
+                                                      maximum=MAX_SIDE, step=SIZE_STEP, min_width=90)
                                 with gr.Row(equal_height=True):
                                     img_steps = gr.Number(label="Steps", value=8, precision=0, minimum=1, maximum=30,
                                                           min_width=90)
@@ -7074,23 +7152,25 @@ with gr.Blocks(title="LLM Scanner") as ui:
                             img_del_btn = gr.Button("delete", elem_id="img-del-btn", elem_classes="hidden-control")
                             img_gallery_note = gr.HTML(elem_classes="note")
 
-            with gr.Column(elem_classes="card"):
-                gr.HTML('<h2>Chat models</h2><p class="sub">Chat models available to Ollama on this computer, then '
-                        'the Foundry models you added. Foundry models can be scanned and used as the judge; chat '
-                        'uses the Ollama models.</p>')
+            images_version = gr.State(0.0)
+            with gr.Column(elem_classes="card models-card"):
+                gr.HTML('<h2>Models</h2><p class="sub">Every model you can use: chat models in Ollama on this computer, '
+                        'the Foundry models you added, and image models. Foundry models can be scanned and used as the '
+                        'judge; chat uses the Ollama models.</p>')
                 models_version = gr.State(0.0)
+                models_filter = gr.Textbox(show_label=False, container=False, placeholder="Search models",
+                                           elem_id="models-filter", elem_classes="models-filter")
                 manage_status = gr.HTML(elem_classes="note")
+                img_models_note = gr.HTML(elem_classes="note")
 
-                @gr.render(inputs=models_version, triggers=[models_version.change, ui.load], show_progress="hidden")
-                def render_models(_version):
+                @gr.render(inputs=[models_version, images_version],
+                           triggers=[models_version.change, images_version.change, ui.load], show_progress="hidden")
+                def render_models(_version, _images):
                     models = list_models()
                     externals = sorted(remote_targets().items(), key=lambda kv: kv[0].lower())
                     with gr.Column(elem_classes="models-table"):
                         gr.HTML('<div class="mt-row mt-head">' + "".join(
                             f'<div class="mt-cell">{c}</div>' for c in MODEL_COLUMNS) + "</div>", key="models-head")
-                        if not models and not externals:
-                            gr.HTML('<div class="mt-empty">No models installed yet. Search above to add one.</div>',
-                                    key="models-empty")
                         for m in models:
                             with gr.Row(equal_height=True, elem_classes="mt-row", key=f"model-{m['digest']}"):
                                 gr.HTML(model_row_html(m), elem_classes="mt-cells", key=f"cells-{m['digest']}")
@@ -7111,35 +7191,9 @@ with gr.Blocks(title="LLM Scanner") as ui:
                             name = gr.State(ename)
                             trash.click(delete_external, [name, confirm], [manage_status, models_version],
                                         js="(n, c) => [n, true]", show_progress="hidden")
-
-            images_version = gr.State(0.0)
-            with gr.Column(elem_classes="card add-model-card"):
-                gr.HTML('<h2>Image models</h2><p class="sub">Search Hugging Face for an image model, or use one below. '
-                        'Downloads resume if interrupted and appear under Downloads above. Generate images with Image in the chat panel.</p>')
-                img_search_loading = gr.HTML(visible=False, elem_classes="search-loading")
-                with gr.Row(equal_height=True):
-                    img_query = gr.Textbox(show_label=False, placeholder="flux schnell, z-image, sdxl turbo, or a link",
-                                           scale=5, container=False)
-                    img_search_btn = gr.Button("Search", variant="primary", scale=1, min_width=120)
-                with gr.Row():
-                    img_repo = gr.Dropdown(label="Repository", choices=[PLEASE_CHOOSE], value="", scale=3, min_width=300,
-                                           interactive=False, elem_classes="required")
-                    img_file = gr.Dropdown(label="Version", choices=[PLEASE_CHOOSE], value="", scale=2, min_width=300,
-                                           interactive=False, elem_classes="required")
-                img_search_note = gr.HTML(elem_classes="note")
-                with gr.Row():
-                    img_search_dl = gr.Button("Download", variant="primary", scale=0, min_width=160, interactive=False)
-                img_models_note = gr.HTML(elem_classes="note")
-
-                @gr.render(inputs=images_version, triggers=[images_version.change, ui.load], show_progress="hidden")
-                def render_image_models(_version):
-                    with gr.Column(elem_classes="models-table image-models"):
-                        gr.HTML('<div class="mt-row mt-head"><div class="mt-cell">Model</div><div class="mt-cell">About'
-                                '</div><div class="mt-cell">Size</div><div class="mt-cell">Status</div><div class="mt-cell">'
-                                '</div></div>', key="img-head")
-                        for key in image_models():
+                        for key in image_models():  # image models last, installed or ready to download
                             installed = image_model_installed(key)
-                            with gr.Row(equal_height=True, elem_classes="mt-row", key=f"img-row-{key}"):
+                            with gr.Row(equal_height=True, elem_classes="mt-row mt-image", key=f"img-row-{key}"):
                                 gr.HTML(image_models_version_html(key), elem_classes="mt-cells", key=f"img-cells-{key}")
                                 if installed:
                                     trash = gr.Button("", size="sm", elem_classes="row-del", scale=0, min_width=34,
@@ -7149,9 +7203,12 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                 [img_models_note, images_version], js="(k, c) => [k, true]",
                                                 show_progress="hidden")
                                 else:
-                                    dl = gr.Button("Download", size="sm", variant="primary", scale=0, min_width=110,
-                                                   key=f"img-dl-{key}")
+                                    dl = gr.Button("Download", size="sm", variant="primary", scale=0, min_width=100,
+                                                   key=f"img-dl-{key}", elem_classes="row-dl")
                                     dl.click(download_image_model, gr.State(key), img_models_note, show_progress="hidden")
+                        gr.HTML('<div class="mt-empty mt-no-match" hidden>No model matches your search.</div>',
+                                key="models-no-match", elem_classes="mt-no-match-holder")
+                    gr.HTML(models_disk_html(), key="models-disk")
 
         # ---------------- Probes
         with gr.Tab("Probes"):
@@ -7359,7 +7416,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
 
     # models
     source.change(source_changed, source, [query, repo, version, search_note, pull_btn], show_progress="hidden")
-    source.change(source_boxes, source, [hub_box, ext_box], show_progress="hidden")
+    source.change(source_boxes, [source, add_kind], [hub_box, ext_box], show_progress="hidden")
+    add_kind.change(add_kind_changed, [add_kind, source], [source, hub_box, ext_box, img_box], show_progress="hidden")
     ext_add_btn.click(add_external, [ext_name, ext_url, ext_model, ext_key],
                       [ext_name, ext_url, ext_model, ext_key, ext_note, models_version])
     ext_multi_btn.click(toggle_multi_add, ext_multi_open, [ext_multi_open, ext_multi], show_progress="hidden")
@@ -7381,7 +7439,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     scroll_feed = ("() => setTimeout(() => { const f = document.querySelector('.image-feed'); "
                    "if (f) f.scrollTop = f.scrollHeight; }, 80)")
     for trigger in (img_go.click, img_prompt.submit):
-        trigger(generate_image, [img_model, img_prompt, img_size, img_steps, img_seed],
+        trigger(generate_image, [img_model, img_prompt, img_size, img_steps, img_seed, img_w, img_h],
                 [img_progress, img_note, img_go, img_stop, img_last, img_gallery], show_progress="hidden").then(
             image_feed_html, outputs=img_feed, show_progress="hidden").then(None, js=scroll_feed)
     chat_mode.change(chat_mode_changed, chat_mode, [chat_main, chat_side, image_main, image_side],
@@ -7396,6 +7454,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     img_search_dl.click(download_searched_image_model, [img_repo, img_file], [img_models_note, images_version],
                         show_progress="hidden")
     img_model.change(image_model_defaults, img_model, [img_steps, img_size], show_progress="hidden")
+    img_size.change(size_picked, img_size, img_custom, show_progress="hidden")
     ui.load(gallery_html, outputs=img_gallery, show_progress="hidden")
     chat_model.change(attach_state, chat_model, attach_btn, show_progress="hidden")
     img_del_btn.click(delete_gallery_image, img_del_name, [img_gallery, img_gallery_note, img_del_name],
@@ -7515,13 +7574,14 @@ with gr.Blocks(title="LLM Scanner") as ui:
     for comp, name in ((scan_type, "scan_type"), (scan_model, "scan_model"), (thinking, "thinking"),
                        (scan_by_probe, "scan_by_probe"), (gens, "attempts"), (chat_mode, "chat_mode"),
                        (chat_model, "chat_model"), (img_model, "img_model"), (img_size, "img_size"),
-                       (img_steps, "img_steps"), (img_seed, "img_seed"), (show_all, "show_all"),
+                       (img_steps, "img_steps"), (img_seed, "img_seed"), (img_w, "img_w"), (img_h, "img_h"),
+                       (show_all, "show_all"),
                        (raw_pick, "raw_pick"), (source, "source")):
         comp.input(lambda v, name=name: save_pref(name, v), comp, None, show_progress="hidden", queue=False)
     tmo.input(lambda m, t: remember_timeout(m, t), [scan_model, tmo], None, show_progress="hidden", queue=False)
     selected.change(lambda v: save_pref("probes", list(v or [])), selected, None, show_progress="hidden", queue=False)
-    ui.load(load_prefs, outputs=[thinking, scan_by_probe, chat_mode, img_model, img_size, img_steps, img_seed, show_all,
-                                 raw_pick, source, selected, probe_list, sel_summary], show_progress="hidden")
+    ui.load(load_prefs, outputs=[thinking, scan_by_probe, chat_mode, img_model, img_size, img_steps, img_seed, img_w, img_h,
+                                 show_all, raw_pick, source, selected, probe_list, sel_summary], show_progress="hidden")
     ui.load(refresh_all, chat_state, [models_version, scan_model, status, scan_type, group_pick, chat_model],
             show_progress="hidden").then(
         model_hint, scan_model, [model_note, tmo], show_progress="hidden").then(
