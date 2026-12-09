@@ -126,7 +126,7 @@ def _use_anthropic():
                              for m in kwargs.get("messages", []) if m.get("role") != "system"]}
         if system:
             body["system"] = system
-        headers = {"api-key": client.api_key, "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
+        headers = {"x-api-key": client.api_key, "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
         choices = []
         for i in range(max(1, int(kwargs.get("n") or 1))):
             try:

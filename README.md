@@ -279,6 +279,9 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.6**: Claude deployments on Foundry can be added again. The key now goes to the Claude address in the
+  x-api-key header: Foundry refused it in api-key with "Access denied due to invalid subscription key", although its
+  documentation says both headers work. Scans, chat and the judge send it the same way.
 - **1.2.5**: Foundry fixes and a smoother page. Multi add sends each deployment to its own route (Claude at
   /anthropic, the others at /openai/v1), accepts a base URL ending in /anthropic/v1, says why each name failed (but
   not for a renamed deployment's model column when the deployment answered), and with Model left empty tries the

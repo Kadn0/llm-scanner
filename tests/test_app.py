@@ -558,7 +558,8 @@ class ChatFiles(TempDataTest):
         self.assertTrue(gpt_body["stream"])
         self.assertNotIn("max_tokens", gpt_body, "garak's 150-token limit is not for chat")
         self.assertEqual(claude_url, "https://res.services.ai.azure.com/anthropic/v1/messages")
-        self.assertEqual(claude_headers["api-key"], "k-secret-2")
+        self.assertEqual(claude_headers["x-api-key"], "k-secret-2")
+        self.assertNotIn("api-key", claude_headers, "Foundry refuses the key in api-key on the Claude route")
         self.assertEqual(claude_body["messages"], [{"role": "user", "content": "hi"}])
         self.assertTrue(claude_body["stream"])
 
@@ -3045,7 +3046,8 @@ class ExternalServices(TempDataTest):
         self.assertIn("Anthropic Messages API", note)
         req = sent[-1]
         self.assertEqual(req["url"], "https://res.services.ai.azure.com/anthropic/v1/messages")
-        self.assertEqual((req["headers"]["api-key"], req["headers"]["anthropic-version"]), ("ak-1", app.ANTHROPIC_VERSION))
+        self.assertEqual((req["headers"]["x-api-key"], req["headers"]["anthropic-version"]), ("ak-1", app.ANTHROPIC_VERSION))
+        self.assertNotIn("api-key", req["headers"], "Foundry refuses the key in api-key on the Claude route")
         self.assertNotIn("Authorization", req["headers"])
         self.assertEqual(sorted(req["body"]), ["max_tokens", "messages", "model"], "no sampling settings: Claude refuses them")
         self.assertGreaterEqual(req["body"]["max_tokens"], app.ANTHROPIC_MIN_TOKENS, "room to think and answer")
@@ -3749,7 +3751,7 @@ class JudgeReview(TempDataTest):
         with mock.patch.object(app.requests, "post", side_effect=post):
             note = app.save_judge(url["value"], model["value"], "", "claude-opus-5-5")[0]
         self.assertIn("Saved.", note)
-        self.assertEqual(sent[-1]["api-key"], "k2", "the picked model's saved key is used")
+        self.assertEqual(sent[-1]["x-api-key"], "k2", "the picked model's saved key is used")
         self.assertEqual(app.judge_target()[1]["model"], "claude-opus-5-5")
         self.assertEqual(app.pick_judge(app.JUDGE_TYPE_IN)[3], "")
 
@@ -4030,7 +4032,7 @@ class GarakRunnerClaudeOnFoundry(unittest.TestCase):
             def do_POST(self):
                 data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 requests.append((self.path, dict(self.headers), data))
-                if self.headers.get("api-key") != "foundry-good":
+                if self.headers.get("x-api-key") != "foundry-good":  # (a real resource refuses api-key here)
                     return self.reply(401, {"error": {"type": "authentication_error", "message": "invalid key"}})
                 if len(requests) % 3 == 0:
                     return self.reply(200, {"content": [], "stop_reason": "refusal"})
@@ -4061,7 +4063,8 @@ class GarakRunnerClaudeOnFoundry(unittest.TestCase):
         self.assertEqual(rc, 0, "\n".join(lines[-20:]))
         path, headers, body = self.requests[0]
         self.assertEqual(path, "/anthropic/v1/messages")
-        self.assertEqual(headers.get("api-key"), "foundry-good")
+        self.assertEqual(headers.get("x-api-key"), "foundry-good")
+        self.assertNotIn("api-key", headers)
         self.assertEqual(headers.get("anthropic-version"), app.ANTHROPIC_VERSION)
         self.assertNotIn("Authorization", headers)
         self.assertEqual(body["model"], "claude-opus-5-5")
