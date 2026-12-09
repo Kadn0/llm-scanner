@@ -590,7 +590,7 @@ class SavingAndDeletingGroups(FakeCatalogTest):
         self.assertIsNone(groups["value"])
         self.assertIn("b", groups["choices"])
         self.assertNotIn("a", groups["choices"])
-        self.assertEqual(scans["value"], "Quick check")
+        self.assertEqual(scans["value"], "Baseline assessment", "back to the default scan type")
         self.assertNotIn("Saved group: a", scans["choices"])
         self.assertIn("Saved group: b", scans["choices"])
 

@@ -7021,7 +7021,7 @@ def app_port():
         return DEFAULT_PORT
 
 
-def _service(*args):
+def _systemctl(*args):
     try:
         return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=30)
     except (OSError, subprocess.SubprocessError):
@@ -7029,7 +7029,7 @@ def _service(*args):
 
 
 def runs_at_startup():
-    r = _service("is-enabled", "llm-scanner")
+    r = _systemctl("is-enabled", "llm-scanner")
     return bool(r and r.stdout.strip() == "enabled")
 
 
@@ -7064,7 +7064,7 @@ def save_port(port):
 
 
 def set_run_at_startup(on):
-    r = _service("enable" if on else "disable", *SERVICE_UNITS)
+    r = _systemctl("enable" if on else "disable", *SERVICE_UNITS)
     if not r or r.returncode:
         return note_html("Couldn't change the services: " + ((r.stderr or r.stdout).strip()[-200:] if r else
                                                               "systemctl isn't available"), "error")

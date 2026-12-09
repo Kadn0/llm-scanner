@@ -2528,7 +2528,7 @@ class SettingsPage(TempDataTest):
         self.assertEqual(subprocess.run(["bash", "-c", cmd], capture_output=True, text=True).stdout.strip(), "8125")
 
     def test_start_with_the_computer_and_open_at_login(self):
-        with mock.patch.object(app, "_service", return_value=mock.Mock(returncode=0, stdout="", stderr="")) as svc:
+        with mock.patch.object(app, "_systemctl", return_value=mock.Mock(returncode=0, stdout="", stderr="")) as svc:
             self.assertIn("will start when the computer starts", app.set_run_at_startup(True))
             svc.assert_called_with("enable", "ollama", "llm-scanner")
             self.assertIn("no longer start", app.set_run_at_startup(False))
