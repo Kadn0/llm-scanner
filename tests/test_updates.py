@@ -186,6 +186,15 @@ class Checking(UpdateState):
         self.assertFalse(self.box()["box"])
 
 
+class RestartNotice(UpdateState):
+    def test_the_banner_marks_a_restart_so_the_page_can_say_it_is_updating(self):
+        self.assertNotIn("data-restarting", app.update_banner())
+        app._updates.update(restarting=True, msg="Updated to LLM Scanner 9.9.9. Restarting...")
+        self.assertIn('data-restarting="1"', app.update_banner())
+        app._updates.update(msg="")
+        self.assertIn('data-restarting="1"', app.update_banner(), "also once the message is gone")
+
+
 class UpdateAll(UpdateState):
     def test_runs_each_in_order_and_restarts_once(self):
         app._updates.update(app={"version": "9.9.9", "tag": "v9.9.9", "notes": ""}, ollama=("0.1", "0.2"),

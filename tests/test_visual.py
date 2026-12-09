@@ -367,6 +367,16 @@ class Interactions(AppInBrowser):
                              "Dark mode", "the bubble follows the switch")
             self.assertEqual(page.locator("button.nav-tour").get_attribute("title"), None, "one bubble, not two")
 
+    def test_the_page_says_updating_while_llm_scanner_restarts_after_an_update(self):
+        for scheme in SCHEMES:
+            page = self.fresh(scheme)
+            page.evaluate("document.body.insertAdjacentHTML('beforeend', '<div hidden><div class=\\'update-banner\\' "
+                          "data-restarting=\\'1\\'></div></div>')")
+            page.wait_for_selector(".updating-overlay", state="visible", timeout=5000)
+            self.assertIn("Updating LLM Scanner", page.locator(".updating-overlay").text_content())
+            self.assertReadable(page, "text", ".updating-overlay")
+            self.shot(page, f"updating-{scheme}")
+
     def test_hugging_face_token_panel_is_readable(self):
         page = self.fresh()
         page.locator(".card-gear").first.click()

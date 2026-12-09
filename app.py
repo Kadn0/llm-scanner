@@ -610,10 +610,12 @@ def update_banner():
         right = f"{pct:.0f}%" if pct is not None else ""
         return (f'<div class="update-banner working"><div class="up-top"><span>{html.escape(_updates["busy"])}</span>'
                 f'<span>{right}</span></div>{bar}</div>')
+    restart = ' data-restarting="1"' if _updates.get("restarting") else ""  # static/app.js covers the page meanwhile
     if _updates["msg"]:
         ok = _updates.get("ok", True)
-        return f'<div class="update-banner"><div class="up-result {"ok" if ok else "bad"}">{html.escape(_updates["msg"])}</div></div>'
-    return ""
+        return (f'<div class="update-banner"{restart}><div class="up-result {"ok" if ok else "bad"}">'
+                f'{html.escape(_updates["msg"])}</div></div>')
+    return f'<div class="update-banner"{restart}></div>' if restart else ""
 
 
 UPDATE_NAMES = {"app": "LLM Scanner", "ollama": "Ollama", "garak": "garak", "promptfoo": "promptfoo", "pyrit": "PyRIT"}

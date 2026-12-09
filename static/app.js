@@ -871,6 +871,30 @@
       }
     }, 500);
   });
+  // After an update LLM Scanner restarts: the page says it is updating (instead of showing a lost connection) and
+  // reloads itself once LLM Scanner answers again.
+  let updating = null;
+  const showUpdating = () => {
+    if (updating) return;
+    updating = document.createElement('div');
+    updating.className = 'updating-overlay';
+    updating.setAttribute('role', 'status');
+    updating.innerHTML = '<div class="updating-box"><span class="updating-icon" aria-hidden="true"></span>'
+      + '<h3>Updating LLM Scanner</h3><p>LLM Scanner is restarting with the new version. This page reloads by '
+      + 'itself when it is back, usually within half a minute.</p></div>';
+    document.body.appendChild(updating);
+    let wentDown = false;
+    const began = Date.now();
+    const poll = setInterval(async () => {
+      try {
+        const r = await fetch(window.location.pathname, {cache: 'no-store'});
+        if (r.ok && (wentDown || Date.now() - began > 45000)) { clearInterval(poll); window.location.reload(); }
+      } catch (err) { wentDown = true; }
+    }, 2000);
+  };
+  new MutationObserver(() => {
+    if (!updating && document.querySelector('.update-banner[data-restarting="1"]')) showUpdating();
+  }).observe(document.body, {subtree: true, childList: true});
   // Settings: after Save and restart, follow LLM Scanner to its new port once it answers there.
   let portTimer = null;
   new MutationObserver(() => {
