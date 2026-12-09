@@ -71,10 +71,12 @@ the first time LLM Scanner opens in a browser.
 
 ### Red team tools and upkeep
 
-The Red team tools tab starts and stops the web interfaces of promptfoo (evals and red-team runs) and PyRIT, on
-this computer only, with your installed models listed as promptfoo targets. Models load only while in use, a status
-bar shows GPU and RAM, the app starts at boot, and LLM Scanner, Ollama and garak update with one click after the
-new version has proven it starts.
+The Red team tools tab installs promptfoo (evals and red-team runs) and PyRIT when you press their Install buttons,
+each in its newest release, then starts and stops their web interfaces on this computer only and opens each one in
+a new tab once it answers. Your installed models are listed as promptfoo targets. Models load only while in use, a
+status bar shows GPU and RAM, the app starts at boot, and LLM Scanner, Ollama, garak and the installed red team
+tools update with one click (checked when LLM Scanner starts and with Check for updates). garak only ever moves to
+a newer version.
 
 ## Set up on a fresh Pop!_OS install
 
@@ -134,7 +136,7 @@ model, click **Download** next to Z-Image Turbo on the **Images** tab, or search
 | stable-diffusion.cpp | Runs image models | `~/.local/sd-cpp` |
 | garak, Gradio, PyTorch | Scanner and app packages (exact pinned versions) | `~/llm-scanner/.venv` |
 | uv | Python and package installer | `~/.local/bin/uv` |
-| Node.js, promptfoo, PyRIT | Red team tools (installed by the app when it starts and they're missing, about 2.4 GB) | `~/.local/node`, `~/.local/promptfoo`, `~/.local/pyrit` |
+| Node.js, promptfoo, PyRIT | Red team tools (each installed only from its Install button, in its newest release; about 2.4 GB) | `~/.local/node`, `~/.local/promptfoo`, `~/.local/pyrit` |
 
 Installer options:
 

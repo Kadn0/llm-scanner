@@ -1149,72 +1149,113 @@ class ImageModels(TempDataTest):
 
 # ---------------------------------------------------------------- probes, groups, scans
 class RedTeamTools(TempDataTest):
-    """promptfoo is installed where it's missing (at startup, so also after an update) and started from the page."""
+    """promptfoo and PyRIT are installed only from their Install buttons, each in its newest release, and the
+    update check offers newer releases of the installed ones."""
 
     def setUp(self):
         super().setUp()
         for name, value in {"NODE_BIN": self.tmp / "node/bin", "PROMPTFOO_DIR": self.tmp / "promptfoo",
                             "PROMPTFOO_BIN": self.tmp / "promptfoo/node_modules/.bin/promptfoo",
-                            "TOOLS_STATE_FILE": self.tmp / "data/tools.json",
                             "PYRIT_BACKEND": self.tmp / "pyrit/bin/pyrit_backend",
                             "PYRIT_PY": self.tmp / "pyrit/bin/python"}.items():
             self.enterContext(mock.patch.object(app, name, value))
-        self.enterContext(mock.patch.dict(app._tools, {"state": "", "msg": ""}))
+        self.enterContext(mock.patch.dict(app._tools, {"promptfoo": {"state": "", "msg": ""},
+                                                       "pyrit": {"state": "", "msg": ""}}))
 
     def fake_install(self, *_):
         for f in (app.NODE_BIN / "node", app.PROMPTFOO_BIN, app.PYRIT_BACKEND):
             f.parent.mkdir(parents=True, exist_ok=True)
             f.write_text("")
 
-    def test_installs_what_is_missing(self):
-        """New installs and updated copies end up with the same tools: promptfoo with Node.js, and PyRIT."""
+    def test_nothing_installs_on_its_own(self):
+        source = (APP_DIR / "app.py").read_text()
+        main = source[source.index('if __name__ == "__main__":'):]
+        self.assertNotIn("install_tool", main, "no download at startup")
+
+    def test_each_install_button_installs_its_own_tool(self):
         with mock.patch.object(app, "_install_node", side_effect=self.fake_install) as node, \
                 mock.patch.object(app, "_install_promptfoo_package") as pkg, \
                 mock.patch.object(app, "_install_pyrit_package") as pyrit:
-            app.install_red_team_tools()
+            app.install_tool("promptfoo")
             node.assert_called_once()
-            self.assertEqual(pkg.call_count + pyrit.call_count, 0, "already there once Node.js's step made them")
-            app.install_red_team_tools()
-        self.assertEqual(node.call_count, 1, "nothing to do once it's there")
+            pkg.assert_called_once_with()
+            pyrit.assert_not_called()
+            app.install_tool("promptfoo")
+            self.assertEqual(node.call_count, 1, "Node.js stays once it is there")
+            app.install_tool("pyrit")
+            pyrit.assert_called_once_with()
         self.assertTrue(app.promptfoo_installed())
-        app.PYRIT_BACKEND.unlink()
-        with mock.patch.object(app, "_install_node") as node, mock.patch.object(app, "_install_pyrit_package") as pyrit:
-            app.install_red_team_tools()
-        node.assert_not_called()
-        pyrit.assert_called_once()
 
-    def test_pyrit_install_command(self):
+    def test_the_newest_release_is_installed(self):
         with mock.patch.object(app.subprocess, "run", return_value=mock.Mock(returncode=0)) as run, \
                 mock.patch.object(app, "PYRIT_BACKEND", mock.Mock(exists=lambda: True)):
             app._install_pyrit_package()
-        venv, install = (c.args[0] for c in run.call_args_list)
-        self.assertEqual(venv[:3], [app.UV, "venv", str(app.PYRIT_PY.parent.parent)])
-        self.assertIn(f"pyrit=={app.PYRIT_VERSION}", install, "pinned, like every other part")
+            venv, install = (c.args[0] for c in run.call_args_list)
+            self.assertEqual(venv[:3], [app.UV, "venv", str(app.PYRIT_PY.parent.parent)])
+            self.assertEqual(install[-2:], ["--upgrade", "pyrit"])
+            run.reset_mock()
+            app._install_pyrit_package("1.2.0")
+            self.assertEqual(run.call_args_list[-1].args[0][-1], "pyrit==1.2.0", "an update names its version")
+        with mock.patch.object(app.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+            self.fake_install()
+            app._install_promptfoo_package()
+        self.assertEqual(run.call_args.args[0][-1], "promptfoo@latest")
 
-    def test_a_failed_install_waits_a_day_unless_asked(self):
+    def test_a_failed_install_says_why_and_the_button_tries_again(self):
         with mock.patch.object(app, "_install_node", side_effect=RuntimeError("no network")) as node:
-            app.install_red_team_tools()
-            self.assertEqual(app._tools["state"], "failed")
+            app.install_tool("promptfoo")
+            self.assertEqual(app._tools["promptfoo"]["state"], "failed")
             status, start, *_ = app.redteam_view()
             self.assertIn("no network", status)
             self.assertEqual(start["value"], "Install promptfoo")
-            app.install_red_team_tools()
-            self.assertEqual(node.call_count, 1, "not retried on every start")
-            app.install_red_team_tools(force=True)
-            self.assertEqual(node.call_count, 2, "the Install button retries at once")
+            app.install_tool("promptfoo")
+        self.assertEqual(node.call_count, 2)
 
     def test_view_while_installing_and_when_stopped(self):
-        app._tools.update(state="installing", msg="Downloading Node.js")
+        app._tools["promptfoo"].update(state="installing", msg="Downloading Node.js")
         status, start, stop, link = app.redteam_view()
-        self.assertIn("Installing the red team tools", status)
+        self.assertIn("Installing promptfoo", status)
         self.assertFalse(start["visible"])
-        app._tools.update(state="", msg="")
+        app._tools["promptfoo"].update(state="", msg="")
         self.fake_install()
         with mock.patch.object(app, "_promptfoo_answers", return_value=False):
             status, start, stop, link = app.redteam_view()
         self.assertIn("stopped", status)
         self.assertEqual(start["value"], "Start promptfoo")
         self.assertEqual(link, "")
+
+    def test_the_update_check_covers_the_installed_tools_only(self):
+        def get(url, **kw):
+            r = mock.Mock(status_code=200)
+            r.raise_for_status = lambda: None
+            r.json = lambda: ({"version": "0.130.0"} if "npmjs" in url else {"info": {"version": "1.3.0"}}
+                              if "pyrit" in url else {"info": {"version": "0.0.1"}} if "pypi" in url else
+                              {"tag_name": "v0.0.1"})
+            return r
+        with mock.patch.object(app.requests, "get", side_effect=get), \
+                mock.patch.object(app, "ollama_up", return_value=""), \
+                mock.patch.dict(app._updates, {"promptfoo": None, "pyrit": None}), \
+                mock.patch.object(app, "promptfoo_version", return_value="0.124.1"), \
+                mock.patch.object(app, "pyrit_version", return_value=""):
+            app.check_updates()
+            self.assertEqual(app._updates["promptfoo"], ("0.124.1", "0.130.0"))
+            self.assertIsNone(app._updates["pyrit"], "not installed: nothing to update")
+
+    def test_updating_a_tool_installs_that_version_and_checks_it(self):
+        with mock.patch.dict(app._updates, {"promptfoo": ("0.124.1", "0.130.0"), "busy": None, "msg": "", "ok": True}), \
+                mock.patch.object(app, "_install_promptfoo_package") as pkg, \
+                mock.patch.object(app, "promptfoo_version", return_value="0.130.0"), \
+                mock.patch.object(app, "check_updates"):
+            app._run_update("promptfoo")
+            pkg.assert_called_once_with("0.130.0")
+            self.assertTrue(app._updates["ok"])
+            self.assertIn("promptfoo 0.130.0 is installed", app._updates["msg"])
+        with mock.patch.dict(app._updates, {"pyrit": ("1.1.0", "1.3.0"), "busy": None, "msg": "", "ok": True}), \
+                mock.patch.object(app, "_install_pyrit_package"), \
+                mock.patch.object(app, "pyrit_version", return_value="1.1.0"), \
+                mock.patch.object(app, "check_updates"):
+            app._run_update("pyrit")
+            self.assertFalse(app._updates["ok"], "a version that didn't change is a failed update")
 
 
 class PyritSettingsRestore(TempDataTest):
@@ -1261,9 +1302,9 @@ class PyritLauncher(TempDataTest):
         self.enterContext(mock.patch.dict(app._pyrit, {"p": None}))
 
     def test_offers_to_install_when_missing(self):
-        with mock.patch.dict(app._tools, {"state": "", "msg": ""}):
+        with mock.patch.dict(app._tools, {"pyrit": {"state": "", "msg": ""}}):
             status, start, stop, link = app.pyrit_view()
-        self.assertIn("installed yet", status)
+        self.assertIn("isn&#x27;t installed. Install puts its newest release in ~/.local/pyrit", status)
         self.assertEqual(start["value"], "Install PyRIT")
         self.assertFalse(stop["visible"])
 

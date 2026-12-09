@@ -842,9 +842,11 @@ for _name, _text, _expected in (("plain_release", "1.2.3", (1, 2, 3)), ("v_prefi
 class UpdatesBase(unittest.TestCase):
     def setUp(self):
         self.enterContext(mock.patch.dict(app._updates, {
-            "checked": 0.0, "ollama": None, "garak": None, "app": None, "busy": None, "pct": None, "msg": "",
-            "ok": True, "restarting": False, "msg_expires": None, "dismissed": {}}))
+            "checked": 0.0, "ollama": None, "garak": None, "promptfoo": None, "pyrit": None, "app": None, "busy": None,
+            "pct": None, "msg": "", "ok": True, "restarting": False, "msg_expires": None, "dismissed": {}}))
         self.enterContext(mock.patch.object(app, "APP_VERSION", "1.0.0"))
+        for tool in ("promptfoo_version", "pyrit_version"):  # not installed here: no update check for them
+            self.enterContext(mock.patch.object(app, tool, return_value=""))
         self.garak_version = self.enterContext(mock.patch.object(app.importlib.metadata, "version",
                                                                  return_value="0.17.0"))
         self.enterContext(mock.patch.dict(app._proc, {"p": None}))
@@ -869,9 +871,11 @@ class UpdatesBase(unittest.TestCase):
             return app.check_updates()
 
     def controls(self):
-        box, msg, row_app, row_ollama, row_garak, lbl_app, lbl_ollama, lbl_garak, all_btn, dismiss = app.update_controls()
+        box, msg, *rest = app.update_controls()
+        n = len(app.UPDATE_KINDS)
+        rows, all_btn, dismiss = rest[:n], rest[2 * n], rest[2 * n + 1]
         return {"box": box["visible"], "msg": msg, "all": all_btn["visible"], "dismiss": dismiss["visible"],
-                "rows": {"app": row_app["visible"], "ollama": row_ollama["visible"], "garak": row_garak["visible"]}}
+                "rows": {k: r["visible"] for k, r in zip(app.UPDATE_KINDS, rows) if k in ("app", "ollama", "garak")}}
 
 
 class CheckUpdates(UpdatesBase):
@@ -1047,11 +1051,12 @@ class RedTeamBase(TempDataTest):
         super().setUp()
         for name, value in {"NODE_BIN": self.tmp / "node/bin", "PROMPTFOO_DIR": self.tmp / "promptfoo",
                             "PROMPTFOO_BIN": self.tmp / "promptfoo/node_modules/.bin/promptfoo",
-                            "PROMPTFOO_DATA": self.tmp / "data/promptfoo", "TOOLS_STATE_FILE": self.tmp / "data/tools.json",
+                            "PROMPTFOO_DATA": self.tmp / "data/promptfoo",
                             "PYRIT_BACKEND": self.tmp / "pyrit/bin/pyrit_backend", "PYRIT_PY": self.tmp / "pyrit/bin/python",
                             "PYRIT_DATA": self.tmp / "data/pyrit"}.items():
             self.enterContext(mock.patch.object(app, name, value))
-        self.enterContext(mock.patch.dict(app._tools, {"state": "", "msg": ""}))
+        self.enterContext(mock.patch.dict(app._tools, {"promptfoo": {"state": "", "msg": ""},
+                                                       "pyrit": {"state": "", "msg": ""}}))
         self.enterContext(mock.patch.dict(app._promptfoo, {"p": None}))
         self.enterContext(mock.patch.dict(app._pyrit, {"p": None}))
         self.pf_answers = self.enterContext(mock.patch.object(app, "_promptfoo_answers", return_value=False))
@@ -1093,7 +1098,7 @@ class Promptfoo(RedTeamBase):
         self.assertTrue(app.promptfoo_installed())
 
     def test_view_after_a_failed_install_offers_to_retry(self):
-        app._tools.update(state="failed", msg="no network")
+        app._tools["promptfoo"].update(state="failed", msg="no network")
         status, start, stop, link = app.redteam_view()
         self.assertIn('class="note-line error"', status)
         self.assertIn("The last attempt failed: no network", status)
@@ -1122,22 +1127,22 @@ class Promptfoo(RedTeamBase):
     def test_start_when_missing_installs_in_the_background(self):
         with mock.patch.object(app.threading, "Thread") as thread, mock.patch.object(app.subprocess, "Popen") as popen:
             views = list(app.start_promptfoo())
-        self.assertIs(thread.call_args.kwargs["target"], app.install_red_team_tools)
-        self.assertEqual(thread.call_args.kwargs["kwargs"], {"force": True})
+        self.assertIs(thread.call_args.kwargs["target"], app.install_tool)
+        self.assertEqual(thread.call_args.kwargs["args"], ("promptfoo",))
         thread.return_value.start.assert_called_once()
         popen.assert_not_called()
         self.assertEqual(len(views), 1)
         self.assertEqual(views[0][1]["value"], "Install promptfoo")
 
     def test_start_while_installing_waits_for_the_install(self):
-        app._tools.update(state="installing", msg="Downloading Node.js")
-        self.sleep.side_effect = lambda secs: app._tools.update(state="", msg="")
+        app._tools["promptfoo"].update(state="installing", msg="Downloading Node.js")
+        self.sleep.side_effect = lambda secs: app._tools["promptfoo"].update(state="", msg="")
         with mock.patch.object(app.threading, "Thread") as thread:
             views = list(app.start_promptfoo())
         thread.assert_not_called()
         self.assertEqual(len(views), 2)
-        self.assertIn("Installing the red team tools (once). Downloading Node.js", views[0][0])
-        self.assertIn("installed yet", views[1][0])
+        self.assertIn("Installing promptfoo. Downloading Node.js", views[0][0])
+        self.assertIn("isn&#x27;t installed", views[1][0])
 
     def test_start_launches_promptfoo_locally_with_telemetry_off(self):
         self.install_promptfoo()
@@ -1224,8 +1229,7 @@ class Pyrit(RedTeamBase):
     def test_start_when_missing_installs_in_the_background(self):
         with mock.patch.object(app.threading, "Thread") as thread, mock.patch.object(app.subprocess, "Popen") as popen:
             views = list(app.start_pyrit())
-        self.assertEqual(thread.call_args.kwargs, {"target": app.install_red_team_tools, "kwargs": {"force": True},
-                                                   "daemon": True})
+        self.assertEqual(thread.call_args.kwargs, {"target": app.install_tool, "args": ("pyrit",), "daemon": True})
         popen.assert_not_called()
         self.sleep.assert_called_once_with(0.5)
         self.assertEqual(views[-1][1]["value"], "Install PyRIT")

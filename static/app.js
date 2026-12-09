@@ -835,6 +835,29 @@
   let filterTimer = null;
   new MutationObserver(() => { clearTimeout(filterTimer); filterTimer = setTimeout(filterModels, 50); })
     .observe(document.body, {subtree: true, childList: true});
+  // Start promptfoo / Start PyRIT: a tab opens at once (a click may open one; a page that opens it later is blocked)
+  // saying the tool is starting, and moves to the tool's page when its Open link appears. If it fails, the tab closes.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('button.tool-start');
+    if (!btn || !/^start/i.test(btn.textContent.trim())) return;  // (Install isn't a start)
+    const card = btn.closest('.card');
+    const name = btn.textContent.trim().replace(/^start\s+/i, '');
+    const win = window.open('', '_blank');
+    if (!win) return;
+    win.document.title = `Starting ${name}`;
+    win.document.body.style.cssText = 'font:16px/1.5 "Open Sans",sans-serif;padding:40px;background:#111418;color:#e8ebef';
+    win.document.body.textContent = `Starting ${name}. This tab opens it when it is ready (PyRIT takes about half a minute).`;
+    const began = Date.now();
+    const wait = setInterval(() => {
+      const link = card && card.querySelector('a.pf-open');
+      const failed = card && card.querySelector('.note-line.error');
+      if (link) { clearInterval(wait); win.location.href = link.href; }
+      else if (win.closed || Date.now() - began > 240000 || (failed && Date.now() - began > 3000)) {
+        clearInterval(wait);
+        if (!win.closed) win.close();
+      }
+    }, 500);
+  });
   // Copy summary (Reports): the shown report as text, for an email, a chat or a ticket.
   document.addEventListener('click', async (e) => {
     const btn = e.target.closest('button.share-copy');

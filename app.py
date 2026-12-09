@@ -510,7 +510,7 @@ APP_FILES = ["app.py", "analyst_report.py", "judge.py", "judge_skill.md", "garak
              "probe_sizes.json", "promptfoo_localhost.cjs", "static", "example"]
 OLLAMA_DIR = Path.home() / ".local/ollama"
 KEEP_ON_UPDATE = {"data", ".venv", ".git", ".gitignore", ".github"}  # never replaced by a release
-_updates = {"checked": 0.0, "ollama": None, "garak": None, "app": None, "busy": None, "pct": None, "msg": "",
+_updates = {"checked": 0.0, "ollama": None, "garak": None, "promptfoo": None, "pyrit": None, "app": None, "busy": None, "pct": None, "msg": "",
             "ok": True}
 
 
@@ -519,8 +519,9 @@ def _version_tuple(v):
 
 
 def check_updates():
-    """Compare LLM Scanner, Ollama and garak with their latest releases (only when asked: the Check for updates
-    button, or after installing an update). Returns the names of the ones that couldn't be checked."""
+    """Compare LLM Scanner, Ollama, garak and the installed red team tools with their latest releases (when LLM
+    Scanner starts, on the Check for updates button, and after installing an update). Returns the names of the ones
+    that couldn't be checked."""
     if _updates.get("restarting"):
         return []
     _updates["checked"] = time.time()
@@ -541,6 +542,19 @@ def check_updates():
         _updates["garak"] = (installed, tag) if _version_tuple(tag) > _version_tuple(installed) else None
     except Exception:
         failed.append("garak")
+    for kind, installed, latest in (
+            ("promptfoo", promptfoo_version(), lambda: requests.get("https://registry.npmjs.org/promptfoo/latest",
+                                                                    timeout=10).json()["version"]),
+            ("pyrit", pyrit_version(), lambda: requests.get("https://pypi.org/pypi/pyrit/json",
+                                                            timeout=10).json()["info"]["version"])):
+        if not installed:  # only the tools you installed are offered updates
+            _updates[kind] = None
+            continue
+        try:
+            tag = latest()
+            _updates[kind] = (installed, tag) if _version_tuple(tag) > _version_tuple(installed) else None
+        except Exception:
+            failed.append(UPDATE_NAMES[kind])
     try:
         r = requests.get(f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest", timeout=10)
         r.raise_for_status()
@@ -568,7 +582,7 @@ def check_updates_now():
     if failed:
         _updates.update(ok=False, msg=f"Couldn't check {', '.join(failed)} for updates. Check the internet connection "
                                       "and try again.")
-    elif not (_updates["app"] or _updates["ollama"] or _updates["garak"]):
+    elif not any(_updates[k] for k in UPDATE_KINDS):
         try:
             garak = importlib.metadata.version("garak")
         except Exception:
@@ -601,7 +615,8 @@ def update_banner():
     return ""
 
 
-UPDATE_NAMES = {"app": "LLM Scanner", "ollama": "Ollama", "garak": "garak"}
+UPDATE_NAMES = {"app": "LLM Scanner", "ollama": "Ollama", "garak": "garak", "promptfoo": "promptfoo", "pyrit": "PyRIT"}
+UPDATE_KINDS = ("app", "ollama", "garak", "promptfoo", "pyrit")  # the update box's rows, in this order
 
 
 def update_versions(kind):
@@ -629,8 +644,8 @@ def update_controls():
     dismissed = _updates.get("dismissed") or {}
     available = [k for k in UPDATE_ORDER if _updates[k] and dismissed.get(k) != update_versions(k)[1]]
     show = busy or bool(_updates["msg"]) or bool(available)
-    rows = [gr.update(visible=kind in available and not busy) for kind in ("app", "ollama", "garak")]
-    labels = [update_item_html(kind) for kind in ("app", "ollama", "garak")]
+    rows = [gr.update(visible=kind in available and not busy) for kind in UPDATE_KINDS]
+    labels = [update_item_html(kind) for kind in UPDATE_KINDS]
     return (gr.update(visible=show), update_banner(), *rows, *labels,
             gr.update(visible=len(available) > 1 and not busy), gr.update(visible=show and not busy))
 
@@ -873,6 +888,22 @@ def _run_update(kind):
                 subprocess.run(["systemctl", "--user", "start", "ollama"], check=False)
                 _updates["ok"] = False
                 _updates["msg"] = f"{detail} The previous version was restored."
+        elif kind in ("promptfoo", "pyrit"):
+            installed, version = _updates[kind]
+            name = UPDATE_NAMES[kind]
+            _set_progress(f"Installing {name} {version}", None)
+            was_running = (_promptfoo_ours() if kind == "promptfoo" else _pyrit_ours())
+            (stop_promptfoo if kind == "promptfoo" else stop_pyrit)()  # (a running tool would hold its files)
+            if kind == "promptfoo":
+                _install_promptfoo_package(version)
+            else:
+                _install_pyrit_package(version)
+            now = promptfoo_version() if kind == "promptfoo" else pyrit_version()
+            if now != version:
+                raise RuntimeError(f"{name} reports version {now or 'none'} after installing {version}")
+            _updates[kind] = None
+            _updates["msg"] = (f"{name} {version} is installed." +
+                               (" Start it again on the Red team tools page." if was_running else ""))
         else:
             installed, version = _updates["garak"]
             _set_progress(f"Downloading and installing garak {version}", None)
@@ -898,7 +929,7 @@ def _run_update(kind):
             check_updates()
 
 
-UPDATE_ORDER = ("ollama", "garak", "app")  # LLM Scanner last: it restarts the app
+UPDATE_ORDER = ("ollama", "garak", "promptfoo", "pyrit", "app")  # LLM Scanner last: it restarts the app
 
 
 def _run_all_updates():
@@ -6651,14 +6682,12 @@ def _promptfoo_ours():
     return bool(p and p.poll() is None)
 
 
-# Installed by LLM Scanner when missing (at startup, so also right after an update), into ~/.local like Ollama.
+# Installed into ~/.local like Ollama, only when asked (the Install buttons on the Red team tools page), each in its
+# newest release; the update check offers newer releases of the installed ones. Node.js, which promptfoo runs on, is
+# the one fixed version (its long-term-support release, checked against its published SHA-256).
 NODE_VERSION = "24.21.0"
-PROMPTFOO_VERSION = "0.124.1"
-PYRIT_VERSION = "1.1.0"
 PYRIT_PYTHON = "3.12"
-TOOLS_STATE_FILE = DATA_DIR / "tools_install.json"  # when an automatic install last failed, so it waits a day
-TOOLS_RETRY_SECS = 86400
-_tools = {"state": "", "msg": ""}  # state: "installing", "failed" or ""
+_tools = {"promptfoo": {"state": "", "msg": ""}, "pyrit": {"state": "", "msg": ""}}  # state: "installing", "failed", ""
 
 
 def promptfoo_installed():
@@ -6698,21 +6727,23 @@ def _install_node():
         shutil.rmtree(work, ignore_errors=True)
 
 
-def _install_promptfoo_package():
+def _install_promptfoo_package(version="latest"):
     env = os.environ | {"PATH": f"{NODE_BIN}:{os.environ.get('PATH', '')}", "npm_config_update_notifier": "false",
                         "npm_config_fund": "false", "npm_config_audit": "false"}
     PROMPTFOO_DIR.mkdir(parents=True, exist_ok=True)
     r = subprocess.run(["nice", "-n", "10", str(NODE_BIN / "npm"), "install", "--prefix", str(PROMPTFOO_DIR),
-                        f"promptfoo@{PROMPTFOO_VERSION}"], env=env, capture_output=True, text=True, timeout=3600)
+                        f"promptfoo@{version}"], env=env, capture_output=True, text=True, timeout=3600)
     if r.returncode or not PROMPTFOO_BIN.exists():
         raise RuntimeError("npm couldn't install promptfoo: " + (r.stderr or r.stdout or "").strip()[-300:])
 
 
-def _install_pyrit_package():
-    """PyRIT in its own environment in ~/.local/pyrit (its packages don't mix with garak's), made with uv."""
+def _install_pyrit_package(version=None):
+    """PyRIT in its own environment in ~/.local/pyrit (its packages don't mix with garak's), made with uv: the newest
+    release, or the version given."""
     venv = PYRIT_PY.parent.parent
     for cmd in ([UV, "venv", str(venv), "--python", PYRIT_PYTHON, "--allow-existing"],
-                ["nice", "-n", "10", UV, "pip", "install", "--python", str(PYRIT_PY), f"pyrit=={PYRIT_VERSION}"]):
+                ["nice", "-n", "10", UV, "pip", "install", "--python", str(PYRIT_PY), "--upgrade",
+                 f"pyrit=={version}" if version else "pyrit"]):
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=3600)
         if r.returncode:
             raise RuntimeError("couldn't install PyRIT: " + (r.stderr or r.stdout or "").strip()[-300:])
@@ -6720,37 +6751,52 @@ def _install_pyrit_package():
         raise RuntimeError("PyRIT installed without its web interface (pyrit_backend)")
 
 
-def install_red_team_tools(force=False):
-    """Install what the Red team tools page runs, where it's missing: Node.js and promptfoo (about 1.6 GB) and PyRIT
-    (about 0.8 GB), into ~/.local. Runs at startup, which includes the restart after an update, so new installs and
-    updated copies end up with the same tools; an automatic attempt that failed waits a day, Install buttons don't."""
-    if _tools["state"] == "installing" or (promptfoo_installed() and PYRIT_BACKEND.exists()):
+def install_tool(kind):
+    """The Install buttons: the newest promptfoo (with Node.js, about 1.6 GB) or PyRIT (about 0.8 GB), into ~/.local.
+    Nothing is installed without one."""
+    t = _tools[kind]
+    if t["state"] == "installing":
         return
-    if not force:
-        try:
-            if time.time() - json.loads(TOOLS_STATE_FILE.read_text()).get("failed", 0) < TOOLS_RETRY_SECS:
-                return
-        except (OSError, ValueError):
-            pass
-    _tools.update(state="installing", msg="")
+    t.update(state="installing", msg="")
     try:
-        if not (NODE_BIN / "node").exists():
-            _tools["msg"] = f"Downloading Node.js {NODE_VERSION}..."
-            _install_node()
-        if not PROMPTFOO_BIN.exists():
-            _tools["msg"] = f"Installing promptfoo {PROMPTFOO_VERSION}..."
+        if kind == "promptfoo":
+            if not (NODE_BIN / "node").exists():
+                t["msg"] = f"Downloading Node.js {NODE_VERSION}..."
+                _install_node()
+            t["msg"] = "Installing the newest promptfoo..."
             _install_promptfoo_package()
-            print(f"Installed promptfoo {PROMPTFOO_VERSION} with Node.js {NODE_VERSION}", flush=True)
-        if not PYRIT_BACKEND.exists():
-            _tools["msg"] = f"Installing PyRIT {PYRIT_VERSION}..."
+            print(f"Installed promptfoo {promptfoo_version()} with Node.js {NODE_VERSION}", flush=True)
+        else:
+            t["msg"] = "Installing the newest PyRIT..."
             _install_pyrit_package()
-            print(f"Installed PyRIT {PYRIT_VERSION}", flush=True)
-        _tools.update(state="", msg="")
-        TOOLS_STATE_FILE.unlink(missing_ok=True)
+            print(f"Installed PyRIT {pyrit_version()}", flush=True)
+        t.update(state="", msg="")
     except Exception as e:
-        _tools.update(state="failed", msg=str(e)[-300:])
-        TOOLS_STATE_FILE.write_text(json.dumps({"failed": time.time(), "error": str(e)[-300:]}), encoding="utf-8")
-        print(f"Could not install the red team tools: {e}", flush=True)
+        t.update(state="failed", msg=str(e)[-300:])
+        print(f"Could not install {'promptfoo' if kind == 'promptfoo' else 'PyRIT'}: {e}", flush=True)
+
+
+def _installing_view(kind, name, size, where):
+    """The status line, Install button and no link while a tool isn't installed (or is being installed)."""
+    t = _tools[kind]
+    if t["state"] == "installing":
+        return (note_html(f"Installing {name}. {t['msg']}", "loading"), gr.update(visible=False),
+                gr.update(visible=False), "")
+    why = f"The last attempt failed: {t['msg']} " if t["state"] == "failed" else ""
+    return (note_html(f"{name} isn't installed. {why}Install puts its newest release in {where} (about {size}).",
+                      "error" if t["state"] == "failed" else ""),
+            gr.update(value=f"Install {name}", visible=True, interactive=True), gr.update(visible=False), "")
+
+
+def _start_installing(kind, view):
+    """Start (shown as Install) on a tool that isn't installed: install it, showing progress until it is done."""
+    if _tools[kind]["state"] != "installing":
+        threading.Thread(target=install_tool, args=(kind,), daemon=True).start()
+        time.sleep(0.5)
+    while _tools[kind]["state"] == "installing":
+        yield view()
+        time.sleep(2)
+    yield view()
 
 
 def restore_pyrit_settings(home=None):
@@ -6789,15 +6835,8 @@ def restore_pyrit_settings(home=None):
 
 def redteam_view():
     """(promptfoo status line, Start, Stop, Open link) for the current state."""
-    if not promptfoo_installed():
-        if _tools["state"] == "installing":
-            return (note_html(f"Installing the red team tools (once). {_tools['msg']}", "loading"),
-                    gr.update(visible=False), gr.update(visible=False), "")
-        why = (f"The last attempt failed: {_tools['msg']} " if _tools["state"] == "failed" else
-               "It installs on its own when LLM Scanner starts, or now with the button. ")
-        return (note_html(f"promptfoo isn't installed yet. {why}It goes into ~/.local/node and ~/.local/promptfoo "
-                          "(about 1.6 GB).", "error" if _tools["state"] == "failed" else ""),
-                gr.update(value="Install promptfoo", visible=True, interactive=True), gr.update(visible=False), "")
+    if not promptfoo_installed() or _tools["promptfoo"]["state"] == "installing":
+        return _installing_view("promptfoo", "promptfoo", "1.6 GB", "~/.local/node and ~/.local/promptfoo")
     link = (f'<a class="pf-open" href="{PROMPTFOO_URL}" target="_blank" rel="noopener">Open promptfoo</a>'
             f'<span class="pf-url">{PROMPTFOO_URL}</span>')
     if _promptfoo_ours():
@@ -6817,13 +6856,7 @@ def redteam_view():
 def start_promptfoo():
     """Start promptfoo's web interface and wait until it answers, or install it first if it's missing."""
     if not promptfoo_installed():
-        if _tools["state"] != "installing":
-            threading.Thread(target=install_red_team_tools, kwargs={"force": True}, daemon=True).start()
-            time.sleep(0.5)
-        while _tools["state"] == "installing":
-            yield redteam_view()
-            time.sleep(2)
-        yield redteam_view()
+        yield from _start_installing("promptfoo", redteam_view)
         return
     if _promptfoo_ours() or _promptfoo_answers():
         yield redteam_view()
@@ -6913,15 +6946,8 @@ def _pyrit_answers():
 
 def pyrit_view():
     """(PyRIT status line, Start, Stop, Open link) for the current state."""
-    if not PYRIT_BACKEND.exists():
-        if _tools["state"] == "installing":
-            return (note_html(f"Installing the red team tools (once). {_tools['msg']}", "loading"),
-                    gr.update(visible=False), gr.update(visible=False), "")
-        why = (f"The last attempt failed: {_tools['msg']} " if _tools["state"] == "failed" else
-               "It installs on its own when LLM Scanner starts, or now with the button. ")
-        return (note_html(f"PyRIT isn't installed yet. {why}It goes into ~/.local/pyrit (about 0.8 GB).",
-                          "error" if _tools["state"] == "failed" else ""),
-                gr.update(value="Install PyRIT", visible=True, interactive=True), gr.update(visible=False), "")
+    if not PYRIT_BACKEND.exists() or _tools["pyrit"]["state"] == "installing":
+        return _installing_view("pyrit", "PyRIT", "0.8 GB", "~/.local/pyrit")
     link = (f'<a class="pf-open" href="{PYRIT_URL}" target="_blank" rel="noopener">Open PyRIT</a>'
             f'<span class="pf-url">{PYRIT_URL}</span>')
     if _pyrit_ours():
@@ -6942,13 +6968,7 @@ def start_pyrit():
     """Start PyRIT's web interface and show it starting until it answers (it loads for about half a minute), or
     install it first if it's missing."""
     if not PYRIT_BACKEND.exists():
-        if _tools["state"] != "installing":
-            threading.Thread(target=install_red_team_tools, kwargs={"force": True}, daemon=True).start()
-            time.sleep(0.5)
-        while _tools["state"] == "installing":
-            yield pyrit_view()
-            time.sleep(2)
-        yield pyrit_view()
+        yield from _start_installing("pyrit", pyrit_view)
         return
     if _pyrit_ours() or _pyrit_answers():
         yield pyrit_view()
@@ -7027,7 +7047,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
             update_dismiss = gr.Button("", size="sm", scale=0, min_width=0, visible=False, elem_classes="up-close")
             update_html = gr.HTML()
             update_rows, update_labels, update_buttons = [], [], {}
-            for _kind in ("app", "ollama", "garak"):
+            for _kind in UPDATE_KINDS:
                 with gr.Row(equal_height=True, elem_classes="up-item", visible=False) as _row:
                     update_labels.append(gr.HTML(elem_classes="up-item-label"))
                     update_buttons[_kind] = gr.Button("Update", variant="primary", size="sm", scale=0, min_width=90)
@@ -7491,7 +7511,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                         f'<a href="{PROMPTFOO_DOCS}" target="_blank" rel="noopener">promptfoo red-team guide</a></p>')
                 pf_status = gr.HTML(elem_classes="note")
                 with gr.Row():
-                    pf_start = gr.Button("Start promptfoo", variant="primary", scale=0, min_width=180)
+                    pf_start = gr.Button("Start promptfoo", variant="primary", scale=0, min_width=180,
+                                         elem_classes="tool-start")  # static/app.js opens its page once it answers
                     pf_stop = gr.Button("Stop promptfoo", variant="stop", scale=0, min_width=180, visible=False)
                     pf_link = gr.HTML(elem_classes="pf-link")
                 pf_targets = gr.HTML()
@@ -7500,7 +7521,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 pyrit_info = gr.HTML(elem_classes="card-head-sub")
                 py_status = gr.HTML(elem_classes="note")
                 with gr.Row():
-                    py_start = gr.Button("Start PyRIT", variant="primary", scale=0, min_width=180)
+                    py_start = gr.Button("Start PyRIT", variant="primary", scale=0, min_width=180,
+                                         elem_classes="tool-start")
                     py_stop = gr.Button("Stop PyRIT", variant="stop", scale=0, min_width=180, visible=False)
                     py_link = gr.HTML(elem_classes="pf-link")
 
@@ -7806,7 +7828,6 @@ if __name__ == "__main__":
             restore_pyrit_settings()  # from a data export in the home folder, if PyRIT has no settings yet
         except Exception as e:
             print(f"Could not restore PyRIT's settings: {e}", flush=True)
-        threading.Thread(target=install_red_team_tools, daemon=True).start()  # only does work where it's missing
         threading.Thread(target=check_updates, daemon=True).start()  # once at startup; after that, on request
     ui.queue().launch(server_name="127.0.0.1", server_port=int(os.environ.get("LLM_SCANNER_PORT", 7861)),
                       inbrowser="--no-browser" not in sys.argv, allowed_paths=[str(GARAK_RUNS), str(ATTACH_DIR), str(IMAGES_DIR)],

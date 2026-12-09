@@ -78,19 +78,26 @@ def serves(port, timeout=90):
 
 class UpdateState(unittest.TestCase):
     def setUp(self):
-        p = mock.patch.dict(app._updates, {"checked": 0.0, "ollama": None, "garak": None, "app": None, "busy": None,
-                                           "pct": None, "msg": "", "ok": True, "restarting": False})
+        p = mock.patch.dict(app._updates, {"checked": 0.0, "ollama": None, "garak": None, "promptfoo": None,
+                                           "pyrit": None, "app": None, "busy": None, "pct": None, "msg": "", "ok": True,
+                                           "restarting": False})
         p.start()
         self.addCleanup(p.stop)
+        for tool in ("promptfoo_version", "pyrit_version"):  # not installed here: no update check for them
+            t = mock.patch.object(app, tool, return_value="")
+            t.start()
+            self.addCleanup(t.stop)
 
 
 class Checking(UpdateState):
     def box(self):
         """update_controls as a dict: box, message, rows/labels per kind, Update all, Dismiss."""
-        box, msg, row_app, row_ollama, row_garak, lbl_app, lbl_ollama, lbl_garak, all_btn, dismiss = app.update_controls()
-        return {"box": box["visible"], "msg": msg, "rows": {"app": row_app["visible"], "ollama": row_ollama["visible"],
-                "garak": row_garak["visible"]}, "labels": {"app": lbl_app, "ollama": lbl_ollama, "garak": lbl_garak},
-                "all": all_btn["visible"], "dismiss": dismiss["visible"]}
+        box, msg, *rest = app.update_controls()
+        n = len(app.UPDATE_KINDS)
+        rows, labels = dict(zip(app.UPDATE_KINDS, rest[:n])), dict(zip(app.UPDATE_KINDS, rest[n:2 * n]))
+        keep = ("app", "ollama", "garak")
+        return {"box": box["visible"], "msg": msg, "rows": {k: rows[k]["visible"] for k in keep},
+                "labels": {k: labels[k] for k in keep}, "all": rest[2 * n]["visible"], "dismiss": rest[2 * n + 1]["visible"]}
 
     def test_checked_once_at_startup_then_on_request(self):
         src = (APP_DIR / "app.py").read_text()
