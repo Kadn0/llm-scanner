@@ -2522,6 +2522,8 @@ class SettingsPage(TempDataTest):
 
     def test_saving_a_port_checks_it_then_restarts_there(self):
         self.assertIn("from 1024 to 65535", app.save_port(80)[0])
+        port_box = next(b for b in app.ui.blocks.values() if getattr(b, "elem_id", None) == "settings-port")
+        self.assertIsNone(port_box.minimum, "the range is checked here, not by Gradio (its error is a bare toast)")
         self.assertIn("from 1024 to 65535", app.save_port("x")[0])
         self.assertIn("already uses port 7861", app.save_port(7861)[0])
         with socket.socket() as busy:
@@ -2547,10 +2549,16 @@ class SettingsPage(TempDataTest):
 
     def test_start_with_the_computer_and_open_at_login(self):
         with mock.patch.object(app, "_systemctl", return_value=mock.Mock(returncode=0, stdout="", stderr="")) as svc:
-            self.assertIn("will start when the computer starts", app.set_run_at_startup(True))
+            self.assertIn("will start when the computer starts", app.set_run_at_startup(True)[0])
             svc.assert_called_with("enable", "ollama", "llm-scanner")
-            self.assertIn("no longer start", app.set_run_at_startup(False))
+            self.assertIn("no longer start", app.set_run_at_startup(False)[0])
             svc.assert_called_with("disable", "ollama", "llm-scanner")
+        missing = mock.Mock(returncode=1, stdout="", stderr="Failed to enable unit, unit ollama.service does not exist.")
+        with mock.patch.object(app, "_systemctl", return_value=missing), \
+                mock.patch.object(app, "runs_at_startup", return_value=False):
+            note, switch = app.set_run_at_startup(True)
+        self.assertIn("services aren&#x27;t installed", note)
+        self.assertFalse(switch["value"], "the switch goes back when nothing changed")
         app.set_open_at_login(True)
         self.assertIn(f"Exec={APP_DIR / 'llm-scanner.sh'}", app.AUTOSTART_FILE.read_text())
         app.set_open_at_login(False)
@@ -2871,7 +2879,7 @@ class ExternalServices(TempDataTest):
         *_, (note, _) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "k", paste))
         self.assertIn("Already added: my-gpt4o, o3-mini.", note)
         *_, (note, _) = list(app.multi_add("", "k", paste))
-        self.assertIn("Enter the base URL above first", note)
+        self.assertIn("Enter the base URL: the Target URI", note)
         *_, (note, _) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "k", "Succeeded\n2024-11-20"))
         self.assertIn("No model names found", note)
 

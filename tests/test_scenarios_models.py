@@ -530,7 +530,7 @@ class SearchFlow(ModelsTest):
         with mock.patch.object(app, "hf_find_repos", side_effect=RuntimeError("HTTP 503")):
             out = list(app.search_models(app.SRC_HF, "smollm"))
         self.assertEqual(len(out), 2)
-        self.assertIn("Search failed: HTTP 503", out[-1][2])
+        self.assertIn("Hugging Face answered the search with an error (HTTP 503)", out[-1][2])
         self.assertFalse(out[-1][4]["visible"])
 
     def test_search_for_a_non_gguf_repository_explains_the_conversions(self):

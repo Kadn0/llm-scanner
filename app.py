@@ -1126,7 +1126,7 @@ def normalize_base_url(url):
     if url.endswith("/anthropic/v1"):
         url = url.removesuffix("/v1")
     if not url:
-        return "", "Enter the service's base URL, for example https://api.openai.com/v1."
+        return "", "Enter the base URL: the Target URI on your Foundry deployment's Details tab."
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return "", "The base URL must start with https:// (or http:// for a server on your own network)."
@@ -1292,7 +1292,7 @@ def test_service(url, model, key, old=None):
 
 def _service_name_problem(name, taken=()):
     if not name:
-        return "Give the model a name, for example *OpenAI gpt-4o-mini*."
+        return "Give the model a name, for example *gpt-4o*."
     if name.startswith(GROUP_PREFIX) or len(name) > 80:
         return "Choose a shorter name."
     if name in taken:
@@ -1368,7 +1368,7 @@ def multi_add(url, key, text):
     above and add the ones that answer. Streams (note, models list version)."""
     base, problem = normalize_base_url(url)
     if problem:
-        yield note_html(f"Enter the base URL above first. {problem.replace('*', '')}", "error"), gr.update()
+        yield note_html(problem.replace('*', ''), "error"), gr.update()
         return
     found = model_candidates(text)
     if not found:
@@ -2010,6 +2010,20 @@ UNCENSORED_RE = re.compile(r"abliterat|uncensor|heretic|obliterat", re.I)
 _ollama_meta = {}
 
 
+def search_error(e, where):
+    """A failed search in words: what went wrong and what to do, not the library's exception text."""
+    code = e.response.status_code if isinstance(e, requests.HTTPError) and e.response is not None else None
+    if code is None and (m := re.search(r"\bHTTP (\d{3})\b", str(e))):
+        code = int(m.group(1))
+    if code:
+        if code == 429:
+            return f"{where} is limiting searches right now. Wait a minute and search again."
+        return f"{where} answered the search with an error (HTTP {code}). Try again in a moment."
+    if isinstance(e, (requests.ConnectionError, requests.Timeout)):
+        return f"Couldn't reach {where}. Check the internet connection and search again."
+    return f"The search failed: {e}"
+
+
 def note_html(text, kind=""):
     """Status line under the search fields. kind: '', 'loading', 'error'."""
     spinner = '<span class="spinner"></span>' if kind == "loading" else ""
@@ -2244,7 +2258,8 @@ def search_models(source, query):
                 found = f"{q} is not in GGUF format, so these are converted versions of it. " + found
     except Exception as e:
         yield (gr.update(choices=[PLEASE_CHOOSE], value="", interactive=False), no_version,
-               note_html(f"Search failed: {e}", "error"), gr.update(interactive=False), hide)
+               note_html(search_error(e, "Hugging Face" if source != SRC_OLLAMA else "the Ollama library"), "error"),
+               gr.update(interactive=False), hide)
         return
     if not choices:
         msg = (f"No models named \"{q}\" found in the Ollama library." if source == SRC_OLLAMA else
@@ -3032,7 +3047,7 @@ def image_search(query):
                         repos.append(m["id"])
     except Exception as e:
         yield (gr.update(choices=[PLEASE_CHOOSE], value="", interactive=False), no_version,
-               note_html(f"Search failed: {e}", "error"), gr.update(interactive=False), hide)
+               note_html(search_error(e, "Hugging Face"), "error"), gr.update(interactive=False), hide)
         return
     if not repos:
         yield (gr.update(choices=[PLEASE_CHOOSE], value="", interactive=False), no_version,
@@ -7081,12 +7096,17 @@ def save_port(port):
 
 
 def set_run_at_startup(on):
+    """(note, the switch as it now stands): a change that couldn't be made puts the switch back."""
     r = _systemctl("enable" if on else "disable", *SERVICE_UNITS)
     if not r or r.returncode:
-        return note_html("Couldn't change the services: " + ((r.stderr or r.stdout).strip()[-200:] if r else
-                                                              "systemctl isn't available"), "error")
-    return note_html("LLM Scanner and Ollama will start when the computer starts." if on else
-                     "LLM Scanner and Ollama will no longer start on their own. Open LLM Scanner from the app menu.")
+        detail = (r.stderr or r.stdout).strip() if r else ""
+        why = ("LLM Scanner's services aren't installed on this computer. Install LLM Scanner with install.sh to "
+               "start it with the computer." if not r or "does not exist" in detail or "not found" in detail else
+               f"systemctl said: {detail[-200:]}")
+        return note_html(f"Couldn't change this. {why}", "error"), gr.update(value=runs_at_startup())
+    return (note_html("LLM Scanner and Ollama will start when the computer starts." if on else
+                      "LLM Scanner and Ollama will no longer start on their own. Open LLM Scanner from the app menu."),
+            gr.update(value=on))
 
 
 def set_open_at_login(on):
@@ -7732,7 +7752,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
             with gr.Column(elem_classes="card settings-card"):
                 gr.HTML('<h2>LLM Scanner</h2><p class="sub">How LLM Scanner runs on this computer.</p>')
                 with gr.Row(equal_height=True):
-                    set_port = gr.Number(label="Port", value=app_port(), precision=0, minimum=1024, maximum=65535,
+                    set_port = gr.Number(label="Port", value=app_port(), precision=0,  # (save_port checks the range)
                                          scale=0, min_width=280, elem_id="settings-port",
                                          info="The page's address is http://127.0.0.1:<port>.")
                     set_port_btn = gr.Button("Save and restart", variant="secondary", scale=0, min_width=180,
@@ -7962,7 +7982,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     # the Settings page
     ui.load(settings_state, outputs=[set_port, set_startup, set_login, set_awake], show_progress="hidden")
     set_port_btn.click(save_port, set_port, [set_note, set_port_moved], show_progress="hidden")
-    set_startup.input(set_run_at_startup, set_startup, set_note, show_progress="hidden")
+    set_startup.input(set_run_at_startup, set_startup, [set_note, set_startup], show_progress="hidden")
     set_login.input(set_open_at_login, set_login, set_note, show_progress="hidden")
     set_awake.input(set_keep_awake, set_awake, set_note, show_progress="hidden")
     set_delete_models.click(delete_all_models, set_delete_confirm, [set_models_note, models_version, images_version],

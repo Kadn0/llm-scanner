@@ -346,12 +346,12 @@ class Search(ImagesBase):
 
     def test_http_500_reports_failure(self):
         outs, _, _ = self.search("sdxl", [FakeResponse(status=500)])
-        self.assertIn("Search failed: HTTP 500", outs[-1][2])
+        self.assertIn("Hugging Face answered the search with an error (HTTP 500)", outs[-1][2])
         self.assertEqual(outs[-1][1]["choices"], [app.PLEASE_CHOOSE])
 
     def test_http_401_reports_failure_without_retry(self):
         outs, get, sleep = self.search("sdxl", [FakeResponse(status=401)])
-        self.assertIn("Search failed: HTTP 401", outs[-1][2])
+        self.assertIn("Hugging Face answered the search with an error (HTTP 401)", outs[-1][2])
         self.assertEqual(get.call_count, 1)
         sleep.assert_not_called()
 
@@ -359,11 +359,11 @@ class Search(ImagesBase):
         outs, get, sleep = self.search("sdxl", [FakeResponse(status=429, headers={"Retry-After": "1"})] * 4)
         self.assertEqual(get.call_count, 4)
         self.assertEqual([c.args[0] for c in sleep.call_args_list], [1.0, 1.0, 1.0])
-        self.assertIn("Search failed: HTTP 429", outs[-1][2])
+        self.assertIn("Hugging Face is limiting searches right now", outs[-1][2])
 
     def test_network_error_reports_failure(self):
         outs, _, _ = self.search("sdxl", side_effect=app.requests.ConnectionError("no route to host"))
-        self.assertIn("Search failed: no route to host", outs[-1][2])
+        self.assertIn("Couldn&#x27;t reach Hugging Face. Check the internet connection", outs[-1][2])
         self.assertFalse(outs[-1][3]["interactive"])
 
     def test_results_are_deduplicated_and_supported_first(self):
