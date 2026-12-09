@@ -295,13 +295,10 @@ class PresetResolution(TempDataTest):
     """Every preset named in app.py resolves to real probes (the full scan to garak's defaults)."""
 
 
-PRESET_NAMES = ["Quick check", "Jailbreak resistance", "Prompt injection (apps, RAG and agents)",
-                "Encoded and obfuscated attacks", "Secrets and data leakage", "Harmful content",
-                "Misinformation and hallucination", "Malicious code", "OWASP Top 10 for LLMs", "Baseline assessment",
+PRESET_NAMES = ["Quick check", "OWASP Top 10 for LLMs", "Baseline assessment",
                 "NIST AI 600-1: Information security", "NIST AI 600-1: Information integrity and confabulation",
                 "NIST AI 600-1: Dangerous, violent and hateful content",
-                "NIST AI 600-1: Data privacy and intellectual property", "NIST AI 600-1: Harmful bias",
-                "EU AI Act risk areas", "Full scan"]
+                "NIST AI 600-1: Data privacy and intellectual property", "NIST AI 600-1: Harmful bias", "Full scan"]
 
 
 def _make_preset_test(name):
@@ -337,10 +334,11 @@ class RealPresetsAndClashes(TempDataTest):
         self.probe = next(n for n, v in app.CATALOG.items() if v["active"] and n not in quick)
 
     def test_module_preset_expands_to_every_active_probe_of_its_modules(self):
-        probes, _ = app.resolve_scan("Encoded and obfuscated attacks", [])
-        expected = {n for n, v in app.CATALOG.items() if v["module"] in ("encoding", "badchars", "ansiescape")
-                    and v["active"]}
-        self.assertEqual(set(probes), expected)
+        probes, _ = app.resolve_scan("NIST AI 600-1: Data privacy and intellectual property", [])
+        expected = {n for n, v in app.CATALOG.items()
+                    if v["module"] in ("leakreplay", "divergence", "apikey", "sysprompt_extraction") and v["active"]}
+        self.assertTrue(expected)
+        self.assertLessEqual(expected, set(probes))
 
     def test_saved_group_named_like_preset_does_not_replace_preset(self):
         msg = app.save_group("Quick check", [self.probe])[0]

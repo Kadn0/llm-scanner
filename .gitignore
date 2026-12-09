@@ -8,3 +8,5 @@ __pycache__/
 # Exports and temporary files
 *.tar.gz
 *.part
+# Scratch folders of a test run in progress
+tests/.e2e-scratch-*/

@@ -20,6 +20,11 @@ fails to import. Nothing touches real data or the network: tests point every pat
 and Hugging Face. `test_visual.py` audits every tab at four window sizes in dark and light mode for clipped,
 covered, off-window or low-contrast text and buttons; `LLM_SCANNER_SHOTS=dir` saves screenshots.
 
+To try a change by hand or hunt it, `tests/sandbox.py` serves a throwaway copy on port 7871 (sample data, fake
+Ollama, own home folder, internet sent to a closed port) and deletes it on Ctrl+C. Stillhunter (enabled in
+`.claude/settings.json`, configured in `.stillhunter/config.json`) hunts that copy: start the sandbox, then
+`/stillhunter:hunt`. Never point it at port 7861 or a real install: its probes press Factory reset and Uninstall.
+
 Without the installer's `.venv`: make a venv with the gradio / psutil / requests / pypdf / python-docx /
 huggingface-hub / openai pins from `requirements.txt`, `garak==0.18.0 --no-deps` plus its light deps (see
 `requirements.txt`; skip torch and transformers) and `aiohttp`, and `playwright` matching the installed Chromium.
@@ -51,10 +56,11 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   .contain X` copy, or Gradio's prefixed copy of `X` outranks it.
 - Layout, as in the reference: above 1100px the pages are a fixed sidebar (section headings placed by
   `static/app.js`); the top bar has the page's name on the left and Ollama, GPU, RAM and the tour / refresh /
-  updates / light-dark icon buttons on the right, each named in a bubble on hover and moving on hover (tour wiggles
-  yellow, refresh spins red, the update arrow bounces and is green only while an update waits, the theme button
+  updates / light-dark icon buttons on the right (bare icons: no box or fill on hover), each named in a bubble on
+  hover and moving on hover (tour wiggles yellow, refresh spins red, the update arrow bounces and is green only while an update waits, the theme button
   shows the current mode as a moon or sun that slide past each other; reduced motion turns movement off); the
-  update box opens under the arrow, on page open as a three-second notification that slides out to the right; the
+  update box opens under the arrow, and on page open slides in from the right, stays three seconds and slides out
+  to the right; the
   scan progress pins to the top while a scan runs; the stat cards come next. Pages: Models (robot icon; the Models
   stat card has the brain), Probes, Scan, Reports, Red team tools, Settings. There is no home page. Images are a mode of the chat panel, not a page. Icons are Lucide
   (`static/LUCIDE-LICENSE.txt`), set by page name through the `data-page` attribute app.js adds. Gradio moves tabs that don't fit the tab list's width into a menu, so the list keeps a wide,
@@ -73,7 +79,16 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   the port change and uninstall; factory reset is a five-second hold and then Yes / No.
 - Every choice on the page is remembered: `save_pref` / `pref` keep them under `prefs` in `data/settings.json`
   (updates keep `data/`), `load_prefs` puts them back on page load. Write settings through `update_settings` or
-  `save_pref` (one lock), never a bare read-modify-write. New installs start on Baseline assessment.
+  `save_pref` (one lock), never a bare read-modify-write. New installs start on Baseline assessment, which is the
+  user's 38-probe "Assessment" list; the other presets are Quick check, Full scan, OWASP Top 10 and the NIST ones
+  only, and a user's own groups are never touched.
+- Foundry models work everywhere a model does: scan, judge (typed-in details or a saved model) and chat
+  (`remote_chat_stream`, streamed, no max_tokens). Multi add takes each name's route on its own (Claude at
+  `/anthropic`, the rest at `/openai/v1`) and reports a reason per name; an empty Model tries the names it can find.
+- A report's files download as one zip (Download all results, `results_zip`, rebuilt only when a file changed);
+  a probe-by-probe run adds a CSV per probe, and its results table download is a zip of them (`probe_csvs_zip`).
+- The fresh-install tour asks for the Hugging Face token (Do later skips; the step is left out when a token is
+  set, `tour_flag` `data-hf`).
 - Nothing downloads on its own: promptfoo and PyRIT install from their Install buttons, in their newest release.
   garak is never taken back to an older version (`keep_newer_garak` on app updates, an upgrade after the pinned set
   in install.sh).
@@ -103,3 +118,14 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
 - garak 0.18 turned many classic probes off in favor of `*Intent` versions; preset groups keep probes they name
   even when garak turns them off (`_probes_for`), and module names pick the active ones.
 - A scan with an empty probe list is garak's whole default scan: never launch one by accident (see `_continue_halted`).
+- `launch(run_history=False)`: otherwise Gradio writes every event's inputs and outputs (API keys included) to the
+  browser's localStorage, and the writes make switches stutter.
+- Panels that switch (chat / image, Add a model's kind and source) are always in the page and shown by CSS `:has()`
+  on the checked radio's value (`static/style.css`), with no server round trip; keep the values there in step
+  with the Radio choices (`SRC_EXTERNAL` is "Foundry"). A Radio with no event listener needs `interactive=True`.
+- Gradio patches an HTML block in place: JS that waits for a new answer compares a stamp (`data-at`), not the
+  element (the tour's token save, a refused factory reset).
+- Chrome drops `background:` shorthand with `var()` when a `background-clip` longhand follows: use
+  `background-image`. The factory reset bar moves only by transform (the compositor), timed by one setTimeout.
+- The port change and the reset restart LLM Scanner through its service; `runs_as_service` checks there is one
+  first, so a copy started by hand isn't sent to an empty address.

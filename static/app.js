@@ -133,8 +133,11 @@
      text: 'Models is where you add models, chat with them and make images. Probes, Scan and Reports are for testing a model and reading the results. Red team tools runs promptfoo and PyRIT for more testing.'},
     {sel: '.add-model-card', page: 'Models', title: 'Add a model',
      text: 'Add your Microsoft Foundry deployments under Foundry: the steps say where to find the address and key. Multi add takes the whole deployments table at once. Hugging Face and Ollama download models to run on this computer, and Image models finds models for making images.'},
+    {sel: '.add-model-card', page: 'Models', title: 'Your Hugging Face token', hf: true,
+     skip: () => document.querySelector('#tour-due')?.dataset.hf === '1',
+     text: 'garak downloads some of its probes and detectors from Hugging Face, and the models you add from there come from it too. With a free read token (huggingface.co/settings/tokens) Hugging Face doesn\'t slow those downloads down, and gated models open. It stays on this computer. You can add it later with the gear on this card.'},
     {sel: '.chat-card', page: 'Models', title: 'Chat and images',
-     text: 'Talk to a model you installed, or switch to Image to generate pictures. Your chats and images are kept on the left.'},
+     text: 'Talk to a model on this computer or one you added from Foundry, or switch to Image to generate pictures. Your chats and images are kept on the left.'},
     {sel: '.top-row > .statusrow', page: 'Models', title: 'Status and settings',
      text: 'Ollama, the graphics card and memory at a glance. The buttons replay this tour, refresh everything, check for updates and switch between light and dark.'},
     {sel: '.kpis', page: 'Models', title: 'At a glance',
@@ -149,6 +152,7 @@
      text: 'Run this tour again any time with this button.'},
   ];
   let tourAt = -1;
+  let tourSteps = TOUR;  // the steps of this run of the tour: TOUR without the ones that don't apply
   const tourEls = {};
   const closeTour = (done) => {
     tourAt = -1;
@@ -160,7 +164,7 @@
   };
   const placeTour = () => {
     if (tourAt < 0) return;
-    const step = TOUR[tourAt];
+    const step = tourSteps[tourAt];
     // the part to light up: its first visible match, or with all: the box around every visible match (the page
     // buttons, not the wide and invisible list that holds them)
     const shown = step.sel ? [...document.querySelectorAll(step.sel)].filter((el) => el.offsetParent || el.getClientRects().length) : [];
@@ -192,43 +196,94 @@
   };
   const showStep = (i) => {
     tourAt = i;
-    const step = TOUR[i];
+    const step = tourSteps[i];
     const {card} = tourEls;
-    card.querySelector('.tour-count').textContent = `${i + 1} of ${TOUR.length}`;
+    card.querySelector('.tour-count').textContent = `${i + 1} of ${tourSteps.length}`;
     card.querySelector('h3').textContent = step.title;
     card.querySelector('p').textContent = step.text;
     card.querySelector('.tour-back').style.visibility = i ? 'visible' : 'hidden';
-    card.querySelector('.tour-next').textContent = i === TOUR.length - 1 ? 'Done' : 'Next';
+    const hf = card.querySelector('.tour-hf');
+    hf.hidden = !step.hf;
+    if (step.hf) {
+      hf.querySelector('input').value = '';
+      hf.querySelector('.tour-hf-msg').textContent = '';
+      hf.querySelector('.tour-hf-msg').className = 'tour-hf-msg';
+    }
+    // the token step can be put off: its Next says Do later until a token is saved
+    card.querySelector('.tour-next').textContent = i === tourSteps.length - 1 ? 'Done' : step.hf ? 'Do later' : 'Next';
     const tab = step.page && mainTabs().find((b) => b.textContent.trim() === step.page);
     if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();
     setTimeout(() => {
       const target = step.sel && document.querySelector(step.sel);
       if (target) target.scrollIntoView({block: 'center', behavior: 'instant'});
       placeTour();
-      card.querySelector('.tour-next').focus({preventScroll: true});
+      (step.hf ? card.querySelector('.tour-hf input') : card.querySelector('.tour-next')).focus({preventScroll: true});
     }, tab ? 450 : 60);
+  };
+  // The token step's Save: the token goes to LLM Scanner through hidden fields (#tour-hf-token, #tour-hf-save), which
+  // checks it with Hugging Face and answers in #tour-hf-note.
+  const saveTourToken = () => {
+    const {card} = tourEls;
+    const input = card.querySelector('.tour-hf input');
+    const msg = card.querySelector('.tour-hf-msg');
+    const token = input.value.trim();
+    if (!token) { msg.textContent = 'Paste the token first, or press Do later.'; msg.className = 'tour-hf-msg error'; return; }
+    const box = document.querySelector('#tour-hf-token input, #tour-hf-token textarea');
+    const note = document.querySelector('#tour-hf-note');
+    if (!box || !note) return;
+    const answer = () => note.querySelector('.tour-answer');
+    const before = answer()?.dataset.at;
+    box.value = token;
+    box.dispatchEvent(new Event('input', {bubbles: true}));
+    input.value = '';
+    msg.textContent = 'Checking the token with Hugging Face...';
+    msg.className = 'tour-hf-msg';
+    card.querySelector('.tour-hf-save').disabled = true;
+    const done = (text, error) => {
+      msg.textContent = text;
+      msg.className = 'tour-hf-msg' + (error ? ' error' : ' ok');
+      card.querySelector('.tour-hf-save').disabled = false;
+      if (!error) card.querySelector('.tour-next').textContent = 'Next';
+    };
+    const waitNote = new MutationObserver(() => {
+      const got = answer();
+      if (!got || got.dataset.at === before) return;
+      waitNote.disconnect();
+      done(got.textContent.trim(), !!got.querySelector('.error'));
+    });
+    waitNote.observe(note, {subtree: true, childList: true, characterData: true});
+    setTimeout(() => document.querySelector('#tour-hf-save')?.click(), 50);  // (after Gradio has the token)
   };
   const startTour = () => {
     closeTour(false);
+    tourSteps = TOUR.filter((step) => !(step.skip && step.skip()));
     const spot = document.createElement('div');
     spot.className = 'tour-spot';
     const card = document.createElement('div');
     card.className = 'tour-card';
     card.setAttribute('role', 'dialog');
     card.setAttribute('aria-label', 'Tour of LLM Scanner');
-    card.innerHTML = '<span class="tour-count"></span><h3></h3><p></p><div class="tour-actions">'
+    card.innerHTML = '<span class="tour-count"></span><h3></h3><p></p>'
+      + '<div class="tour-hf" hidden><div class="tour-hf-row"><input type="password" autocomplete="off" '
+      + 'placeholder="hf_..." aria-label="Hugging Face token"><button type="button" class="tour-hf-save">Save</button>'
+      + '</div><span class="tour-hf-msg" role="status"></span></div><div class="tour-actions">'
       + '<button type="button" class="tour-skip">Skip tour</button><span class="tour-gap"></span>'
       + '<button type="button" class="tour-back">Back</button><button type="button" class="tour-next">Next</button></div>';
     document.body.append(spot, card);
     Object.assign(tourEls, {spot, card});
     card.querySelector('.tour-skip').addEventListener('click', () => closeTour(true));
     card.querySelector('.tour-back').addEventListener('click', () => showStep(Math.max(0, tourAt - 1)));
-    card.querySelector('.tour-next').addEventListener('click', () => (tourAt >= TOUR.length - 1 ? closeTour(true) : showStep(tourAt + 1)));
+    card.querySelector('.tour-next').addEventListener('click', () => (tourAt >= tourSteps.length - 1 ? closeTour(true) : showStep(tourAt + 1)));
+    card.querySelector('.tour-hf-save').addEventListener('click', saveTourToken);
+    card.querySelector('.tour-hf input').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); saveTourToken(); }
+    });
     showStep(0);
   };
   document.addEventListener('keydown', (e) => {
     if (tourAt < 0) return;
     if (e.key === 'Escape') closeTour(true);
+    else if (e.target.closest && e.target.closest('.tour-hf input')) return;  // (arrows move the cursor there)
     else if (e.key === 'ArrowRight') tourEls.card.querySelector('.tour-next').click();
     else if (e.key === 'ArrowLeft' && tourAt > 0) showStep(tourAt - 1);
   });
@@ -307,7 +362,8 @@
     ...[...document.querySelectorAll('.segmented .wrap:has(> label)')].map((el) => [el, 'label.selected, label:has(input:checked)']),
   ];
   const placeGliders = () => {
-    for (const [group, selector] of gliderGroups()) {
+    // every size is read first, then written, and only what changed: one layout, not one per group
+    const places = gliderGroups().map(([group, selector]) => {
       let glider = group.querySelector(':scope > .glider');
       if (!glider) {
         glider = document.createElement('span');
@@ -317,11 +373,18 @@
         group.classList.add('has-glider');
       }
       const item = group.querySelector(selector);
-      if (!item || !item.offsetWidth) { glider.style.opacity = '0'; continue; }
+      return [glider, item && item.offsetWidth ? [item.offsetWidth, item.offsetHeight, item.offsetLeft, item.offsetTop] : null];
+    });
+    for (const [glider, box] of places) {
+      const key = box ? box.join(',') : 'none';
+      if (glider.dataset.at === key) continue;
+      glider.dataset.at = key;
+      if (!box) { glider.style.opacity = '0'; continue; }
+      const [w, h, x, y] = box;
       glider.style.opacity = '';
-      glider.style.width = `${item.offsetWidth}px`;
-      glider.style.height = `${item.offsetHeight}px`;
-      glider.style.transform = `translate(${item.offsetLeft}px, ${item.offsetTop}px)`;
+      glider.style.width = `${w}px`;
+      glider.style.height = `${h}px`;
+      glider.style.transform = `translate(${x}px, ${y}px)`;
       if (!glider.classList.contains('ready')) requestAnimationFrame(() => glider.classList.add('ready'));  // no slide on first paint
     }
   };
@@ -854,14 +917,6 @@
   let filterTimer = null;
   new MutationObserver(() => { clearTimeout(filterTimer); filterTimer = setTimeout(filterModels, 50); })
     .observe(document.body, {subtree: true, childList: true});
-  // Email summary: opens the computer's mail program with the summary filled in (attachments can't go in a link).
-  document.addEventListener('click', (e) => {
-    const btn = e.target.closest('button.share-mail');
-    if (!btn) return;
-    const mail = document.querySelector('#share-data')?.dataset.mail;
-    if (mail) window.location.href = mail;
-    else { btn.textContent = 'Choose a report'; setTimeout(() => { btn.textContent = 'Email summary'; }, 1600); }
-  });
   // Start promptfoo / Start PyRIT: a tab opens at once (a click may open one; a page that opens it later is blocked)
   // saying the tool is starting, and moves to the tool's page when its Open link appears. If it fails, the tab closes.
   document.addEventListener('click', (e) => {
@@ -885,41 +940,49 @@
       }
     }, 500);
   });
-  // Updates: the arrow in the top bar is green while an update waits and gray otherwise. When the page opens with
-  // updates waiting, the update box shows them as a notification for three seconds, then slides out to the right;
-  // the arrow brings it back, with every update and Update all. While an update runs, the box stays.
+  // Updates: the arrow in the top bar is green while an update waits and gray otherwise. The update box sits off the
+  // right edge until .up-in brings it in. When the page opens with updates waiting, it slides in from the right as a
+  // notification, stays three seconds and slides back out; the arrow brings it back, with every update and Update
+  // all. While an update runs, and with the result after it, the box stays in.
   let toasted = false, awayTimer = null;
   const updateBox = () => document.querySelector('.top-row > .update-box');
+  // (classList.add and remove rewrite the class attribute even when nothing changes, which would wake the observer
+  // below again at once and lock up the page: change it only when it differs)
+  const setIn = (box, on) => { if (box && box.classList.contains('up-in') !== on) box.classList.toggle('up-in', on); };
+  let wasBusy = false;
   const syncUpdates = () => {
     const flag = document.querySelector('#update-flag');
     if (!flag) return;
     const count = parseInt(flag.dataset.count || '0', 10);
-    document.body.classList.toggle('has-updates', count > 0);
+    if (document.body.classList.contains('has-updates') !== count > 0) document.body.classList.toggle('has-updates', count > 0);
     document.querySelectorAll('button.nav-updates').forEach((b) => {
       const name = count ? `Update available: ${flag.dataset.names}` : 'Check for updates';
       if (b.dataset.bubble !== name) b.dataset.bubble = name;
     });
     const box = updateBox();
     if (!box) return;
-    if (flag.dataset.busy === '1') { box.classList.remove('up-away'); clearTimeout(awayTimer); return; }
+    const busy = flag.dataset.busy === '1';
+    if (busy || wasBusy) { wasBusy = busy; toasted = true; clearTimeout(awayTimer); setIn(box, true); return; }
     const showing = box.offsetParent !== null && box.querySelector('.up-item:not(.hidden)');
     if (!toasted && count && showing) {
       toasted = true;
+      requestAnimationFrame(() => requestAnimationFrame(() => setIn(box, true)));  // (after one frame off screen)
       const away = () => {
         if (box.matches(':hover')) { awayTimer = setTimeout(away, 1000); return; }  // (being read: wait)
-        box.classList.add('up-away');
+        setIn(box, false);
       };
-      awayTimer = setTimeout(away, 3000);
+      awayTimer = setTimeout(away, 3450);  // three seconds after it has slid in
     }
   };
   new MutationObserver(syncUpdates).observe(document.body, {subtree: true, childList: true, attributes: true,
-                                                            attributeFilter: ['data-count', 'data-busy', 'class']});
+                                                            attributeFilter: ['data-count', 'data-busy']});
   setInterval(syncUpdates, 1000);
   document.addEventListener('click', (e) => {
+    if (e.target.closest('.update-box button')) { clearTimeout(awayTimer); return; }  // (Update or close: keep it in)
     if (!e.target.closest('button.nav-updates')) return;
     clearTimeout(awayTimer);
     toasted = true;
-    updateBox()?.classList.remove('up-away');
+    setTimeout(() => setIn(updateBox(), true), 0);
   }, true);
   // After an update LLM Scanner restarts: the page says it is updating (instead of showing a lost connection) and
   // reloads itself once LLM Scanner answers again.
@@ -962,11 +1025,10 @@
 
   // Factory reset: hold the button for five seconds while its bar fills (green, then yellow, then red); letting go
   // earlier cancels. A full hold asks once more, Yes or No; Yes resets.
-  const HOLD_MS = 5000;
+  const HOLD_MS = 5000;  // (as long as the bar's 5s transition in style.css)
   let hold = null;
   const holdReset = (btn) => {
     btn.classList.remove('holding', 'held');
-    btn.style.setProperty('--hold', '0');
     btn.querySelectorAll('.hold-text').forEach((t) => { t.textContent = 'Hold to factory reset'; });
   };
   const askReset = (btn) => {
@@ -982,26 +1044,31 @@
     ask.querySelector('.hold-yes').addEventListener('click', () => {
       ask.querySelector('span').textContent = 'Resetting...';
       ask.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      // a refused reset (a scan is running) answers with an error note: put the button back
+      const note = document.querySelector('#danger-note');
+      // (Gradio patches the note in place, so it is told apart by its stamp, not by its element)
+      const stamp = () => note?.querySelector('.note-line')?.dataset.at;
+      const seen = stamp();
+      const watch = note && new MutationObserver(() => {
+        const line = note.querySelector('.note-line.error');
+        if (!line || stamp() === seen) return;
+        watch.disconnect();
+        ask.remove(); btn.hidden = false; holdReset(btn);
+      });
+      watch?.observe(note, {childList: true, subtree: true, attributes: true, attributeFilter: ['data-at']});
       document.querySelector('#factory-reset-btn')?.click();
     });
   };
   const startHold = (btn) => {
     if (hold) return;
-    btn.classList.add('holding');
+    btn.classList.add('holding');  // the bar's transition runs from here, on its own
     btn.querySelectorAll('.hold-text').forEach((t) => { t.textContent = 'Keep holding...'; });
-    const began = performance.now();
-    const step = (now) => {
-      if (!hold) return;
-      const f = Math.min(1, (now - began) / HOLD_MS);
-      btn.style.setProperty('--hold', f.toFixed(4));
-      if (f >= 1) { hold = null; btn.classList.add('held'); askReset(btn); return; }
-      hold.raf = requestAnimationFrame(step);
-    };
-    hold = {btn, raf: requestAnimationFrame(step)};
+    const timer = setTimeout(() => { hold = null; btn.classList.add('held'); askReset(btn); }, HOLD_MS);
+    hold = {btn, timer};
   };
   const stopHold = () => {
     if (!hold) return;
-    cancelAnimationFrame(hold.raf);
+    clearTimeout(hold.timer);
     const {btn} = hold;
     hold = null;
     holdReset(btn);

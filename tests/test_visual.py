@@ -419,6 +419,49 @@ class Interactions(AppInBrowser):
             page.wait_for_selector(".tour-card", state="visible")
             page.keyboard.press("Escape")
 
+    def test_the_tour_asks_for_a_hugging_face_token_until_one_is_set(self):
+        """With no token set the tour has a step asking for one, which can be put off; once one is saved, the tour
+        leaves the step out."""
+        settings = self.data / "settings.json"
+        self.addCleanup(lambda: settings.write_text(json.dumps(
+            {k: v for k, v in json.loads(settings.read_text()).items() if k != "hf_token"})))
+        page = self.fresh()
+        page.locator("button.nav-tour").click()
+        page.wait_for_selector(".tour-card", state="visible")
+        titles = []
+        while page.locator(".tour-card h3").text_content() != "Your Hugging Face token":
+            titles.append(page.locator(".tour-card h3").text_content())
+            page.locator(".tour-next").click()
+            page.wait_for_timeout(500)
+        page.wait_for_timeout(500)
+        self.assertEqual(page.locator(".tour-next").text_content(), "Do later", "the step can be put off")
+        self.assertIn("free read token", page.locator(".tour-card p").text_content(), "it says why")
+        self.shot(page, "tour-hf-token")
+        self.assertReadable(page, "text", ".tour-card")
+        self.assertReadable(page, "button", ".tour-card")
+        page.locator(".tour-hf input").fill("hf_not_right")
+        page.locator(".tour-hf-save").click()
+        page.wait_for_selector(".tour-hf-msg.error", timeout=15000)
+        self.assertIn("rejected", page.locator(".tour-hf-msg").text_content())
+        self.assertEqual(page.locator(".tour-next").text_content(), "Do later")
+        page.locator(".tour-hf input").fill("hf_a_valid_test_token")
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".tour-hf-msg.ok", timeout=15000)
+        self.assertIn("test-account", page.locator(".tour-hf-msg").text_content())
+        self.assertEqual(page.locator(".tour-next").text_content(), "Next")
+        self.assertNotIn("hf_a_valid_test_token", page.content(), "the token is not left in the page")
+        page.keyboard.press("Escape")
+        page.wait_for_function("document.querySelector('#tour-due')?.dataset.hf === '1'", timeout=15000)
+        page.locator("button.nav-tour").click()
+        page.wait_for_selector(".tour-card", state="visible")
+        seen = []
+        for _ in range(int(page.locator(".tour-count").text_content().split(" of ")[1])):
+            seen.append(page.locator(".tour-card h3").text_content())
+            page.locator(".tour-next").click()
+            page.wait_for_timeout(400)
+        self.assertNotIn("Your Hugging Face token", seen, "a token is set: the step is left out")
+        self.assertEqual(seen[:len(titles)], titles)
+
     def test_judge_card_opens_the_judge_fields_when_none_is_set(self):
         page = self.fresh()
         page.locator(".kpi[data-action=judge-setup]").click()
@@ -525,6 +568,51 @@ class Interactions(AppInBrowser):
         self.assertReadable(page, "text", dialog)
         page.locator(".confirm-cancel").click()
         self.assertEqual(page.locator(".confirm-box").count(), 0, "Cancel closes it")
+
+
+@unittest.skipIf(sync_playwright is None, "needs Playwright")
+class UpdateBoxScript(unittest.TestCase):
+    """static/app.js on a bare page holding only the update box, with no app behind it."""
+    PAGE = ('<div class="top-row"><div class="statusrow"><button class="nav-icon nav-updates">u</button></div>'
+            '<div class="update-box"><div class="up-item">promptfoo 0.1 to 0.2</div><button>Update all</button></div>'
+            '</div><span id="update-flag" data-count="2" data-busy="0" data-names="promptfoo, PyRIT"></span>')
+
+    def setUp(self):
+        self.pw = sync_playwright().start()
+        self.addCleanup(self.pw.stop)
+        browser = self.pw.chromium.launch()
+        self.addCleanup(browser.close)
+        self.page = browser.new_page()
+        html_page = f"<html><body>{self.PAGE}</body></html>"  # (served from an address, so it has localStorage)
+        self.page.route("http://app.test/", lambda route: route.fulfill(body=html_page, content_type="text/html"))
+        self.page.goto("http://app.test/")
+        script = (APP_DIR / "static" / "app.js").read_text()
+        self.page.evaluate(f"() => {{ try {{ ({script})(); }} catch (e) {{ window.scriptError = String(e); }} }}")
+        self.assertIsNone(self.page.evaluate("window.scriptError || null"))
+
+    def box_in(self):
+        return self.page.evaluate("document.querySelector('.update-box').classList.contains('up-in')")
+
+    def test_it_slides_in_as_a_notification_then_out_and_the_arrow_brings_it_back(self):
+        self.page.wait_for_function("document.querySelector('.update-box').classList.contains('up-in')", timeout=3000)
+        self.assertTrue(self.page.evaluate("document.body.classList.contains('has-updates')"), "the arrow turns green")
+        self.page.wait_for_function("!document.querySelector('.update-box').classList.contains('up-in')",
+                                    timeout=6000)
+        self.page.click("button.nav-updates")
+        self.page.wait_for_timeout(100)
+        self.assertTrue(self.box_in())
+
+    def test_the_page_keeps_answering_while_an_update_runs(self):
+        """An observer that rewrote the box's class on every change locked the page up as soon as an update ran
+        (Update all for promptfoo and PyRIT looked like a crash)."""
+        self.page.evaluate("document.querySelector('#update-flag').dataset.busy = '1'")
+        self.page.wait_for_timeout(300)
+        self.page.set_default_timeout(3000)
+        self.assertEqual(self.page.evaluate("1 + 1"), 2, "the page still runs scripts")
+        self.assertTrue(self.box_in(), "the box stays in while the update runs")
+        self.page.evaluate("document.querySelector('#update-flag').dataset.busy = '0'")
+        self.page.wait_for_timeout(4500)
+        self.assertTrue(self.box_in(), "and with the result after it")
 
 
 if __name__ == "__main__":
