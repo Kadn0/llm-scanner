@@ -824,8 +824,8 @@
   }, true);
   // Saved chat names are cut with an ellipsis in the sidebar: hovering one shows the whole name.
   const titleChats = () => document.querySelectorAll('.chat-item-row button.chat-item').forEach((b) => {
-    const t = b.innerText.trim();
-    if (b.title !== t) b.title = t;
+    const t = b.textContent.trim();  // (not innerText: that is empty while the sidebar is collapsed)
+    if (t && b.title !== t) b.title = t;
   });
   new MutationObserver(titleChats).observe(document.body, {subtree: true, childList: true, characterData: true});
   titleChats();
