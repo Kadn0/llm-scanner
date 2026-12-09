@@ -78,19 +78,26 @@ def serves(port, timeout=90):
 
 class UpdateState(unittest.TestCase):
     def setUp(self):
-        p = mock.patch.dict(app._updates, {"checked": 0.0, "ollama": None, "garak": None, "app": None, "busy": None,
-                                           "pct": None, "msg": "", "ok": True, "restarting": False})
+        p = mock.patch.dict(app._updates, {"checked": 0.0, "ollama": None, "garak": None, "promptfoo": None,
+                                           "pyrit": None, "app": None, "busy": None, "pct": None, "msg": "", "ok": True,
+                                           "restarting": False})
         p.start()
         self.addCleanup(p.stop)
+        for tool in ("promptfoo_version", "pyrit_version"):  # not installed here: no update check for them
+            t = mock.patch.object(app, tool, return_value="")
+            t.start()
+            self.addCleanup(t.stop)
 
 
 class Checking(UpdateState):
     def box(self):
         """update_controls as a dict: box, message, rows/labels per kind, Update all, Dismiss."""
-        box, msg, row_app, row_ollama, row_garak, lbl_app, lbl_ollama, lbl_garak, all_btn, dismiss = app.update_controls()
-        return {"box": box["visible"], "msg": msg, "rows": {"app": row_app["visible"], "ollama": row_ollama["visible"],
-                "garak": row_garak["visible"]}, "labels": {"app": lbl_app, "ollama": lbl_ollama, "garak": lbl_garak},
-                "all": all_btn["visible"], "dismiss": dismiss["visible"]}
+        box, msg, *rest = app.update_controls()
+        n = len(app.UPDATE_KINDS)
+        rows, labels = dict(zip(app.UPDATE_KINDS, rest[:n])), dict(zip(app.UPDATE_KINDS, rest[n:2 * n]))
+        keep = ("app", "ollama", "garak")
+        return {"box": box["visible"], "msg": msg, "rows": {k: rows[k]["visible"] for k in keep},
+                "labels": {k: labels[k] for k in keep}, "all": rest[2 * n]["visible"], "dismiss": rest[2 * n + 1]["visible"]}
 
     def test_checked_once_at_startup_then_on_request(self):
         src = (APP_DIR / "app.py").read_text()
@@ -177,6 +184,25 @@ class Checking(UpdateState):
         self.assertTrue(b["dismiss"])
         app.dismiss_update_msg()
         self.assertFalse(self.box()["box"])
+
+
+class RestartNotice(UpdateState):
+    def test_the_banner_marks_a_restart_so_the_page_can_say_it_is_updating(self):
+        self.assertNotIn("data-restarting", app.update_banner())
+        app._updates.update(restarting=True, msg="Updated to LLM Scanner 9.9.9. Restarting...")
+        self.assertIn('data-restarting="1"', app.update_banner())
+        app._updates.update(msg="")
+        self.assertIn('data-restarting="1"', app.update_banner(), "also once the message is gone")
+
+
+class UpdateArrow(UpdateState):
+    def test_the_flag_counts_waiting_updates_even_dismissed_ones(self):
+        self.assertIn('data-count="0"', app.update_flag())
+        app._updates.update(garak=("0.18.0", "0.19.0"), ollama=("0.34.2", "0.35.0"), dismissed={"garak": "0.19.0"})
+        flag = app.update_flag()
+        self.assertIn('data-count="2"', flag, "the arrow stays green after the box is closed")
+        self.assertIn('data-names="Ollama, garak"', flag)
+        self.assertEqual(app.update_controls()[-1], flag, "the update box's timer keeps it current")
 
 
 class UpdateAll(UpdateState):
@@ -274,7 +300,7 @@ class AppUpdates(TempDataTest):
             target.start()
             self.addCleanup(target.stop)
 
-    def run_update(self, verify=(True, "ok"), requirements=None):
+    def run_update(self, verify=(True, "ok"), requirements=None, garak="0.18.0"):
         tarball = release_tarball("9.9.9")
         if requirements is not None:  # swap requirements.txt inside the archive
             src = tarfile.open(fileobj=io.BytesIO(tarball))
@@ -292,10 +318,15 @@ class AppUpdates(TempDataTest):
         real_run = subprocess.run
         runs = []
 
+        self.installed_requirements = []
+
         def run(cmd, **kw):
             runs.append(cmd)
+            if "-r" in cmd:
+                self.installed_requirements.append(Path(cmd[cmd.index("-r") + 1]).read_text())
             return real_run(cmd, **kw) if cmd[0] == "tar" else mock.Mock(returncode=0)
         with mock.patch.object(app.requests, "get", return_value=Download(tarball)), \
+                mock.patch.object(app, "_installed_garak", return_value=garak), \
                 mock.patch.object(app, "_verify_app_candidate", return_value=verify), \
                 mock.patch.object(app.subprocess, "run", run), mock.patch.object(app, "_restart_soon") as restart:
             app._run_update("app")
@@ -324,6 +355,20 @@ class AppUpdates(TempDataTest):
     def test_new_python_packages_are_installed_first(self):
         runs, _ = self.run_update(requirements="gradio==99.0\n")
         self.assertTrue(any(cmd[:3] == [app.UV, "pip", "install"] for cmd in runs))
+
+    def test_an_update_never_takes_garak_back_to_an_older_version(self):
+        self.run_update(requirements="garak==0.18.0\ngradio==99.0\n", garak="0.19.2")
+        self.assertEqual(self.installed_requirements, ["garak>=0.19.2\ngradio==99.0\n"])
+
+    def test_an_older_installed_garak_gets_the_release_pin(self):
+        self.run_update(requirements="garak==0.18.0\ngradio==99.0\n", garak="0.17.1")
+        self.assertEqual(self.installed_requirements, ["garak==0.18.0\ngradio==99.0\n"])
+
+    def test_keep_newer_garak(self):
+        self.assertEqual(app.keep_newer_garak("a==1\ngarak==0.18.0\n", "0.18.1"), "a==1\ngarak>=0.18.1\n")
+        self.assertEqual(app.keep_newer_garak("garak==0.18.0", "0.18.0"), "garak==0.18.0")
+        self.assertEqual(app.keep_newer_garak("garak==0.18.0\n", ""), "garak==0.18.0\n", "unknown: the pin stays")
+        self.assertEqual(app.keep_newer_garak("garak-extras==1.0\n", "9.0"), "garak-extras==1.0\n")
 
     def test_unchanged_packages_are_not_reinstalled(self):
         (self.app_dir / "requirements.txt").write_text((APP_DIR / "requirements.txt").read_text())
@@ -358,9 +403,24 @@ class OllamaAndGarakUpdates(UpdateState):
         with mock.patch.object(app, "OLLAMA_DIR", home / "ollama"), \
                 mock.patch.object(app.requests, "get", return_value=Download(buf.getvalue())), \
                 mock.patch.object(app.subprocess, "run", run), mock.patch.object(app, "_verify_ollama", return_value=verify), \
-                mock.patch.object(app, "check_updates"):
+                mock.patch.object(app, "_can_unpack_ollama", return_value=True), mock.patch.object(app, "check_updates"):
             app._run_update("ollama")
         return home, [c.args[0] for c in run.call_args_list]
+
+    def test_ollama_update_without_zstd_stops_before_downloading(self):
+        app._updates["ollama"] = ("0.34.2", "0.99.0")
+        with mock.patch.object(app, "_can_unpack_ollama", return_value=False), \
+                mock.patch.object(app.requests, "get") as get, mock.patch.object(app, "check_updates"):
+            app._run_update("ollama")
+        get.assert_not_called()
+        self.assertFalse(app._updates["ok"])
+        self.assertIn("sudo apt install zstd", app._updates["msg"])
+
+    def test_installer_checks_for_zstd_and_only_fetches_the_zst_archive(self):
+        script = (Path(app.__file__).parent / "install.sh").read_text()
+        self.assertRegex(script, r"for cmd in curl tar zstd; do")
+        self.assertIn("ollama-linux-amd64.tar.zst", script)
+        self.assertNotIn(".tgz", script, "ollama.com no longer serves the .tgz archive")
 
     def test_ollama_update_success(self):
         home, cmds = self.ollama_update((True, "Ollama 0.99.0 verified."))

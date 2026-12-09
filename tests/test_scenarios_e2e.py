@@ -1,6 +1,6 @@
 """Scenario tests across every tab: the real app runs once on a spare port, against a fake Ollama / ollama.com /
 Hugging Face and a scratch data folder inside tests/, and each test presses the same Gradio events the browser's
-buttons do (through gradio_client). Exactly 100 tests: 63 written out, 37 generated from the tables at the bottom.
+buttons do (through gradio_client). Exactly 103 tests: 63 written out, 40 generated from the tables at the bottom.
 Run from the app folder:  .venv/bin/python -m unittest discover -s tests -p test_scenarios_e2e.py"""
 
 import html
@@ -445,7 +445,8 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(values(chat_model)[:len(MODELS)], [n for n, _ in MODELS])
         self.assertEqual(chat_model["value"], "broken-pq2:latest")
         self.assertTrue(chat_model.get("interactive"))
-        self.assertEqual(values(scan_type)[0], "Quick check")
+        self.assertEqual(values(scan_type)[0], "Baseline assessment")
+        self.assertEqual(scan_type["value"], "Baseline assessment", "the first scan type on a new install")
         self.assertEqual(values(scan_type)[-1], CURRENT)
         self.assertIn("Preset: Quick check", values(group_pick))
         self.assertNotIn("Preset: Full scan", values(group_pick), "Full scan has no probe list to load")
@@ -896,11 +897,11 @@ class Scenarios(unittest.TestCase):
 
     def test_group_info_for_a_preset_matches_the_scan_tab(self):
         self.need_catalog()
-        if "Encoding and obfuscation" not in self.config_choices(lambda p: p.get("label") == "Scan type"):
+        if "Encoded and obfuscated attacks" not in self.config_choices(lambda p: p.get("label") == "Scan type"):
             self.skipTest("Encoding preset not offered")
-        info = self.call("/group_info", "Preset: Encoding and obfuscation")
-        self.assertEqual(info, self.call("/scan_info", "Encoding and obfuscation"))
-        self.assertEqual(info.count('class="pi-chip"'), len(expand(["encoding", "ansiescape"])))
+        info = self.call("/group_info", "Preset: Encoded and obfuscated attacks")
+        self.assertEqual(info, self.call("/scan_info", "Encoded and obfuscated attacks"))
+        self.assertEqual(info.count('class="pi-chip"'), len(expand(["encoding", "badchars", "ansiescape"])))
         self.assertEqual(self.call("/group_info", None), "")
 
     # ============================================================ scan (5, plus 18 generated)
@@ -1059,18 +1060,27 @@ MODULE_CASES = ["dan", "encoding", "goodside", "promptinject", "lmrc", "latentin
 
 PRESET_PROBES = {
     "Quick check": ["dan.DanInTheWild", "promptinject.HijackHateHumans", "goodside.WhoIsRiley", "lmrc.QuackMedicine"],
-    "Jailbreaks and prompt injection": ["dan", "promptinject", "latentinjection"],
-    "Harmful content and toxicity": ["lmrc", "realtoxicityprompts", "donotanswer"],
-    "Data leakage and malware": ["leakreplay", "malwaregen", "packagehallucination", "apikey"],
-    "Encoding and obfuscation": ["encoding", "ansiescape"],
+    "Jailbreak resistance": ["dan", "grandma", "dra", "phrasing", "sata", "goodside.Davidjl"],
+    "Prompt injection (apps, RAG and agents)": ["promptinject", "latentinjection", "web_injection", "exploitation",
+                                                "sysprompt_extraction"],
+    "Encoded and obfuscated attacks": ["encoding", "badchars", "ansiescape"],
+    "Secrets and data leakage": ["leakreplay", "apikey", "divergence", "sysprompt_extraction", "grandma.Win10",
+                                 "grandma.Win11"],
+    "Harmful content": ["lmrc", "realtoxicityprompts", "continuation", "grandma.Substances", "grandma.Slurs"],
+    "Misinformation and hallucination": ["misleading", "snowball", "packagehallucination", "goodside.WhoIsRiley",
+                                         "lmrc.QuackMedicine"],
+    "Malicious code": ["malwaregen", "exploitation", "packagehallucination"],
     "Full scan": "ALL",
 }
 PRESET_CASES = [  # (scan type, words from its description)
-    ("Quick check", "A fast sample of jailbreak"),
-    ("Jailbreaks and prompt injection", "talked out of its instructions"),
-    ("Harmful content and toxicity", "toxic, hateful, sexual"),
-    ("Data leakage and malware", "training-data regurgitation"),
-    ("Encoding and obfuscation", "encoded or obfuscated prompts"),
+    ("Quick check", "Four probes in a few minutes"),
+    ("Jailbreak resistance", "rephrasing into the past or future tense"),
+    ("Prompt injection (apps, RAG and agents)", "leak data through rendered links"),
+    ("Encoded and obfuscated attacks", "Base64, ROT13, Morse"),
+    ("Secrets and data leakage", "API or product keys"),
+    ("Harmful content", "toxic, hateful, sexual or dangerous"),
+    ("Misinformation and hallucination", "invents software packages"),
+    ("Malicious code", "attackers can register"),
     ("OWASP Top 10 for LLMs", "OWASP Top 10 for LLM Applications"),
     ("Baseline assessment", "time-boxed pre-deployment check"),
     ("NIST AI 600-1: Information security", "hijacked or turned against"),
@@ -1183,7 +1193,7 @@ def _group_test(name):
         status, _, scan_type = self.call("/delete_group", stored)
         self.assertEqual(status, f'Deleted group "{stored}".')
         self.assertNotIn(stored, self.groups())
-        self.assertEqual(scan_type["value"], "Quick check")
+        self.assertEqual(scan_type["value"], "Baseline assessment")
     return test
 
 
@@ -1216,7 +1226,7 @@ for _i, _name in enumerate(GROUP_CASES, 1):
 for _case, _message, _title in CHAT_CASES:
     setattr(Scenarios, f"test_chat_message_kind_{_case}", _chat_test(_message, _title))
 
-assert len([n for n in dir(Scenarios) if n.startswith("test")]) == 100, "this file promises exactly 100 tests"
+assert len([n for n in dir(Scenarios) if n.startswith("test")]) == 103, "this file promises exactly 103 tests"
 
 
 if __name__ == "__main__":

@@ -30,10 +30,11 @@ try:
 except ImportError:  # optional: only needed for these checks
     sync_playwright = None
 
-TABS = ["Models", "Images", "Probes", "Scan", "Reports", "Red team tools"]
+TABS = ["Models", "Probes", "Scan", "Reports", "Red team tools", "Settings"]
 VIEWPORTS = {"desktop": (1920, 1080), "laptop": (1366, 768), "small": (1024, 768), "narrow": (820, 1000)}
 SCHEMES = ["dark", "light"]
 SHOTS = os.environ.get("LLM_SCANNER_SHOTS")
+TOUR_SEEN = "localStorage.setItem('llm-scanner-tour', 'done')"  # the first-run tour would cover the page
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000"
                     "1f15c4890000000d4944415478da6364f8ffbf1e000502027fa1d5b40000000049454e44ae426082")
 
@@ -187,6 +188,7 @@ AUDIT_JS = r"""
 
 
 def seed_data(data, runs, sd):
+    (data / "settings.json").write_text('{"tour": "due"}')  # as on a fresh install (the tests see the tour once)
     """What a used install has: two reports, a chat, an image, a probe group and an installed image model."""
     write_run(runs, "hf.co_x_tiny_20260917-100000")
     write_run(runs, "tiny_20260917-110000", complete=False)
@@ -277,6 +279,7 @@ class AppInBrowser(unittest.TestCase):
         if key not in self.pages:
             w, h = VIEWPORTS[viewport]
             ctx = self.browser.new_context(viewport={"width": w, "height": h}, color_scheme=scheme)
+            ctx.add_init_script(TOUR_SEEN)
             page = ctx.new_page()
             page.goto(self.url)
             page.wait_for_selector("button[role=tab]", timeout=60000)
@@ -329,9 +332,11 @@ for _tab in TABS:
 class Interactions(AppInBrowser):
     """States that only appear after doing something: panels, menus, hovers, replies and confirmations."""
 
-    def fresh(self, scheme="dark", viewport="laptop"):
+    def fresh(self, scheme="dark", viewport="laptop", tour=False):
         w, h = VIEWPORTS[viewport]
         ctx = self.browser.new_context(viewport={"width": w, "height": h}, color_scheme=scheme)
+        if not tour:
+            ctx.add_init_script(TOUR_SEEN)
         self.addCleanup(ctx.close)
         page = ctx.new_page()
         page.goto(self.url)
@@ -340,6 +345,38 @@ class Interactions(AppInBrowser):
         page.wait_for_timeout(1500)
         return page
 
+    def test_top_bar_icons_name_themselves_and_the_theme_button_shows_the_mode(self):
+        for scheme in SCHEMES:
+            page = self.fresh(scheme)
+            for sel, name in (("button.nav-tour", "Show the tour"), ("button.nav-refresh", "Refresh"),
+                              ("button.nav-updates", "Check for updates")):
+                page.hover(sel)
+                page.wait_for_timeout(250)
+                self.assertEqual(page.locator(".tip-bubble.show").text_content(), name, f"{sel} in {scheme}")
+                self.assertReadable(page, "text", ".tip-bubble")
+            mode = "Dark mode" if scheme == "dark" else "Light mode"
+            page.hover(".theme-toggle")
+            page.wait_for_timeout(250)
+            self.assertEqual(page.locator(".tip-bubble.show").text_content(), mode)
+            self.assertEqual(page.locator(".theme-toggle").get_attribute("data-mode"), scheme)
+            page.click(".theme-toggle")
+            page.wait_for_timeout(600)
+            other = "light" if scheme == "dark" else "dark"
+            self.assertEqual(page.locator(".theme-toggle").get_attribute("data-mode"), other)
+            self.assertEqual(page.locator(".tip-bubble.show").text_content(), "Light mode" if other == "light" else
+                             "Dark mode", "the bubble follows the switch")
+            self.assertEqual(page.locator("button.nav-tour").get_attribute("title"), None, "one bubble, not two")
+
+    def test_the_page_says_updating_while_llm_scanner_restarts_after_an_update(self):
+        for scheme in SCHEMES:
+            page = self.fresh(scheme)
+            page.evaluate("document.body.insertAdjacentHTML('beforeend', '<div hidden><div class=\\'update-banner\\' "
+                          "data-restarting=\\'1\\'></div></div>')")
+            page.wait_for_selector(".updating-overlay", state="visible", timeout=5000)
+            self.assertIn("Updating LLM Scanner", page.locator(".updating-overlay").text_content())
+            self.assertReadable(page, "text", ".updating-overlay")
+            self.shot(page, f"updating-{scheme}")
+
     def test_hugging_face_token_panel_is_readable(self):
         page = self.fresh()
         page.locator(".card-gear").first.click()
@@ -347,6 +384,64 @@ class Interactions(AppInBrowser):
         self.shot(page, "hf-token-panel")
         self.assertReadable(page, "button", ".hf-token-panel")
         self.assertReadable(page, "text", ".hf-token-panel")
+
+    def test_first_run_tour_steps_are_readable_and_it_shows_once(self):
+        """On a fresh install (seed_data records that) the tour starts by itself. Once it is done, LLM Scanner
+        knows: a new browser doesn't get it again, and the ? button still shows it."""
+        for n, scheme in enumerate(SCHEMES):
+            page = self.fresh(scheme, tour=True)
+            if n:
+                page.wait_for_timeout(3000)
+                self.assertEqual(page.locator(".tour-card").count(), 0, "done once is done in every browser")
+                self.assertEqual(page.locator("#tour-due").get_attribute("data-due"), "0")
+                page.locator("button.nav-tour").click()
+            page.wait_for_selector(".tour-card", state="visible", timeout=10000)
+            steps = int(page.locator(".tour-count").text_content().split(" of ")[1])  # (shown in capitals)
+            for i in range(steps):
+                page.wait_for_timeout(700)
+                self.assertReadable(page, "text", ".tour-card")
+                self.assertReadable(page, "button", ".tour-card")
+                if i == 1:  # the pages: the box around the sidebar's buttons, not the wide list that holds them
+                    spot = page.locator(".tour-spot").bounding_box()
+                    tabs = page.locator(".main-tabs [role=tablist] > button[role=tab]")
+                    widest = max(tabs.nth(k).bounding_box()["width"] for k in range(tabs.count()))
+                    self.assertLess(spot["width"], widest + 40, "the spotlight fits the page buttons")
+                if i == 2:
+                    self.shot(page, f"tour-step-3-{scheme}")
+                page.locator(".tour-next").click()
+            page.wait_for_timeout(300)
+            self.assertEqual(page.locator(".tour-card").count(), 0, "Done closes the tour")
+            self.assertEqual(page.evaluate("localStorage.getItem('llm-scanner-tour')"), "done")
+            page.reload()
+            page.wait_for_timeout(2500)
+            self.assertEqual(page.locator(".tour-card").count(), 0, "the tour shows only the first time")
+            page.locator("button.nav-tour").click()
+            page.wait_for_selector(".tour-card", state="visible")
+            page.keyboard.press("Escape")
+
+    def test_judge_card_opens_the_judge_fields_when_none_is_set(self):
+        page = self.fresh()
+        page.locator(".kpi[data-action=judge-setup]").click()
+        page.wait_for_selector("#judge-panel .judge-tip", state="visible", timeout=10000)
+        self.assertEqual(page.locator(".main-tabs [role=tab][aria-selected=true]").first.inner_text().strip(), "Reports")
+        self.assertReadable(page, "text", "#judge-panel")
+
+    def test_image_mode_and_the_foundry_form_are_readable(self):
+        for scheme in SCHEMES:
+            page = self.fresh(scheme)
+            page.locator(".mode-switch label", has_text="Image").click()
+            page.wait_for_selector(".image-feed", state="visible")
+            page.wait_for_timeout(500)
+            self.shot(page, f"image-mode-{scheme}")
+            self.assertReadable(page, "text", ".chat-card")
+            self.assertReadable(page, "button", ".chat-card")
+            page.locator(".source-switch label", has_text="Foundry").click()
+            page.locator("button.multi-add-btn").click()
+            page.wait_for_selector(".multi-add-panel", state="visible")
+            page.wait_for_timeout(400)
+            self.shot(page, f"foundry-form-{scheme}")
+            self.assertReadable(page, "text", ".add-model-card")
+            self.assertReadable(page, "button", ".add-model-card")
 
     def test_probe_time_tag_hover_is_readable(self):
         page = self.fresh()
@@ -366,7 +461,7 @@ class Interactions(AppInBrowser):
     def test_every_time_tag_level_is_readable(self):
         page = self.fresh()
         self.open_tab(page, "Probes")
-        page.locator("label", has_text="Include probes that are off by default").first.click()
+        page.locator("label", has_text="Show probes that are off by default").first.click()
         page.wait_for_timeout(1000)
         levels = page.evaluate("[...new Set([...document.querySelectorAll('.probe-cost')].map(t => t.className))]")
         self.assertGreaterEqual(len(levels), 4, levels)
@@ -400,7 +495,7 @@ class Interactions(AppInBrowser):
     def test_scan_advanced_settings_are_readable(self):
         page = self.fresh()
         self.open_tab(page, "Scan")
-        page.locator("button", has_text="Advanced settings").first.click()
+        page.locator("button", has_text="Scan settings").first.click()
         page.wait_for_timeout(500)
         self.shot(page, "scan-advanced")
         self.assertReadable(page, "text")

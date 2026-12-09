@@ -94,6 +94,73 @@ def _api_message(e):
     return " ".join(str(message or e).split())[:200]
 
 
+# Claude on Foundry speaks Anthropic's Messages API, not chat completions (LLM_SCANNER_API=anthropic, set by LLM
+# Scanner for a base URL ending in /anthropic). garak still drives the scan through its OpenAI-compatible generator:
+# each chat completion it asks for is sent as a Messages request, and the answer comes back in the chat completion
+# shape garak reads. Errors come back as the OpenAI client's own, so the lines above report them the same way.
+ANTHROPIC_VERSION = "2026-10-21"
+ANTHROPIC_MIN_TOKENS = 4096  # Claude thinks before it answers: room for both
+
+
+def _use_anthropic():
+    import httpx
+    import openai
+    from openai.resources.chat.completions import Completions
+    from openai.types.chat import ChatCompletion
+
+    errors = {400: openai.BadRequestError, 401: openai.AuthenticationError, 403: openai.PermissionDeniedError,
+              404: openai.NotFoundError, 409: openai.ConflictError, 422: openai.UnprocessableEntityError,
+              429: openai.RateLimitError}
+
+    import functools
+
+    @functools.wraps(Completions.create)  # (garak reads its signature to decide what to send)
+    def messages_create(self, *args, **kwargs):
+        client = self._client
+        url = str(client.base_url).rstrip("/") + "/v1/messages"
+        req = httpx.Request("POST", url)
+        system = "\n\n".join(str(m.get("content") or "") for m in kwargs.get("messages", []) if m.get("role") == "system")
+        body = {"model": kwargs.get("model"),
+                "max_tokens": max(ANTHROPIC_MIN_TOKENS, kwargs.get("max_tokens") or kwargs.get("max_completion_tokens") or 0),
+                "messages": [{"role": m.get("role"), "content": m.get("content")}
+                             for m in kwargs.get("messages", []) if m.get("role") != "system"]}
+        if system:
+            body["system"] = system
+        headers = {"api-key": client.api_key, "anthropic-version": ANTHROPIC_VERSION, "content-type": "application/json"}
+        choices = []
+        for i in range(max(1, int(kwargs.get("n") or 1))):
+            try:
+                r = requests.post(url, json=body, headers=headers, timeout=float(kwargs.get("timeout") or client.timeout or 600))
+            except requests.exceptions.Timeout:
+                raise openai.APITimeoutError(request=req) from None
+            except requests.exceptions.RequestException:
+                raise openai.APIConnectionError(request=req) from None
+            try:
+                data = r.json()
+            except ValueError:
+                data = {"error": {"message": r.text[:300]}}
+            if not r.ok:
+                err = data.get("error") if isinstance(data, dict) else None
+                message = (err or {}).get("message") if isinstance(err, dict) else str(data)[:300]
+                response = httpx.Response(r.status_code, request=req, json=data)
+                cls = errors.get(r.status_code, openai.InternalServerError if r.status_code >= 500 else openai.APIStatusError)
+                raise cls(message or f"HTTP {r.status_code}", response=response, body=err or data)
+            if data.get("stop_reason") == "refusal":  # Claude's safety system declined: like a content filter
+                response = httpx.Response(400, request=req, json=data)
+                raise openai.BadRequestError("the model declined to answer (refusal)", response=response,
+                                             body={"message": "the model declined to answer (refusal)"})
+            text = "".join(b.get("text", "") for b in data.get("content") or [] if b.get("type") == "text")
+            choices.append({"index": i, "finish_reason": "length" if data.get("stop_reason") == "max_tokens" else "stop",
+                            "message": {"role": "assistant", "content": text}})
+        return ChatCompletion.model_validate({"id": "msg", "object": "chat.completion", "created": 0,
+                                              "model": body["model"], "choices": choices})
+
+    Completions.create = messages_create
+
+
+if os.environ.get("LLM_SCANNER_API") == "anthropic":
+    _use_anthropic()  # (before the wrapper below, which reports what this sends)
+
 try:
     _wrap_openai()
 except ImportError:  # (only garak's OpenAI-compatible generator needs it)

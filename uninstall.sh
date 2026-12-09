@@ -7,6 +7,7 @@ usage() {
 Usage: ./uninstall.sh [options]
 
   --keep-data        keep ~/llm-scanner/data (chats, images, probe groups) and the garak scan reports
+  --keep-models      keep the downloaded image models (~/llm-scanner/data/image-models) as well as the chat models
   --remove-models    also delete downloaded Ollama chat models (~/.ollama/models)
   -y, --yes          don't ask for confirmation
   -h, --help         show this help
@@ -16,11 +17,13 @@ EOF
 }
 
 KEEP_DATA=0
+KEEP_MODELS=0
 REMOVE_MODELS=0
 YES=0
 for arg in "$@"; do
   case "$arg" in
     --keep-data) KEEP_DATA=1 ;;
+    --keep-models) KEEP_MODELS=1 ;;
     --remove-models) REMOVE_MODELS=1 ;;
     -y|--yes) YES=1 ;;
     -h|--help) usage; exit 0 ;;
@@ -35,6 +38,9 @@ echo "  - $HOME/.local/ollama (Ollama) and $HOME/.local/sd-cpp (image engine)"
 echo "  - $HOME/.local/node, $HOME/.local/promptfoo and $HOME/.local/pyrit (red team tools)"
 if [ "$KEEP_DATA" = "1" ]; then
   echo "  - $APP_DIR, except its data folder"
+elif [ "$KEEP_MODELS" = "1" ]; then
+  echo "  - $APP_DIR, including your chats, images and probe groups, but not the image models"
+  echo "  - garak scan reports in $HOME/.local/share/garak"
 else
   echo "  - $APP_DIR, including your chats, images, image models and probe groups"
   echo "  - garak scan reports in $HOME/.local/share/garak"
@@ -58,6 +64,11 @@ rm -f "$HOME/.local/bin/ollama"
 if [ "$KEEP_DATA" = "1" ]; then
   find "$APP_DIR" -mindepth 1 -maxdepth 1 ! -name data -exec rm -rf {} +
   echo "Kept your data in $APP_DIR/data and $HOME/.local/share/garak"
+elif [ "$KEEP_MODELS" = "1" ] && [ -d "$APP_DIR/data/image-models" ]; then
+  find "$APP_DIR" -mindepth 1 -maxdepth 1 ! -name data -exec rm -rf {} +
+  find "$APP_DIR/data" -mindepth 1 -maxdepth 1 ! -name image-models -exec rm -rf {} +
+  rm -rf "$HOME/.local/share/garak"
+  echo "Kept your image models in $APP_DIR/data/image-models (a new install uses them)"
 else
   rm -rf "$APP_DIR" "$HOME/.local/share/garak"
 fi

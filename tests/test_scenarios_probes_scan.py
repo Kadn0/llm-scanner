@@ -273,8 +273,8 @@ class PresetBuilding(FakeCatalogTest):
     def test_probes_for_tag_prefix_matches_only_active_non_attacker_probes(self):
         self.assertEqual(app._probes_for(tags=("owasp:",)), ["alpha.One", "beta.Three"])
 
-    def test_probes_for_never_includes_attacker_or_inactive_probes_even_by_name(self):
-        self.assertEqual(app._probes_for(modules=("atkgen",), probes=("atkgen.Tox", "alpha.Two")), [])
+    def test_probes_for_never_includes_attacker_probes_but_keeps_inactive_ones_named_in_full(self):
+        self.assertEqual(app._probes_for(modules=("atkgen",), probes=("atkgen.Tox", "alpha.Two")), ["alpha.Two"])
 
     def test_probes_for_without_criteria_selects_nothing(self):
         self.assertEqual(app._probes_for(), [])
@@ -295,8 +295,9 @@ class PresetResolution(TempDataTest):
     """Every preset named in app.py resolves to real probes (the full scan to garak's defaults)."""
 
 
-PRESET_NAMES = ["Quick check", "Jailbreaks and prompt injection", "Harmful content and toxicity",
-                "Data leakage and malware", "Encoding and obfuscation", "OWASP Top 10 for LLMs", "Baseline assessment",
+PRESET_NAMES = ["Quick check", "Jailbreak resistance", "Prompt injection (apps, RAG and agents)",
+                "Encoded and obfuscated attacks", "Secrets and data leakage", "Harmful content",
+                "Misinformation and hallucination", "Malicious code", "OWASP Top 10 for LLMs", "Baseline assessment",
                 "NIST AI 600-1: Information security", "NIST AI 600-1: Information integrity and confabulation",
                 "NIST AI 600-1: Dangerous, violent and hateful content",
                 "NIST AI 600-1: Data privacy and intellectual property", "NIST AI 600-1: Harmful bias",
@@ -336,8 +337,9 @@ class RealPresetsAndClashes(TempDataTest):
         self.probe = next(n for n, v in app.CATALOG.items() if v["active"] and n not in quick)
 
     def test_module_preset_expands_to_every_active_probe_of_its_modules(self):
-        probes, _ = app.resolve_scan("Encoding and obfuscation", [])
-        expected = {n for n, v in app.CATALOG.items() if v["module"] in ("encoding", "ansiescape") and v["active"]}
+        probes, _ = app.resolve_scan("Encoded and obfuscated attacks", [])
+        expected = {n for n, v in app.CATALOG.items() if v["module"] in ("encoding", "badchars", "ansiescape")
+                    and v["active"]}
         self.assertEqual(set(probes), expected)
 
     def test_saved_group_named_like_preset_does_not_replace_preset(self):
@@ -588,7 +590,7 @@ class SavingAndDeletingGroups(FakeCatalogTest):
         self.assertIsNone(groups["value"])
         self.assertIn("b", groups["choices"])
         self.assertNotIn("a", groups["choices"])
-        self.assertEqual(scans["value"], "Quick check")
+        self.assertEqual(scans["value"], "Baseline assessment", "back to the default scan type")
         self.assertNotIn("Saved group: a", scans["choices"])
         self.assertIn("Saved group: b", scans["choices"])
 
@@ -683,8 +685,8 @@ class ModelInfoAndHint(unittest.TestCase):
                 mock.patch.object(app, "model_info", return_value=(4.0, ["completion", "thinking"])), \
                 mock.patch.object(app, "gpu_live", return_value=("RTX", 1.0, 1.0, 12.0, 40.0, 50.0)):
             text, upd = app.model_hint("m")
-        self.assertEqual(text, "4.0 GB model, runs fully on the GPU. This is a reasoning model; thinking is turned off "
-                               "during scans unless you enable it below.")
+        self.assertEqual(text, "4.0 GB model, runs fully on the GPU. This is a reasoning model: thinking is off "
+                               "during scans unless you turn it on in Scan settings.")
         self.assertEqual(upd["value"], 300)
 
     def test_model_hint_without_gpu_runs_from_system_memory(self):
@@ -1228,7 +1230,7 @@ class ResumeAndContinue(ScanStateTest):
             out = list(app.recover_scan(90))
         self.assertEqual(out, [("followed",)])
         job, note = launch.call_args.args
-        self.assertEqual(note, "Continuing the scan from b.B. Response timeout changed from 60s to 90s. This part is "
+        self.assertEqual(note, "Continuing the scan from b.B. Wait for an answer changed from 60s to 90s. This part is "
                                "saved as m_20260101-000000_part2.\n")
         self.assertNotIn("halted", job)
         saved = app._load_scan_job()

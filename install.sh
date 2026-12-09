@@ -56,7 +56,8 @@ LOCAL_BIN="$HOME/.local/bin"
 OLLAMA_DIR="$HOME/.local/ollama"
 SD_DIR="$HOME/.local/sd-cpp"
 UV="$LOCAL_BIN/uv"
-PORT=7861
+PORT="$(sed -n 's/^ *"port": *\([0-9][0-9]*\).*/\1/p' "$HOME/llm-scanner/data/settings.json" 2>/dev/null | head -n 1)"
+PORT="${PORT:-7861}"  # the port saved on the Settings page, else 7861
 
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 info() { printf '    %s\n' "$*"; }
@@ -67,8 +68,8 @@ fail() { printf '\n\033[31mError:\033[0m %s\n' "$*" >&2; exit 1; }
 step "Checking this machine"
 [ "$(uname -s)" = "Linux" ] || fail "This installer supports Linux only."
 [ "$(uname -m)" = "x86_64" ] || fail "This installer supports x86_64 (64-bit Intel/AMD) only."
-for cmd in curl tar; do
-  command -v "$cmd" >/dev/null || fail "'$cmd' is required. Install it with your package manager, then run this again."
+for cmd in curl tar zstd; do  # zstd: Ollama only comes as a .tar.zst archive
+  command -v "$cmd" >/dev/null || fail "'$cmd' is required. Install it with your package manager (on Ubuntu or Pop!_OS: sudo apt install $cmd), then run this again."
 done
 if [ ! -f "$SRC_DIR/app.py" ]; then
   # Run through curl | bash: fetch the latest release from GitHub.
@@ -149,13 +150,8 @@ if [ -x "$OLLAMA_DIR/bin/ollama" ]; then
   info "Already installed. Update it later from the app's update notice."
 else
   tmp="$(mktemp -d)"
-  if command -v zstd >/dev/null; then
-    curl -fL --progress-bar -o "$tmp/ollama.tar.zst" https://ollama.com/download/ollama-linux-amd64.tar.zst
-    mkdir -p "$OLLAMA_DIR" && tar --zstd -xf "$tmp/ollama.tar.zst" -C "$OLLAMA_DIR"
-  else
-    curl -fL --progress-bar -o "$tmp/ollama.tgz" https://ollama.com/download/ollama-linux-amd64.tgz
-    mkdir -p "$OLLAMA_DIR" && tar -xzf "$tmp/ollama.tgz" -C "$OLLAMA_DIR"
-  fi
+  curl -fL --progress-bar -o "$tmp/ollama.tar.zst" https://ollama.com/download/ollama-linux-amd64.tar.zst
+  mkdir -p "$OLLAMA_DIR" && tar --zstd -xf "$tmp/ollama.tar.zst" -C "$OLLAMA_DIR"
   rm -rf "$tmp"
   info "Installed to $OLLAMA_DIR"
 fi
@@ -163,13 +159,14 @@ ln -sf "$OLLAMA_DIR/bin/ollama" "$LOCAL_BIN/ollama"
 
 # ---------------------------------------------------------------- app + Python environment
 step "Installing the LLM Scanner app"
-mkdir -p "$APP_DIR/static" "$APP_DIR/data"
+mkdir -p "$APP_DIR/static" "$APP_DIR/example" "$APP_DIR/data"
 if [ "$SRC_DIR" != "$APP_DIR" ]; then
   for f in app.py analyst_report.py judge.py judge_skill.md garak_runner.py llm-scanner.sh install.sh uninstall.sh \
-           export-data.sh README.md VERSION requirements.txt; do
+           export-data.sh README.md VERSION requirements.txt probe_sizes.py probe_sizes.json promptfoo_localhost.cjs; do
     if [ -f "$SRC_DIR/$f" ]; then cp "$SRC_DIR/$f" "$APP_DIR/"; fi
   done
   cp "$SRC_DIR"/static/* "$APP_DIR/static/"
+  if [ -d "$SRC_DIR/example" ]; then cp "$SRC_DIR"/example/* "$APP_DIR/example/"; fi
 fi
 chmod +x "$APP_DIR"/*.sh
 info "App files copied to $APP_DIR"
@@ -180,6 +177,10 @@ if ! "$UV" pip install --quiet --python "$APP_DIR/.venv/bin/python" -r "$APP_DIR
   warn "Exact package versions failed to install; installing the latest compatible versions instead."
   "$UV" pip install --quiet --python "$APP_DIR/.venv/bin/python" garak gradio requests pypdf python-docx
 fi
+# The newest garak, never an older one: requirements.txt pins the version this release was tested with, which a
+# reinstall over a newer garak would otherwise take back.
+"$UV" pip install --quiet --python "$APP_DIR/.venv/bin/python" --upgrade garak \
+  || warn "Couldn't upgrade garak to the newest version; keeping the one installed."
 info "garak $("$APP_DIR/.venv/bin/python" -c 'import importlib.metadata as m; print(m.version("garak"))'), Gradio $("$APP_DIR/.venv/bin/python" -c 'import importlib.metadata as m; print(m.version("gradio"))')"
 
 # ---------------------------------------------------------------- image engine

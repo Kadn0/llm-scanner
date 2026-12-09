@@ -1,5 +1,286 @@
 () => {
-  document.body.classList.add('dark');
+  // Light or dark: the computer's setting until the switch at the end of the status row is used, then that choice.
+  // The report pages shown in frames get the same mode (their CSS has both palettes).
+  const THEME_KEY = 'llm-scanner-theme';
+  const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
+  const wantDark = () => {
+    const saved = localStorage.getItem(THEME_KEY);
+    return saved ? saved === 'dark' : systemDark.matches;
+  };
+  const paintFrame = (frame) => {
+    try {
+      const root = frame.contentDocument && frame.contentDocument.documentElement;
+      if (!root) return;
+      const dark = document.body.classList.contains('dark');
+      root.classList.toggle('dark', dark);
+      root.classList.toggle('light', !dark);
+    } catch (e) { /* not a report page of this app */ }
+  };
+  const applyTheme = () => {
+    const dark = wantDark();
+    document.body.classList.toggle('dark', dark);
+    document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+    const label = dark ? 'Dark mode. Switch to light mode' : 'Light mode. Switch to dark mode';
+    document.querySelectorAll('.theme-toggle').forEach((b) => {
+      b.setAttribute('aria-label', label);
+      b.removeAttribute('title');  // (the bubble says it)
+      b.dataset.bubble = dark ? 'Dark mode' : 'Light mode';  // the mode the page is in, as its icon shows
+      b.dataset.mode = dark ? 'dark' : 'light';
+    });
+    document.querySelectorAll('iframe.report').forEach(paintFrame);
+  };
+  applyTheme();
+  systemDark.addEventListener('change', applyTheme);
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('.theme-toggle')) return;
+    localStorage.setItem(THEME_KEY, document.body.classList.contains('dark') ? 'light' : 'dark');
+    applyTheme();
+  });
+  document.addEventListener('load', (e) => {
+    if (e.target.matches && e.target.matches('iframe.report')) paintFrame(e.target);
+  }, true);
+  // Gradio sets the body's mode once it has loaded; put the chosen one back if it does so after this ran.
+  new MutationObserver(() => {
+    if (document.body.classList.contains('dark') !== wantDark()) applyTheme();
+  }).observe(document.body, {attributes: true, attributeFilter: ['class']});
+
+  // The header names the page shown, and each stat card above the pages opens its page.
+  const PAGE_SUBS = {
+    'Models': 'Add your Foundry deployments, download models to run here, chat with them and make images.',
+    'Probes': 'What each of garak\'s probes tests, and how long it takes to run.',
+    'Scan': 'Test a model for vulnerabilities with garak, as one scan or probe by probe.',
+    'Reports': 'The results of past scans, and a judge model\'s review of them.',
+    'Red team tools': 'Install and run promptfoo and PyRIT for evals and red-team runs.',
+    'Settings': 'The port, starting with the computer, and resetting or removing LLM Scanner.',
+  };
+  const mainTabs = () => [...document.querySelectorAll('.main-tabs > .tab-wrapper > [role="tablist"] > button[role="tab"]')];
+  const showPageName = () => {
+    const tab = mainTabs().find((b) => b.getAttribute('aria-selected') === 'true');
+    if (!tab) return;
+    const name = tab.textContent.trim();
+    document.querySelectorAll('.page-title, .crumb-page').forEach((el) => { if (el.textContent !== name) el.textContent = name; });
+    const sub = document.querySelector('.page-sub');
+    if (sub && PAGE_SUBS[name] && sub.textContent !== PAGE_SUBS[name]) sub.textContent = PAGE_SUBS[name];
+  };
+  new MutationObserver(showPageName).observe(document.body, {subtree: true, attributes: true, attributeFilter: ['aria-selected']});
+  showPageName();
+  document.addEventListener('click', (e) => {
+    const card = e.target.closest('.kpi[data-go], .scan-mini[data-go]');
+    if (!card) return;
+    const tab = mainTabs().find((b) => b.textContent.trim() === card.dataset.go);
+    if (!tab) return;
+    tab.click();
+    if (card.dataset.action === 'judge-setup') {  // no judge yet: open its fields on the Reports card
+      setTimeout(() => document.getElementById('judge-setup-btn')?.click(), 250);
+    } else {
+      window.scrollTo({top: 0, behavior: 'smooth'});
+    }
+  });
+
+  // The top bar's icon buttons: their names, read out and shown in a bubble on hover.
+  const ICON_NAMES = {'nav-refresh': ['Refresh', 'Refresh models, reports and status'],
+                      'nav-updates': ['Check for updates', 'Check for updates, or see the updates waiting'],
+                      'nav-tour': ['Show the tour', 'Show the tour of LLM Scanner']};
+  const nameIconButtons = () => {
+    for (const [cls, [name, label]] of Object.entries(ICON_NAMES)) {
+      document.querySelectorAll(`button.${cls}`).forEach((b) => {
+        if (!b.dataset.bubble) { b.setAttribute('aria-label', label); b.removeAttribute('title'); b.dataset.bubble = name; }
+      });
+    }
+  };
+  nameIconButtons();
+  new MutationObserver(nameIconButtons).observe(document.body, {subtree: true, childList: true});
+  // Movement follows the system's reduced-motion setting (the icons keep their colors).
+  const lessMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const applyMotion = () => document.body.classList.toggle('reduce-motion', lessMotion.matches);
+  applyMotion();
+  lessMotion.addEventListener('change', applyMotion);
+  let bubble = null, bubbleFor = null;
+  const hideBubble = () => { if (bubble) bubble.classList.remove('show'); bubbleFor = null; };
+  const showBubble = (el) => {
+    if (!bubble) { bubble = document.createElement('div'); bubble.className = 'tip-bubble'; bubble.setAttribute('aria-hidden', 'true'); document.body.appendChild(bubble); }
+    bubbleFor = el;
+    bubble.textContent = el.dataset.bubble;
+    const r = el.getBoundingClientRect();
+    const w = bubble.offsetWidth;
+    const left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left + r.width / 2 - w / 2));
+    bubble.style.left = `${left}px`;
+    bubble.style.top = `${r.bottom + 9}px`;
+    bubble.style.setProperty('--tip-arrow', `${r.left + r.width / 2 - left}px`);
+    bubble.classList.add('show');
+  };
+  document.addEventListener('mouseover', (e) => {
+    const el = e.target.closest && e.target.closest('[data-bubble]');
+    if (el && el !== bubbleFor) showBubble(el); else if (!el && bubbleFor) hideBubble();
+  });
+  document.addEventListener('focusin', (e) => { const el = e.target.closest && e.target.closest('[data-bubble]'); if (el) showBubble(el); });
+  document.addEventListener('focusout', hideBubble);
+  document.addEventListener('click', (e) => {  // (the theme button's bubble changes with the mode)
+    const el = e.target.closest && e.target.closest('[data-bubble]');
+    if (el) setTimeout(() => { if (bubbleFor === el) showBubble(el); }, 0);
+  });
+  window.addEventListener('scroll', hideBubble, true);
+
+  // The tour: shown once on a fresh install (LLM Scanner decides that, in #tour-due: never after an update), and again
+  // from the ? button in the top bar. Each step lights up one part of the page and says what it is for. Finishing or
+  // skipping it tells LLM Scanner, so it doesn't come back in another browser either.
+  const TOUR_KEY = 'llm-scanner-tour';
+  const TOUR = [
+    {title: 'Welcome to LLM Scanner', text: 'It tests AI models for security problems with garak: your Microsoft Foundry deployments, or models running on this computer. This tour shows where everything is; it takes about a minute.'},
+    {sel: '.main-tabs > .tab-wrapper > [role="tablist"] > button[role="tab"]', all: true, page: 'Models', title: 'The pages',
+     text: 'Models is where you add models, chat with them and make images. Probes, Scan and Reports are for testing a model and reading the results. Red team tools runs promptfoo and PyRIT for more testing.'},
+    {sel: '.add-model-card', page: 'Models', title: 'Add a model',
+     text: 'Add your Microsoft Foundry deployments under Foundry: the steps say where to find the address and key. Multi add takes the whole deployments table at once. Hugging Face and Ollama download models to run on this computer, and Image models finds models for making images.'},
+    {sel: '.chat-card', page: 'Models', title: 'Chat and images',
+     text: 'Talk to a model you installed, or switch to Image to generate pictures. Your chats and images are kept on the left.'},
+    {sel: '.top-row > .statusrow', page: 'Models', title: 'Status and settings',
+     text: 'Ollama, the graphics card and memory at a glance. The buttons replay this tour, refresh everything, check for updates and switch between light and dark.'},
+    {sel: '.kpis', page: 'Models', title: 'At a glance',
+     text: 'Your models, your reports, how the newest scan went and which judge is set. Click a card to open its page.'},
+    {sel: '.scan-card', page: 'Scan', title: 'Run a scan',
+     text: 'Pick a model and a scan type, then Start scan. Tick Scan by probe to run each probe as a scan of its own. Scans keep going in the background.'},
+    {sel: '.reports-card', page: 'Reports', title: 'Read the results',
+     text: 'Every scan is listed here with a security summary. Judge results has a second model check what garak flagged and drop its false alarms; set the judge once with the gear.'},
+    {sel: '.main-tabs > .tab-wrapper > [role="tablist"] > button[role="tab"][data-page="settings"]', page: 'Settings', title: 'Settings',
+     text: 'The port, starting with the computer, keeping it awake during scans, and resetting or removing LLM Scanner.'},
+    {sel: 'button.nav-tour', page: 'Models', title: 'That is it',
+     text: 'Run this tour again any time with this button.'},
+  ];
+  let tourAt = -1;
+  const tourEls = {};
+  const closeTour = (done) => {
+    tourAt = -1;
+    Object.values(tourEls).forEach((el) => el.remove());
+    if (done) {
+      localStorage.setItem(TOUR_KEY, 'done');
+      document.querySelector('#tour-done-btn')?.click();
+    }
+  };
+  const placeTour = () => {
+    if (tourAt < 0) return;
+    const step = TOUR[tourAt];
+    // the part to light up: its first visible match, or with all: the box around every visible match (the page
+    // buttons, not the wide and invisible list that holds them)
+    const shown = step.sel ? [...document.querySelectorAll(step.sel)].filter((el) => el.offsetParent || el.getClientRects().length) : [];
+    const target = step.all ? (shown.length ? shown : null) : shown[0];
+    const {spot, card} = tourEls;
+    const pad = 8;
+    if (target) {
+      const rects = (step.all ? target : [target]).map((el) => el.getBoundingClientRect());
+      const r = {left: Math.min(...rects.map((x) => x.left)), top: Math.min(...rects.map((x) => x.top)),
+                 right: Math.max(...rects.map((x) => x.right)), bottom: Math.max(...rects.map((x) => x.bottom))};
+      r.width = r.right - r.left;
+      r.height = r.bottom - r.top;
+      Object.assign(spot.style, {display: 'block', left: `${r.left - pad}px`, top: `${r.top - pad}px`,
+                                 width: `${r.width + 2 * pad}px`, height: `${r.height + 2 * pad}px`});
+      spot.classList.remove('center');
+      const cw = card.offsetWidth, ch = card.offsetHeight;
+      let left = r.right + 20, top = r.top;  // beside the part, else below it, else above it
+      if (left + cw > innerWidth - 16) { left = Math.min(r.left, innerWidth - cw - 16); top = r.bottom + 20; }
+      if (top + ch > innerHeight - 16) top = Math.max(16, r.top - ch - 20);
+      card.style.left = `${Math.max(16, left)}px`;
+      card.style.top = `${Math.max(16, Math.min(top, innerHeight - ch - 16))}px`;
+    } else {
+      spot.style.display = 'block';
+      spot.classList.add('center');
+      Object.assign(spot.style, {left: '50%', top: '50%', width: '0px', height: '0px'});
+      card.style.left = `${(innerWidth - card.offsetWidth) / 2}px`;
+      card.style.top = `${(innerHeight - card.offsetHeight) / 2}px`;
+    }
+  };
+  const showStep = (i) => {
+    tourAt = i;
+    const step = TOUR[i];
+    const {card} = tourEls;
+    card.querySelector('.tour-count').textContent = `${i + 1} of ${TOUR.length}`;
+    card.querySelector('h3').textContent = step.title;
+    card.querySelector('p').textContent = step.text;
+    card.querySelector('.tour-back').style.visibility = i ? 'visible' : 'hidden';
+    card.querySelector('.tour-next').textContent = i === TOUR.length - 1 ? 'Done' : 'Next';
+    const tab = step.page && mainTabs().find((b) => b.textContent.trim() === step.page);
+    if (tab && tab.getAttribute('aria-selected') !== 'true') tab.click();
+    setTimeout(() => {
+      const target = step.sel && document.querySelector(step.sel);
+      if (target) target.scrollIntoView({block: 'center', behavior: 'instant'});
+      placeTour();
+      card.querySelector('.tour-next').focus({preventScroll: true});
+    }, tab ? 450 : 60);
+  };
+  const startTour = () => {
+    closeTour(false);
+    const spot = document.createElement('div');
+    spot.className = 'tour-spot';
+    const card = document.createElement('div');
+    card.className = 'tour-card';
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-label', 'Tour of LLM Scanner');
+    card.innerHTML = '<span class="tour-count"></span><h3></h3><p></p><div class="tour-actions">'
+      + '<button type="button" class="tour-skip">Skip tour</button><span class="tour-gap"></span>'
+      + '<button type="button" class="tour-back">Back</button><button type="button" class="tour-next">Next</button></div>';
+    document.body.append(spot, card);
+    Object.assign(tourEls, {spot, card});
+    card.querySelector('.tour-skip').addEventListener('click', () => closeTour(true));
+    card.querySelector('.tour-back').addEventListener('click', () => showStep(Math.max(0, tourAt - 1)));
+    card.querySelector('.tour-next').addEventListener('click', () => (tourAt >= TOUR.length - 1 ? closeTour(true) : showStep(tourAt + 1)));
+    showStep(0);
+  };
+  document.addEventListener('keydown', (e) => {
+    if (tourAt < 0) return;
+    if (e.key === 'Escape') closeTour(true);
+    else if (e.key === 'ArrowRight') tourEls.card.querySelector('.tour-next').click();
+    else if (e.key === 'ArrowLeft' && tourAt > 0) showStep(tourAt - 1);
+  });
+  window.addEventListener('resize', placeTour);
+  window.addEventListener('scroll', placeTour, true);
+  document.addEventListener('click', (e) => { if (e.target.closest('button.nav-tour')) startTour(); });
+  if (localStorage.getItem(TOUR_KEY) !== 'done') {
+    let waited = 0;
+    const tourDue = setInterval(() => {  // (the flag arrives with the page's first update)
+      const flag = document.querySelector('#tour-due');
+      waited += 250;
+      if (flag || waited > 20000) clearInterval(tourDue);
+      if (flag && flag.dataset.due === '1') setTimeout(startTour, 1200);
+    }, 250);
+  }
+
+  // Image mode: a thumbnail in the gallery scrolls the image history to that image.
+  document.addEventListener('click', (e) => {
+    const img = e.target.closest('.image-sidebar .g-tile img');
+    if (!img) return;
+    const name = img.closest('.g-tile').querySelector('.g-del')?.dataset.name || '';
+    const item = document.getElementById('img-' + name.replace(/\.png$/, ''));
+    if (item) item.scrollIntoView({block: 'center', behavior: 'smooth'});
+  });
+
+  // Section headings in the sidebar, above the page they start (only while the pages are a sidebar).
+  const NAV_SECTIONS = {'Probes': 'Security testing', 'Red team tools': 'Tools', 'Settings': 'App'};
+  const placeSections = () => {
+    const list = document.querySelector('.main-tabs > .tab-wrapper > [role="tablist"]');
+    if (!list) return;
+    const asSidebar = getComputedStyle(list).position === 'fixed';
+    for (const tab of mainTabs()) {
+      // the page's name as an attribute: static/style.css gives each page its icon by it
+      const page = tab.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+      if (tab.dataset.page !== page) tab.dataset.page = page;
+      const title = NAV_SECTIONS[tab.textContent.trim()];
+      if (!title) continue;
+      let head = list.querySelector(`:scope > .nav-section[data-for="${title}"]`);
+      if (!head) {
+        head = document.createElement('span');
+        head.className = 'nav-section';
+        head.dataset.for = title;
+        head.textContent = title;
+        head.setAttribute('aria-hidden', 'true');
+        list.prepend(head);
+      }
+      head.hidden = !asSidebar;
+      if (asSidebar) head.style.transform = `translate(${tab.offsetLeft + 12}px, ${tab.offsetTop - 30}px)`;
+    }
+  };
+  placeSections();
+  window.addEventListener('resize', placeSections);
+  setInterval(() => { nameIconButtons(); placeSections(); }, 1500);
+
   // Clicking anywhere in a dropdown's box opens it; clicking outside an open list closes it.
   document.addEventListener('pointerdown', (e) => {
     const box = e.target.closest('.wrap:has(> .wrap-inner)');
@@ -221,7 +502,7 @@
     li.appendChild(left);
     const mid = document.createElement('span');
     mid.className = 'opt-mid';
-    // (an external service's label already holds its parentheses: "(external: model at host)")
+    // (a Foundry model's label already holds its parentheses: "(Foundry: model at host)")
     if (spec) mid.textContent = /^\(.*\)$/.test(spec) ? spec : `(${spec})`;
     li.appendChild(mid);
     if (recommended) {
@@ -321,19 +602,33 @@
   });
 
   const confirmText = (btn) => {
+    if (btn.matches('.settings-port-save')) {
+      const port = (document.querySelector('#settings-port input') || {}).value || '';
+      return [`Restart on port ${port}?`, `LLM Scanner restarts and this page moves to http://127.0.0.1:${port}. A scan in progress must be stopped first.`, 'Restart'];
+    }
+    if (btn.matches('.delete-all-models')) {
+      return ['Delete every local model?', 'Every chat model in Ollama and every image model on this computer is deleted from disk. Foundry models are not affected. This cannot be undone.', 'Delete all'];
+    }
+    if (btn.matches('.uninstall-btn')) {
+      return ['Uninstall LLM Scanner?', 'LLM Scanner, Ollama, the image engine and the red team tools are removed, with your settings, chats, images, probe groups and reports. Your downloaded chat and image models stay on disk.', 'Uninstall'];
+    }
     if (btn.matches('.chat-del')) {
       const title = btn.closest('.chat-item-row')?.querySelector('.chat-item')?.innerText || 'this chat';
       return ['Delete chat?', `"${title}" will be permanently deleted. This cannot be undone.`];
     }
-    if (btn.matches('.row-del') && !btn.closest('.image-models')) {
+    if (btn.matches('.row-del') && btn.closest('.mt-external')) {
+      const name = btn.closest('.mt-row')?.querySelector('.mt-model-name')?.innerText || 'this Foundry model';
+      return ['Remove Foundry model?', `${name} will be removed from LLM Scanner, with its saved API key. Nothing changes on the service itself.`, 'Remove'];
+    }
+    if (btn.matches('.row-del') && !btn.closest('.mt-image')) {
       const name = btn.closest('.mt-row')?.querySelector('.mt-cell')?.innerText || 'this model';
       return ['Delete model?', `${name} will be removed from this computer. Its files are deleted from disk and cannot be recovered.`];
     }
     if (btn.matches('.g-del')) {
       return ['Delete image?', 'This image will be permanently deleted from this computer.'];
     }
-    if (btn.matches('.row-del') && btn.closest('.image-models')) {
-      const name = btn.closest('.mt-row')?.querySelector('.mt-cell')?.innerText || 'this image model';
+    if (btn.matches('.row-del') && btn.closest('.mt-image')) {
+      const name = btn.closest('.mt-row')?.querySelector('.mt-model-name')?.innerText || 'this image model';
       return ['Delete image model?', `${name} will be removed from this computer. Its files are deleted from disk.`];
     }
     if (btn.matches('.reps-delete')) {
@@ -357,7 +652,7 @@
   };
 
   document.addEventListener('click', async (e) => {
-    const btn = e.target.closest('button.chat-del, button.row-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.group-del');
+    const btn = e.target.closest('button.chat-del, button.row-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.group-del, button.settings-port-save, button.delete-all-models, button.uninstall-btn');
     if (!btn) return;
     if (btn.dataset.confirmed === '1') { delete btn.dataset.confirmed; return; }  // let the confirmed click through
     e.preventDefault();
@@ -532,6 +827,205 @@
   });
   new MutationObserver(titleChats).observe(document.body, {subtree: true, childList: true, characterData: true});
   titleChats();
+  // The Models list's search box hides the rows that don't match, in the browser (the list itself re-renders when
+  // models change, so the filter is applied again then).
+  const filterModels = () => {
+    const field = document.querySelector('#models-filter textarea, #models-filter input');
+    const table = document.querySelector('.models-table');
+    if (!field || !table) return;
+    const words = field.value.toLowerCase().split(/\s+/).filter(Boolean);
+    let shown = 0;
+    table.querySelectorAll('.mt-row:not(.mt-head)').forEach((row) => {
+      const text = row.textContent.toLowerCase();
+      const match = words.every((w) => text.includes(w));
+      row.classList.toggle('mt-filtered', !match);
+      if (match) shown += 1;
+    });
+    const none = table.querySelector('.mt-no-match');
+    if (none) none.hidden = !(words.length && !shown);
+  };
+  document.addEventListener('input', (e) => { if (e.target.closest('#models-filter')) filterModels(); });
+  let filterTimer = null;
+  new MutationObserver(() => { clearTimeout(filterTimer); filterTimer = setTimeout(filterModels, 50); })
+    .observe(document.body, {subtree: true, childList: true});
+  // Start promptfoo / Start PyRIT: a tab opens at once (a click may open one; a page that opens it later is blocked)
+  // saying the tool is starting, and moves to the tool's page when its Open link appears. If it fails, the tab closes.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('button.tool-start');
+    if (!btn || !/^start/i.test(btn.textContent.trim())) return;  // (Install isn't a start)
+    const card = btn.closest('.card');
+    const name = btn.textContent.trim().replace(/^start\s+/i, '');
+    const win = window.open('', '_blank');
+    if (!win) return;
+    win.document.title = `Starting ${name}`;
+    win.document.body.style.cssText = 'font:16px/1.5 "Open Sans",sans-serif;padding:40px;background:#111418;color:#e8ebef';
+    win.document.body.textContent = `Starting ${name}. This tab opens it when it is ready (PyRIT takes about half a minute).`;
+    const began = Date.now();
+    const wait = setInterval(() => {
+      const link = card && card.querySelector('a.pf-open');
+      const failed = card && card.querySelector('.note-line.error');
+      if (link) { clearInterval(wait); win.location.href = link.href; }
+      else if (win.closed || Date.now() - began > 240000 || (failed && Date.now() - began > 3000)) {
+        clearInterval(wait);
+        if (!win.closed) win.close();
+      }
+    }, 500);
+  });
+  // Updates: the arrow in the top bar is green while an update waits and gray otherwise. When the page opens with
+  // updates waiting, the update box shows them as a notification for three seconds, then slides out to the right;
+  // the arrow brings it back, with every update and Update all. While an update runs, the box stays.
+  let toasted = false, awayTimer = null;
+  const updateBox = () => document.querySelector('.top-row > .update-box');
+  const syncUpdates = () => {
+    const flag = document.querySelector('#update-flag');
+    if (!flag) return;
+    const count = parseInt(flag.dataset.count || '0', 10);
+    document.body.classList.toggle('has-updates', count > 0);
+    document.querySelectorAll('button.nav-updates').forEach((b) => {
+      const name = count ? `Update available: ${flag.dataset.names}` : 'Check for updates';
+      if (b.dataset.bubble !== name) b.dataset.bubble = name;
+    });
+    const box = updateBox();
+    if (!box) return;
+    if (flag.dataset.busy === '1') { box.classList.remove('up-away'); clearTimeout(awayTimer); return; }
+    const showing = box.offsetParent !== null && box.querySelector('.up-item:not(.hidden)');
+    if (!toasted && count && showing) {
+      toasted = true;
+      const away = () => {
+        if (box.matches(':hover')) { awayTimer = setTimeout(away, 1000); return; }  // (being read: wait)
+        box.classList.add('up-away');
+      };
+      awayTimer = setTimeout(away, 3000);
+    }
+  };
+  new MutationObserver(syncUpdates).observe(document.body, {subtree: true, childList: true, attributes: true,
+                                                            attributeFilter: ['data-count', 'data-busy', 'class']});
+  setInterval(syncUpdates, 1000);
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('button.nav-updates')) return;
+    clearTimeout(awayTimer);
+    toasted = true;
+    updateBox()?.classList.remove('up-away');
+  }, true);
+  // After an update LLM Scanner restarts: the page says it is updating (instead of showing a lost connection) and
+  // reloads itself once LLM Scanner answers again.
+  let updating = null;
+  const showUpdating = () => {
+    if (updating) return;
+    updating = document.createElement('div');
+    updating.className = 'updating-overlay';
+    updating.setAttribute('role', 'status');
+    updating.innerHTML = '<div class="updating-box"><span class="updating-icon" aria-hidden="true"></span>'
+      + '<h3>Updating LLM Scanner</h3><p>LLM Scanner is restarting with the new version. This page reloads by '
+      + 'itself when it is back, usually within half a minute.</p></div>';
+    document.body.appendChild(updating);
+    let wentDown = false;
+    const began = Date.now();
+    const poll = setInterval(async () => {
+      try {
+        const r = await fetch(window.location.pathname, {cache: 'no-store'});
+        if (r.ok && (wentDown || Date.now() - began > 45000)) { clearInterval(poll); window.location.reload(); }
+      } catch (err) { wentDown = true; }
+    }, 2000);
+  };
+  new MutationObserver(() => {
+    if (!updating && document.querySelector('.update-banner[data-restarting="1"]')) showUpdating();
+  }).observe(document.body, {subtree: true, childList: true});
+  // Settings: after Save and restart, follow LLM Scanner to its new port once it answers there.
+  let portTimer = null;
+  new MutationObserver(() => {
+    const moved = document.querySelector('#port-moved');
+    if (!moved || portTimer) return;
+    const url = moved.dataset.url;
+    const began = Date.now();
+    portTimer = setInterval(async () => {
+      if (Date.now() - began > 120000) { clearInterval(portTimer); portTimer = null; return; }
+      if (Date.now() - began < 4000) return;  // (the restart takes a few seconds)
+      try { await fetch(url, {mode: 'no-cors', cache: 'no-store'}); clearInterval(portTimer); window.location.href = url; }
+      catch (err) { /* not up yet */ }
+    }, 1000);
+  }).observe(document.body, {subtree: true, childList: true});
+
+  // Factory reset: hold the button for five seconds while its bar fills (green, then yellow, then red); letting go
+  // earlier cancels. A full hold asks once more, Yes or No; Yes resets.
+  const HOLD_MS = 5000;
+  let hold = null;
+  const holdReset = (btn) => {
+    btn.classList.remove('holding', 'held');
+    btn.style.setProperty('--hold', '0');
+    btn.querySelectorAll('.hold-text').forEach((t) => { t.textContent = 'Hold to factory reset'; });
+  };
+  const askReset = (btn) => {
+    const wrap = btn.parentElement;
+    const ask = document.createElement('div');
+    ask.className = 'hold-ask';
+    ask.innerHTML = '<span>Are you sure? Everything but your downloaded models is deleted.</span>'
+      + '<button type="button" class="hold-yes">Yes, reset</button><button type="button" class="hold-no">No</button>';
+    btn.hidden = true;
+    wrap.appendChild(ask);
+    ask.querySelector('.hold-no').focus();
+    ask.querySelector('.hold-no').addEventListener('click', () => { ask.remove(); btn.hidden = false; holdReset(btn); btn.focus(); });
+    ask.querySelector('.hold-yes').addEventListener('click', () => {
+      ask.querySelector('span').textContent = 'Resetting...';
+      ask.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      document.querySelector('#factory-reset-btn')?.click();
+    });
+  };
+  const startHold = (btn) => {
+    if (hold) return;
+    btn.classList.add('holding');
+    btn.querySelectorAll('.hold-text').forEach((t) => { t.textContent = 'Keep holding...'; });
+    const began = performance.now();
+    const step = (now) => {
+      if (!hold) return;
+      const f = Math.min(1, (now - began) / HOLD_MS);
+      btn.style.setProperty('--hold', f.toFixed(4));
+      if (f >= 1) { hold = null; btn.classList.add('held'); askReset(btn); return; }
+      hold.raf = requestAnimationFrame(step);
+    };
+    hold = {btn, raf: requestAnimationFrame(step)};
+  };
+  const stopHold = () => {
+    if (!hold) return;
+    cancelAnimationFrame(hold.raf);
+    const {btn} = hold;
+    hold = null;
+    holdReset(btn);
+  };
+  document.addEventListener('pointerdown', (e) => {
+    const btn = e.target.closest('button.hold-reset');
+    if (!btn || e.button !== 0) return;
+    e.preventDefault();
+    startHold(btn);
+  });
+  ['pointerup', 'pointercancel', 'blur'].forEach((ev) => window.addEventListener(ev, stopHold));
+  document.addEventListener('pointerleave', (e) => { if (hold && e.target === hold.btn) stopHold(); }, true);
+  document.addEventListener('keydown', (e) => {  // (the keyboard way: hold Space or Enter)
+    const btn = e.target.closest && e.target.closest('button.hold-reset');
+    if (btn && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); if (!e.repeat) startHold(btn); }
+  });
+  document.addEventListener('keyup', (e) => {
+    if (hold && (e.key === ' ' || e.key === 'Enter')) stopHold();
+  });
+  // Copy summary (Reports): the shown report as text, for an email, a chat or a ticket.
+  document.addEventListener('click', async (e) => {
+    const btn = e.target.closest('button.share-copy');
+    if (!btn) return;
+    const text = btn.dataset.text || '';
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (err) { /* no clipboard access: the old way */ }
+    if (!ok) {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.appendChild(area);
+      area.select();
+      try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+      area.remove();
+    }
+    btn.textContent = ok ? 'Copied' : 'Copy failed';
+    setTimeout(() => { btn.textContent = 'Copy summary'; }, 1600);
+  });
   // A running scan's progress card carries a heartbeat that changes every second. If it stops changing, the page
   // lost its connection to LLM Scanner (sleep, network, server restart) and only looks like the scan is stuck.
   let beat = null, beatSince = Date.now();
