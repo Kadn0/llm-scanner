@@ -280,8 +280,10 @@ It lists what will be deleted and asks before doing anything.
 ## Changelog
 
 - **1.2.5**: Foundry fixes and a smoother page. Multi add sends each deployment to its own route (Claude at
-  /anthropic, the others at /openai/v1), accepts a base URL ending in /anthropic/v1, says why each name failed, and
-  with Model left empty tries the deployment names it can find. Chat works with Foundry models, and the judge setup
+  /anthropic, the others at /openai/v1), accepts a base URL ending in /anthropic/v1, says why each name failed (but
+  not for a renamed deployment's model column when the deployment answered), and with Model left empty tries the
+  deployment names it can find and says which were already added. The judge's done line counts only the responses
+  it judged. Chat works with Foundry models, and the judge setup
   can pick a saved model or take typed-in details. Baseline assessment is the 38-probe Assessment list, and the
   presets are Quick check, Full scan, OWASP Top 10 and the NIST ones (your own groups stay). Reports have one
   Download all results zip in place of the file list and the Email summary button, and a probe-by-probe run gets a
