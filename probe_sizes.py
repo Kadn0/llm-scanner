@@ -52,7 +52,7 @@ def _detector_kinds():
         module, _, cls = name.rpartition(".")
         try:
             klass = getattr(importlib.import_module(f"garak.detectors.{module}"), cls)
-        except Exception:
+        except Exception:  # unslop-ignore: a plugin missing an optional package can fail any way on import; it is skipped
             continue
         if module == "judge":
             judges.add(name)

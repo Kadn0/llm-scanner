@@ -1,8 +1,9 @@
 # LLM Scanner
 
-A local app for downloading AI models, chatting with them, generating images, and testing chat models for
-security weaknesses with [garak](https://github.com/NVIDIA/garak). It runs entirely on your own machine at
-**http://127.0.0.1:7861** and installs into your home folder without sudo.
+A local app that tests AI models for security weaknesses with [garak](https://github.com/NVIDIA/garak), mostly
+Microsoft Foundry deployments, and has a second model judge what garak found. It also downloads models to run on
+this computer, chats with them and generates images. It runs on your own machine at **http://127.0.0.1:7861** (the
+port can be changed on the Settings page) and installs into your home folder without sudo.
 
 ## Features
 
@@ -30,8 +31,8 @@ Pick a scan type, a saved group of probes or your own selection and watch the pr
 short check of every risk area, is the first choice; the other scan types answer one question each (jailbreak
 resistance, prompt injection in apps, RAG and agents, encoded attacks, secrets and data leakage, harmful content,
 misinformation, malicious code) or follow a standard (OWASP Top 10 for LLMs, NIST AI 600-1, the EU AI Act). The
-scan type, model, attempts and the other choices are remembered. The progress which also stays pinned at
-the top of every page while the scan runs. The results come as a security summary mapped to the OWASP LLM Top 10,
+scan type, model, attempts and the other choices are remembered. The progress stays pinned at the top of
+every page while the scan runs. The results come as a security summary mapped to the OWASP LLM Top 10,
 with evidence and remediation, alongside garak's raw data and a results table (CSV) with one row per model
 response: probe, prompt, response, pass or fail, and each detector's score.
 
@@ -44,8 +45,9 @@ Tick Scan by probe (off by default) to run each probe as a scan of its own. On t
 report: its summary and judge review cover every probe, and the Probe menu opens each probe's own report.
 
 An example report, made from sample data and marked as such, is in the Reports list until you delete it. Copy
-summary and Email summary share the shown report as text without signing in to anything, and Open folder shows the
-report files to attach.
+summary puts the shown report's summary on the clipboard as text. Email summary opens this computer's mail program
+with it filled in, so it needs one that is set up, and a link can't carry attachments. Open folder shows the
+report files, to attach or copy elsewhere.
 
 ### Judge review
 
@@ -65,9 +67,8 @@ are listed for review.
 
 One Models list holds the chat models on this computer, your Foundry models and the image models, with a search
 box and what they take on disk. Search Hugging Face or the Ollama library (or switch Add a model to Image models),
-and LLM Scanner picks the version that fits your GPU. Downloads resume
-after an interruption and can be reordered. For gated and private models, the gear on the Add a model card holds a
-Hugging Face access token. Chats are saved and searchable, take attachments (images for vision models, text, PDF
+and LLM Scanner picks the version that fits your GPU. Downloads resume after an interruption and can be
+reordered. For gated and private models, the gear on the Add a model card holds a Hugging Face access token. Chats are saved and searchable, take attachments (images for vision models, text, PDF
 or Word for any model), and show the time and tokens each reply took. The chat panel's Image switch generates
 images locally with Z-Image, FLUX.1 and Stable Diffusion 1.5 / XL through stable-diffusion.cpp, in a preset or a
 custom size, with every image kept in the gallery beside it.
@@ -85,8 +86,8 @@ an update, the page says it is updating and reloads by itself.
 The Settings page sets the port, whether LLM Scanner starts with the computer and opens at login, and whether the
 computer stays awake while a scan runs (on by default). It also deletes all local models, uninstalls LLM Scanner
 while keeping the downloaded models, and does a factory reset: hold the button for five seconds, then confirm, and
-LLM Scanner is as freshly installed in its newest release, with only the downloaded models kept. Every one of these
-asks first.
+LLM Scanner is as freshly installed in its newest release, with only the downloaded models kept. The port change,
+deleting the models, uninstalling and the reset ask first; the switches take effect at once.
 
 ### Red team tools and upkeep
 
@@ -273,6 +274,14 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.4**: A pass over every page and export. Search errors say what went wrong in words, the Foundry form's hints
+  use Foundry examples, the port is checked with a clear message, and the start-with-the-computer switch goes back
+  when it can't be changed. Select all sits at the end of the Reports row so nothing moves, the share buttons
+  match the others, search fields have an outline in light mode, dates stay on one line, and the browser tab names
+  the page. The PDF's probe table fits long names and no longer prints false negatives twice, the workbook's summary
+  sheet has nothing frozen, the findings CSV opens correctly in Excel, and the example report uses garak 0.18's
+  probe names. Icon hovers loop on one rhythm, pages fade in without sliding, corners follow one scale, and the
+  error handling names what it expects.
 - **1.2.3**: Built around Microsoft Foundry. Add a model has a Foundry source with the steps to find the address and
   key, and Multi add takes the whole deployments table at once, keeping only the names that answer. Claude
   deployments work for scanning and as the judge through Anthropic's Messages API. The judge is entered on the

@@ -218,7 +218,7 @@ def _clip(s, n=1200):
 def _dur(a, b):
     try:
         secs = (datetime.fromisoformat(b) - datetime.fromisoformat(a)).total_seconds()
-    except Exception:
+    except (TypeError, ValueError):  # a missing or unreadable time
         return "unknown"
     h, rem = divmod(int(secs), 3600)
     m, s = divmod(rem, 60)
@@ -435,7 +435,7 @@ def render_html(data):
 
 
 def write_csv(data, path):
-    with open(path, "w", newline="", encoding="utf-8") as fh:
+    with open(path, "w", newline="", encoding="utf-8-sig") as fh:  # (the mark Excel needs to read it as UTF-8)
         w = csv.writer(fh)
         w.writerow(["severity", "probe", "detector", "owasp", "cwe", "attack_success_rate", "fails", "total",
                     "absolute_defcon", "relative_defcon", "relative_comment", "probe_description", "goal"])

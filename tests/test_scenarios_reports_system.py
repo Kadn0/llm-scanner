@@ -556,7 +556,7 @@ class AnalystSummary(RunsTest):
         data = self.parse_data({"probe": "x.A", "total": 10, "passed": 4, "abs": 2, "descr": descr})
         path = self.runs / "out.csv"
         analyst_report.write_csv(data, path)
-        with open(path, newline="", encoding="utf-8") as fh:
+        with open(path, newline="", encoding="utf-8-sig") as fh:
             rows = list(csv.reader(fh))
         self.assertEqual(rows[0], ["severity", "probe", "detector", "owasp", "cwe", "attack_success_rate", "fails",
                                    "total", "absolute_defcon", "relative_defcon", "relative_comment",
@@ -570,7 +570,7 @@ class AnalystSummary(RunsTest):
         data = analyst_report.parse(eval_report(self.runs, "m_1", [("x.A", "d.D", 10, 4)], extra=[cache]))
         path = self.runs / "out.csv"
         analyst_report.write_csv(data, path)
-        with open(path, newline="", encoding="utf-8") as fh:
+        with open(path, newline="", encoding="utf-8-sig") as fh:
             rows = list(csv.reader(fh))
         self.assertEqual(rows[1], ["Critical", "x.A", "d.D", "LLM01 LLM06", "CWE-79", "0.6000", "6", "10", "1", "",
                                    "", "", ""])
@@ -639,7 +639,7 @@ class SystemReadings(unittest.TestCase):
         self.assertEqual(self.fit(14.0), "8.0 GB VRAM + 6.0 GB RAM")
 
     def test_fit_breakdown_beyond_that_is_too_large(self):
-        self.assertEqual(self.fit(14.5), "14.5 GB — too large for this PC")
+        self.assertEqual(self.fit(14.5), "14.5 GB, too large for this computer")
 
     def test_gpu_live_is_none_without_nvidia_smi(self):
         with mock.patch.object(app.shutil, "which", return_value=None), mock.patch.object(app.subprocess, "run") as run:

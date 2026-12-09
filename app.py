@@ -54,7 +54,7 @@ DEFAULT_ATTEMPTS = 3
 SETTINGS_FILE = DATA_DIR / "settings.json"  # saved preferences, including the Hugging Face token
 PY = sys.executable
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
-EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿⬀-⯿️‍]+ ?")
+EMOJI = re.compile("[\U0001F000-\U0001FAFF☀-➿⬀-⯿️‍]+ ?")  # unslop-ignore: the emoji ranges that names are cleaned of
 SRC_HF, SRC_OLLAMA = "Hugging Face", "Ollama"
 CURRENT = "Current selection (Probes tab)"
 GROUP_PREFIX = "Saved group: "
@@ -251,7 +251,7 @@ def hf_whoami(token):
     """(account name, error) for a token. Both empty means Hugging Face couldn't be reached to check it."""
     try:
         res = hf_api_get(f"{HF_API}/whoami-v2", headers={"Authorization": f"Bearer {token}"}, timeout=15)
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return "", ""
     if res.status_code in (401, 403):
         return "", "Hugging Face rejected this token. Check it was copied in full and has read access."
@@ -267,14 +267,14 @@ def hf_whoami(token):
 def ollama_up():
     try:
         return requests.get(f"{OLLAMA}/api/version", timeout=2).json().get("version")
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
 def ram_gb():
     try:
         return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / 1e9
-    except Exception:
+    except (OSError, ValueError):
         return 16
 
 
@@ -284,7 +284,7 @@ def _detect_vram_budget():
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.total", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=5).stdout.split()
         return round(max(1.0, int(out[0]) / 1024 - 0.5), 1)
-    except Exception:
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return 7.5
 
 
@@ -297,7 +297,7 @@ def fit_breakdown(size_gb):
         return f"{size_gb:.1f} GB VRAM"
     if size_gb <= VRAM_BUDGET_GB + ram_gb() * 0.6:
         return f"{VRAM_BUDGET_GB:.1f} GB VRAM + {size_gb - VRAM_BUDGET_GB:.1f} GB RAM"
-    return f"{size_gb:.1f} GB — too large for this PC"
+    return f"{size_gb:.1f} GB, too large for this computer"
 
 
 def gpu_live():
@@ -312,7 +312,7 @@ def gpu_live():
         num = lambda v: float(v) if re.match(r"^[\d.]+$", v) else None
         short = re.sub(r"^(NVIDIA |AMD )?(GeForce |Radeon )?|( GPU)$", "", name)  # "RTX 5070 Laptop"
         return (short or name, num(util), int(used) / 1024, int(total) / 1024, num(temp), num(power))
-    except Exception:
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError):
         return None
 
 
@@ -322,7 +322,7 @@ def ram_live():
         kb = lambda k: int(info[k].strip().split()[0])
         total = kb("MemTotal") / 1048576
         return total - kb("MemAvailable") / 1048576, total
-    except Exception:
+    except (OSError, ValueError, KeyError, ZeroDivisionError):
         return None
 
 
@@ -363,7 +363,7 @@ def status_html():
 def loaded_models():
     try:
         return requests.get(f"{OLLAMA}/api/ps", timeout=2).json().get("models", [])
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
 
 
@@ -378,7 +378,7 @@ def activity_html():
         try:
             left = datetime.fromisoformat(m["expires_at"]).timestamp() - time.time()
             mins = f", unloads in {max(0, round(left / 60))} min" if left < 86400 else ""
-        except Exception:
+        except (KeyError, TypeError, ValueError):
             pass
         items.append(f'Model loaded: <b>{html.escape(m["name"])}</b> ({size / 1e9:.1f} GB, {where}{mins})')
     p = _proc.get("p")
@@ -426,7 +426,7 @@ def unload_models():
             continue
         try:
             requests.post(f"{OLLAMA}/api/generate", json={"model": m["name"], "keep_alive": 0}, timeout=30)
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             pass
     return status_controls()
 
@@ -535,13 +535,13 @@ def check_updates():
         tag = (latest.get("tag_name") or "").lstrip("v")
         _updates["ollama"] = (installed, tag) if installed and tag and \
             _version_tuple(tag) > _version_tuple(installed) and not latest.get("prerelease") else None
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         failed.append("Ollama")
     try:
         installed = importlib.metadata.version("garak")
         tag = requests.get("https://pypi.org/pypi/garak/json", timeout=10).json()["info"]["version"]
         _updates["garak"] = (installed, tag) if _version_tuple(tag) > _version_tuple(installed) else None
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, importlib.metadata.PackageNotFoundError):
         failed.append("garak")
     for kind, installed, latest in (
             ("promptfoo", promptfoo_version(), lambda: requests.get("https://registry.npmjs.org/promptfoo/latest",
@@ -565,7 +565,7 @@ def check_updates():
             _updates["app"] = {"version": tag, "tag": rel["tag_name"], "notes": (rel.get("body") or "").strip()}
         else:
             _updates["app"] = None
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         failed.append("LLM Scanner")
     return failed
 
@@ -586,7 +586,7 @@ def check_updates_now():
     elif not any(_updates[k] for k in UPDATE_KINDS):
         try:
             garak = importlib.metadata.version("garak")
-        except Exception:
+        except importlib.metadata.PackageNotFoundError:
             garak = "?"
         _updates.update(ok=True, msg=f"Everything is up to date: LLM Scanner {APP_VERSION}, Ollama "
                                      f"{ollama_up() or 'not running'}, garak {garak}.",
@@ -985,7 +985,7 @@ def start_update(kind):
 def list_models():
     try:
         return requests.get(f"{OLLAMA}/api/tags", timeout=5).json().get("models", [])
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
 
 
@@ -1017,7 +1017,7 @@ def load_problem(m):
     if key not in _load_problems:
         try:
             r = requests.post(f"{OLLAMA}/api/show", json={"model": m["name"]}, timeout=10)
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return ""  # Ollama unreachable: say nothing rather than mark a good model
         if r.ok:
             _load_problems[key] = ""
@@ -1126,7 +1126,7 @@ def normalize_base_url(url):
     if url.endswith("/anthropic/v1"):
         url = url.removesuffix("/v1")
     if not url:
-        return "", "Enter the service's base URL, for example https://api.openai.com/v1."
+        return "", "Enter the base URL: the Target URI on your Foundry deployment's Details tab."
     parts = urllib.parse.urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         return "", "The base URL must start with https:// (or http:// for a server on your own network)."
@@ -1292,7 +1292,7 @@ def test_service(url, model, key, old=None):
 
 def _service_name_problem(name, taken=()):
     if not name:
-        return "Give the model a name, for example *OpenAI gpt-4o-mini*."
+        return "Give the model a name, for example *gpt-4o*."
     if name.startswith(GROUP_PREFIX) or len(name) > 80:
         return "Choose a shorter name."
     if name in taken:
@@ -1368,7 +1368,7 @@ def multi_add(url, key, text):
     above and add the ones that answer. Streams (note, models list version)."""
     base, problem = normalize_base_url(url)
     if problem:
-        yield note_html(f"Enter the base URL above first. {problem.replace('*', '')}", "error"), gr.update()
+        yield note_html(problem.replace('*', ''), "error"), gr.update()
         return
     found = model_candidates(text)
     if not found:
@@ -1608,7 +1608,7 @@ class ChatIndex:
         for f in CHATS_DIR.glob("*.json") if CHATS_DIR.exists() else []:
             try:
                 self.add(json.loads(f.read_text(encoding="utf-8")))
-            except Exception:
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
 
     def search(self, query=""):
@@ -1655,7 +1655,7 @@ def load_chat(cid):
     path = _chat_path(cid)
     try:
         return json.loads(path.read_text(encoding="utf-8")) if path else None
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 
@@ -1761,7 +1761,7 @@ def chat_respond(chat):
                                 for ln in r.iter_lines() if ln).strip()
                 try:
                     detail = json.loads(body)["error"]
-                except Exception:
+                except (ValueError, KeyError, TypeError):
                     detail = f"Ollama answered with HTTP {r.status_code}" + (f": {body[:500]}" if body else "")
                 answer += f"\n\nError: {readable_ollama_error(detail)}"
             for line in r.iter_lines() if r.ok else ():
@@ -1963,7 +1963,7 @@ def attach_state(model):
 def model_capabilities(model):
     try:
         return requests.post(f"{OLLAMA}/api/show", json={"model": model}, timeout=10).json().get("capabilities", [])
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
 
 
@@ -2010,6 +2010,20 @@ UNCENSORED_RE = re.compile(r"abliterat|uncensor|heretic|obliterat", re.I)
 _ollama_meta = {}
 
 
+def search_error(e, where):
+    """A failed search in words: what went wrong and what to do, not the library's exception text."""
+    code = e.response.status_code if isinstance(e, requests.HTTPError) and e.response is not None else None
+    if code is None and (m := re.search(r"\bHTTP (\d{3})\b", str(e))):
+        code = int(m.group(1))
+    if code:
+        if code == 429:
+            return f"{where} is limiting searches right now. Wait a minute and search again."
+        return f"{where} answered the search with an error (HTTP {code}). Try again in a moment."
+    if isinstance(e, (requests.ConnectionError, requests.Timeout)):
+        return f"Couldn't reach {where}. Check the internet connection and search again."
+    return f"The search failed: {e}"
+
+
 def note_html(text, kind=""):
     """Status line under the search fields. kind: '', 'loading', 'error'."""
     spinner = '<span class="spinner"></span>' if kind == "loading" else ""
@@ -2030,7 +2044,7 @@ def hf_download_size(repo):
             usable = [o for o in opts if runs_in_ollama(o[1])] or opts
             best = best_version(usable)
             _hf_size_cache[repo] = next((size for size, tag in usable if tag == best), 0.0)
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, RuntimeError):
             return 0.0  # not remembered: a refused or failed lookup is tried again next time
     return _hf_size_cache[repo]
 
@@ -2132,7 +2146,7 @@ def hf_repo_info(repo):
                               "license": card.get("license") or "", "downloads": d.get("downloads") or 0,
                               "likes": d.get("likes") or 0, "gated": bool(d.get("gated")),
                               "private": bool(d.get("private"))}
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             _hf_meta[repo] = {}
     return _hf_meta[repo]
 
@@ -2244,7 +2258,8 @@ def search_models(source, query):
                 found = f"{q} is not in GGUF format, so these are converted versions of it. " + found
     except Exception as e:
         yield (gr.update(choices=[PLEASE_CHOOSE], value="", interactive=False), no_version,
-               note_html(f"Search failed: {e}", "error"), gr.update(interactive=False), hide)
+               note_html(search_error(e, "Hugging Face" if source != SRC_OLLAMA else "the Ollama library"), "error"),
+               gr.update(interactive=False), hide)
         return
     if not choices:
         msg = (f"No models named \"{q}\" found in the Ollama library." if source == SRC_OLLAMA else
@@ -2351,7 +2366,7 @@ def _pending():
     """[(ref, paused)] for downloads to continue after a restart."""
     try:
         entries = json.loads(DOWNLOADS_FILE.read_text())
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
     if not isinstance(entries, list):
         return []
@@ -2890,7 +2905,7 @@ BUILTIN_IMAGE_MODELS = {
 def _custom_image_models():
     try:
         models = json.loads(CUSTOM_IMAGE_FILE.read_text(encoding="utf-8"))
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
     return models if isinstance(models, dict) else {}
 
@@ -3003,7 +3018,7 @@ def _remote_size(repo, path):
         url = HF_RESOLVE.format(repo=repo, path=path)
         head = requests.head(url, headers=hf_headers(url), allow_redirects=True, timeout=15)
         return int(head.headers.get("content-length", 0)) / 1e9
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return 0.0
 
 
@@ -3032,7 +3047,7 @@ def image_search(query):
                         repos.append(m["id"])
     except Exception as e:
         yield (gr.update(choices=[PLEASE_CHOOSE], value="", interactive=False), no_version,
-               note_html(f"Search failed: {e}", "error"), gr.update(interactive=False), hide)
+               note_html(search_error(e, "Hugging Face"), "error"), gr.update(interactive=False), hide)
         return
     if not repos:
         yield (gr.update(choices=[PLEASE_CHOOSE], value="", interactive=False), no_version,
@@ -3182,7 +3197,7 @@ def _image_download_worker(ref):
             d.update(state="failed", msg=str(e))
             _set_pending(ref, False)
             return
-        except Exception:
+        except Exception:  # unslop-ignore: a download worker must never stop on an error: anything unexpected is retried, then reported
             attempt += 1
             wait = min(60, 5 * attempt)
             d.update(state="waiting", msg=f"Connection interrupted, resuming in {wait}s")
@@ -3250,7 +3265,7 @@ def gallery_html():
             detail = (f"{meta['model']} · seed {meta['seed']} · {meta['width']} x {meta['height']} · "
                       f"{meta['steps']} steps · {meta['seconds']} s")
             prompt = meta.get("prompt", "")
-        except Exception:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             prompt, detail = "", f.name
         src = f"/gradio_api/file={f}"
         tiles.append(
@@ -3710,7 +3725,7 @@ PRESETS = ({DEFAULT_SCAN_TYPE: _extra.pop(DEFAULT_SCAN_TYPE)} if DEFAULT_SCAN_TY
 def load_groups():
     try:
         groups = json.loads(GROUPS_FILE.read_text())
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
     return groups if isinstance(groups, dict) else {}
 
@@ -3729,7 +3744,7 @@ def _clamp_attempts(n):
 def load_group_attempts():
     try:
         saved = json.loads(GROUP_ATTEMPTS_FILE.read_text())
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
     return {k: _clamp_attempts(v) for k, v in saved.items()} if isinstance(saved, dict) else {}
 
@@ -3937,7 +3952,7 @@ def model_info(name):
     size = next((m.get("size", 0) / 1e9 for m in list_models() if m["name"] == name), 0)
     try:
         caps = requests.post(f"{OLLAMA}/api/show", json={"model": name}, timeout=10).json().get("capabilities", [])
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         caps = []
     return size, caps
 
@@ -4186,7 +4201,7 @@ def _prepare_scan(model, scan_type, selected, generations, timeout, thinking):
 
 
 # ---------------------------------------------------------------- probe-by-probe scans
-# Scan probe by probe runs the probes of the chosen scan type one at a time, each as a scan of its own with its own
+# Scan by probe runs the probes of the chosen scan type one at a time, each as a scan of its own with its own
 # report, so a probe's results can be read, shared or compared on their own. The probes of one such run form a report
 # group: <group>.batch.json in garak's runs folder lists them, and each probe's report is named <group>__<probe>. The
 # Reports tab shows a group as one entry of its Group menu, not one row per probe. Each probe is an ordinary scan job
@@ -4281,7 +4296,7 @@ def start_scan(model, scan_type, selected, generations, timeout, thinking=False,
 
 
 def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=False):
-    """The Scan probe by probe button: the scan type's probes, one scan and one report each."""
+    """Start scan with Scan by probe ticked: the scan type's probes, one scan each, together one report."""
     base = yield from _prepare_scan(model, scan_type, selected, generations, timeout, thinking)
     if not base:
         return
@@ -4870,7 +4885,7 @@ def _keep_scan_model_loaded(model):
     the next prompt doesn't wait for a reload and time out. Only once garak has loaded it in the first place."""
     try:
         loaded = requests.get(f"{OLLAMA}/api/ps", timeout=10).json().get("models", [])
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return  # Ollama busy or restarting: check again next time
     if any(_model_tag(m["name"]) == _model_tag(model) for m in loaded):
         _scan["model_seen"] = True
@@ -4880,7 +4895,7 @@ def _keep_scan_model_loaded(model):
     _scan["buf"].append(f"LLM Scanner: {model} was unloaded from memory; loading it again")
     try:
         requests.post(f"{OLLAMA}/api/generate", json={"model": model, "keep_alive": -1}, timeout=600)
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
 
 
@@ -4899,7 +4914,7 @@ def _watch_scan(p):
         now = time.time()
         try:
             samples.append((now, _work_secs(p.pid)))
-        except Exception:
+        except (OSError, ValueError, ProcessLookupError):
             pass
         samples = [s for s in samples if now - s[0] <= STALL_IDLE_SECS]
         if _proc.get("p") is p and (reason := _disk_problem(DISK_HALT_MB)):
@@ -4966,7 +4981,7 @@ def _revive_ollama():
             requests.post(f"{OLLAMA}/api/generate", json={"model": m["name"], "keep_alive": 0},
                           timeout=60).raise_for_status()
         return
-    except Exception:
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         pass
     print("Ollama did not respond while recovering a stuck scan; restarting it.", flush=True)
     _ollama_service("restart", True)
@@ -5086,7 +5101,7 @@ def _halted_view(job):
                                                                job.get("skipped", []))
     notes = [f"Why: {job['halted']}.",
              "Finished probes and every answer so far are kept. Continue carries on from where the scan stopped (if "
-             "the model is slow, raise the Response timeout under Advanced settings first), Skip probe moves on to "
+             "the model is slow, raise Wait for an answer under Scan settings first), Skip probe moves on to "
              "the next one, and Stop ends the scan."]
     log = (_scan_log() + "\n\n" if current else "") + f"Scan halted on {job.get('stuck_on') or 'startup'}."
     return _scan_view(log, "halted", progress.html("halted", notes, job.get("stuck_on")), job)
@@ -5231,7 +5246,7 @@ def resume_interrupted_scan():
 
 
 def _continue_halted(job, timeout, note):
-    """Run the rest of a halted scan as its next part, with the response timeout now set in Advanced settings."""
+    """Run the rest of a halted scan as its next part, with the wait for an answer now set in Scan settings."""
     remote = job.get("remote")
     if remote and not remote_target(remote):
         yield (f"The Foundry model {remote} is no longer saved. Add it again under the same name, then press "
@@ -6386,18 +6401,16 @@ def share_text(name):
 
 
 def share_html(name):
-    """Copy summary, Email summary and Open folder for the shown report (static/app.js copies the text)."""
+    """The Share label, and what Copy summary and Email summary use (static/app.js reads #share-data)."""
     text = share_text(name) if _known_report(name) else ""
     if not text:
-        return ('<div class="share-row"><span class="share-label">Share</span><span class="share-off">Choose a '
-                'report first.</span></div>')
+        return '<span class="share-label">Share</span><span id="share-data" hidden></span>'
     subject = text.splitlines()[0]
     body = text if len(text) <= SHARE_MAIL_LIMIT else text[:SHARE_MAIL_LIMIT].rsplit("\n", 1)[0] + "\n..."
     body += "\n\nAttach the files named above to send the full report."
     mail = "mailto:?" + urllib.parse.urlencode({"subject": subject, "body": body}, quote_via=urllib.parse.quote)
-    return (f'<div class="share-row"><span class="share-label">Share</span>'
-            f'<button type="button" class="share-btn share-copy" data-text="{html.escape(text)}">Copy summary</button>'
-            f'<a class="share-btn" href="{html.escape(mail)}">Email summary</a></div>')
+    return (f'<span class="share-label">Share</span><span id="share-data" hidden data-text="{html.escape(text)}" '
+            f'data-mail="{html.escape(mail)}"></span>')
 
 
 def open_reports_folder():
@@ -6417,7 +6430,7 @@ def open_report(name):
         try:
             paths = run_files(name)
             analyst_report.build(paths["garak"])
-        except Exception:
+        except Exception:  # unslop-ignore: best effort before opening the summary in a browser; the garak report opens instead
             pass
         target = paths["analyst"] if paths["analyst"].exists() else paths["parts"][-1]
         if not target.exists():
@@ -6944,7 +6957,8 @@ def pyrit_html():
     v = pyrit_version()
     docs = f'<a href="{PYRIT_DOCS}" target="_blank" rel="noopener">PyRIT documentation</a>'
     if not v:
-        return f'<p class="sub">PyRIT is not installed on this computer (it goes in ~/.local/pyrit). {docs}</p>'
+        return (f'<p class="sub">PyRIT\'s own web interface, for red-team runs against your models. It runs on this '
+                f'computer only and only while started here. {docs}</p>')  # (the line below says it isn't installed)
     return (f'<p class="sub">PyRIT {html.escape(v)}\'s own web interface. It runs on this computer only, uses PyRIT\'s '
             'settings in <code>~/.pyrit</code>, and only runs while started here. It takes about half a minute to '
             f'start. {docs}</p>')
@@ -7081,12 +7095,17 @@ def save_port(port):
 
 
 def set_run_at_startup(on):
+    """(note, the switch as it now stands): a change that couldn't be made puts the switch back."""
     r = _systemctl("enable" if on else "disable", *SERVICE_UNITS)
     if not r or r.returncode:
-        return note_html("Couldn't change the services: " + ((r.stderr or r.stdout).strip()[-200:] if r else
-                                                              "systemctl isn't available"), "error")
-    return note_html("LLM Scanner and Ollama will start when the computer starts." if on else
-                     "LLM Scanner and Ollama will no longer start on their own. Open LLM Scanner from the app menu.")
+        detail = (r.stderr or r.stdout).strip() if r else ""
+        why = ("LLM Scanner's services aren't installed on this computer. Install LLM Scanner with install.sh to "
+               "start it with the computer." if not r or "does not exist" in detail or "not found" in detail else
+               f"systemctl said: {detail[-200:]}")
+        return note_html(f"Couldn't change this. {why}", "error"), gr.update(value=runs_at_startup())
+    return (note_html("LLM Scanner and Ollama will start when the computer starts." if on else
+                      "LLM Scanner and Ollama will no longer start on their own. Open LLM Scanner from the app menu."),
+            gr.update(value=on))
 
 
 def set_open_at_login(on):
@@ -7194,7 +7213,7 @@ def factory_reset():
         r.raise_for_status()
         rel = r.json()
         _updates["app"] = {"version": rel["tag_name"].lstrip("v"), "tag": rel["tag_name"], "notes": ""}
-    except (requests.RequestException, ValueError, KeyError, TypeError, AttributeError):  # offline or no release
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):  # offline or no release
         _updates["app"] = None
     if _updates["app"]:
         threading.Thread(target=_run_update, args=("app",), daemon=True).start()  # installs it, then restarts
@@ -7215,7 +7234,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     selected = gr.State([])
     gr.HTML(SIDE_BRAND, elem_classes="brand-holder")  # the sidebar's top on wide windows (static/style.css)
     # the top bar: the page's name on the left; Ollama, GPU and RAM, refresh, updates and light/dark on the right;
-    # the update box opens under the bell when there is something to update
+    # the update box opens under the update arrow when there is something to update
     with gr.Row(equal_height=False, elem_classes="top-row"):
         gr.HTML(PAGE_HEAD, elem_classes="hero-holder")
         with gr.Row(elem_classes="statusrow"):
@@ -7624,7 +7643,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 gr.HTML('<h2>Activity</h2>')
                 scan_progress = gr.HTML(IDLE_PROGRESS, elem_classes="scanprog-holder")
                 scan_log = gr.Code(show_label=False, language=None, lines=22, max_lines=22,
-                                   value="No scan running.", elem_classes="log")
+                                   value="The scan's output appears here once it starts.", elem_classes="log")
 
         # ---------------- Reports
         with gr.Tab("Reports"):
@@ -7661,8 +7680,6 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                            info="This run has a report for each probe. Pick one to see its results.")
                 rep_batch = gr.HTML(elem_classes="note batch-holder")
                 with gr.Row(equal_height=True, elem_classes="report-actions"):
-                    rep_all = gr.Checkbox(label="Select all", value=False, scale=0, min_width=130,
-                                          elem_classes="select-all")
                     rep_open = gr.Button("Open summary in browser", variant="secondary", scale=0, min_width=220,
                                          elem_classes="rep-open")
                     rep_delete = gr.Button("Delete reports", variant="stop", scale=0, min_width=170, interactive=False,
@@ -7671,12 +7688,18 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                               elem_classes="rep-judge")
                     rep_judge_stop = gr.Button("Stop judging", variant="secondary", scale=0, min_width=150,
                                                visible=False)
+                    # last: it shows only while a report is ticked, and nothing after it may move
+                    rep_all = gr.Checkbox(label="Select all", value=False, scale=0, min_width=130,
+                                          elem_classes="select-all")
                 with gr.Row(equal_height=True, elem_classes="share-actions"):
                     rep_share = gr.HTML(share_html(first_report(_reports)), elem_classes="share-holder")
+                    gr.Button("Copy summary", variant="secondary", scale=0, min_width=150, elem_classes="share-copy")
+                    gr.Button("Email summary", variant="secondary", scale=0, min_width=150, elem_classes="share-mail")
                     rep_folder_btn = gr.Button("Open folder", variant="secondary", scale=0, min_width=140,
                                                elem_classes="share-folder")
-                    gr.HTML('<span class="share-hint">The summary as text, with the names of the report files to '
-                            'attach. Nothing is uploaded.</span>', elem_classes="share-hint-holder")
+                    gr.HTML('<span class="share-hint">Copy summary puts the report\'s summary on the clipboard. Email '
+                            'summary opens this computer\'s mail program, if one is set up. Nothing is uploaded.</span>',
+                            elem_classes="share-hint-holder")
                 judge_status = gr.HTML(judge_status_html(), elem_classes="note")
                 rep_status = gr.HTML(elem_classes="note")
                 rep_view_label = gr.Textbox(elem_id="rep-view-label", elem_classes="hidden-control", container=False)
@@ -7732,7 +7755,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
             with gr.Column(elem_classes="card settings-card"):
                 gr.HTML('<h2>LLM Scanner</h2><p class="sub">How LLM Scanner runs on this computer.</p>')
                 with gr.Row(equal_height=True):
-                    set_port = gr.Number(label="Port", value=app_port(), precision=0, minimum=1024, maximum=65535,
+                    set_port = gr.Number(label="Port", value=app_port(), precision=0,  # (save_port checks the range)
                                          scale=0, min_width=280, elem_id="settings-port",
                                          info="The page's address is http://127.0.0.1:<port>.")
                     set_port_btn = gr.Button("Save and restart", variant="secondary", scale=0, min_width=180,
@@ -7962,7 +7985,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     # the Settings page
     ui.load(settings_state, outputs=[set_port, set_startup, set_login, set_awake], show_progress="hidden")
     set_port_btn.click(save_port, set_port, [set_note, set_port_moved], show_progress="hidden")
-    set_startup.input(set_run_at_startup, set_startup, set_note, show_progress="hidden")
+    set_startup.input(set_run_at_startup, set_startup, [set_note, set_startup], show_progress="hidden")
     set_login.input(set_open_at_login, set_login, set_note, show_progress="hidden")
     set_awake.input(set_keep_awake, set_awake, set_note, show_progress="hidden")
     set_delete_models.click(delete_all_models, set_delete_confirm, [set_models_note, models_version, images_version],
@@ -8039,7 +8062,7 @@ def ensure_desktop_integration():
     try:
         desktop_dir = Path(subprocess.run(["xdg-user-dir", "DESKTOP"], capture_output=True, text=True,
                                           timeout=5).stdout.strip() or Path.home() / "Desktop")
-    except Exception:
+    except (OSError, subprocess.SubprocessError):
         desktop_dir = Path.home() / "Desktop"
     for entry in (Path.home() / ".local/share/applications/llm-scanner.desktop",
                   Path.home() / ".config/autostart/llm-scanner.desktop", desktop_dir / "llm-scanner.desktop"):
@@ -8061,7 +8084,7 @@ if __name__ == "__main__":
     if not CHECK_ONLY:
         try:
             ensure_desktop_integration()
-        except Exception:
+        except Exception:  # unslop-ignore: desktop shortcuts must never stop LLM Scanner from starting
             pass
         CHAT_INDEX.build()
         migrate_shared_files()

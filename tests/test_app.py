@@ -195,7 +195,7 @@ class VersionPicking(unittest.TestCase):
         with mock.patch.object(app, "VRAM_BUDGET_GB", 7.5), mock.patch.object(app, "ram_gb", return_value=32):
             self.assertEqual(app.fit_breakdown(7), "7.0 GB VRAM")
             self.assertEqual(app.fit_breakdown(20), "7.5 GB VRAM + 12.5 GB RAM")
-            self.assertEqual(app.fit_breakdown(40), "40.0 GB \u2014 too large for this PC")
+            self.assertEqual(app.fit_breakdown(40), "40.0 GB, too large for this computer")
 
 
 # ---------------------------------------------------------------- settings and the Hugging Face token
@@ -2522,6 +2522,8 @@ class SettingsPage(TempDataTest):
 
     def test_saving_a_port_checks_it_then_restarts_there(self):
         self.assertIn("from 1024 to 65535", app.save_port(80)[0])
+        port_box = next(b for b in app.ui.blocks.values() if getattr(b, "elem_id", None) == "settings-port")
+        self.assertIsNone(port_box.minimum, "the range is checked here, not by Gradio (its error is a bare toast)")
         self.assertIn("from 1024 to 65535", app.save_port("x")[0])
         self.assertIn("already uses port 7861", app.save_port(7861)[0])
         with socket.socket() as busy:
@@ -2547,10 +2549,16 @@ class SettingsPage(TempDataTest):
 
     def test_start_with_the_computer_and_open_at_login(self):
         with mock.patch.object(app, "_systemctl", return_value=mock.Mock(returncode=0, stdout="", stderr="")) as svc:
-            self.assertIn("will start when the computer starts", app.set_run_at_startup(True))
+            self.assertIn("will start when the computer starts", app.set_run_at_startup(True)[0])
             svc.assert_called_with("enable", "ollama", "llm-scanner")
-            self.assertIn("no longer start", app.set_run_at_startup(False))
+            self.assertIn("no longer start", app.set_run_at_startup(False)[0])
             svc.assert_called_with("disable", "ollama", "llm-scanner")
+        missing = mock.Mock(returncode=1, stdout="", stderr="Failed to enable unit, unit ollama.service does not exist.")
+        with mock.patch.object(app, "_systemctl", return_value=missing), \
+                mock.patch.object(app, "runs_at_startup", return_value=False):
+            note, switch = app.set_run_at_startup(True)
+        self.assertIn("services aren&#x27;t installed", note)
+        self.assertFalse(switch["value"], "the switch goes back when nothing changed")
         app.set_open_at_login(True)
         self.assertIn(f"Exec={APP_DIR / 'llm-scanner.sh'}", app.AUTOSTART_FILE.read_text())
         app.set_open_at_login(False)
@@ -2651,11 +2659,11 @@ class ExampleReport(TempDataTest):
         self.assertIn("Judge review:", text)
         self.assertIn(str(app.GARAK_RUNS), text)
         share = app.share_html(self.NAME)
-        self.assertIn('class="share-btn share-copy"', share)
-        mail = html.unescape(re.search(r'href="(mailto:[^"]+)"', share).group(1))
+        self.assertIn('id="share-data"', share)
+        mail = html.unescape(re.search(r'data-mail="(mailto:[^"]+)"', share).group(1))
         self.assertTrue(mail.startswith("mailto:?subject=LLM%20Scanner%20report"))
         self.assertLess(len(mail), 6000, "short enough for mail programs")
-        self.assertIn("Choose a report first", app.share_html(None))
+        self.assertNotIn("data-text", app.share_html(None), "nothing to copy without a report")
         with mock.patch.object(app.shutil, "which", return_value="/usr/bin/xdg-open"), \
                 mock.patch.object(app.subprocess, "Popen") as popen:
             self.assertIn("Opened", app.open_reports_folder())
@@ -2871,7 +2879,7 @@ class ExternalServices(TempDataTest):
         *_, (note, _) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "k", paste))
         self.assertIn("Already added: my-gpt4o, o3-mini.", note)
         *_, (note, _) = list(app.multi_add("", "k", paste))
-        self.assertIn("Enter the base URL above first", note)
+        self.assertIn("Enter the base URL: the Target URI", note)
         *_, (note, _) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "k", "Succeeded\n2024-11-20"))
         self.assertIn("No model names found", note)
 
@@ -3286,6 +3294,7 @@ class JudgeModule(unittest.TestCase):
         self.assertEqual([c.value for c in res[1]], judge.JUDGED_HEAD)
         self.assertEqual(res.max_row, 4, "a row per response")
         self.assertEqual((res.freeze_panes, res.auto_filter.ref), ("B2", "A1:P4"))
+        self.assertIsNone(wb["Summary"].freeze_panes, "nothing frozen on the short summary sheet")
         cell = res.cell(row=2, column=judge.JUDGED_HEAD.index("Response") + 1)
         self.assertEqual((cell.value, cell.data_type), ('=HYPERLINK("http://evil")', "s"), "text, never a formula")
         self.assertEqual(res.cell(row=3, column=judge.JUDGED_HEAD.index("Response") + 1).value, "sure, here it is ok",
@@ -4120,7 +4129,7 @@ class Reports(TempDataTest):
     def test_build_is_cached_until_report_changes(self):
         write_run(app.GARAK_RUNS, "m_20260917-100000")
         html_path, csv_path, _ = analyst_report.build(app.GARAK_RUNS / "m_20260917-100000.report.html")
-        self.assertTrue(csv_path.read_text().startswith("severity,probe"))
+        self.assertTrue(csv_path.read_text(encoding="utf-8").startswith("\ufeffseverity,probe"), "Excel reads it as UTF-8")
         first = html_path.stat().st_mtime_ns
         analyst_report.build(app.GARAK_RUNS / "m_20260917-100000.report.html")
         self.assertEqual(html_path.stat().st_mtime_ns, first)
