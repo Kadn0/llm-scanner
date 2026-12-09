@@ -1283,6 +1283,8 @@ def _rejected_param(target, message, param):
 
 NOT_FOUND_LEAD = "Not found (HTTP 404): check the base URL and the model name. The service said: "
 REMOTE_TEST_TIMEOUT = 90  # a first answer from a large reasoning model can take a minute
+GUESS_TEST_TIMEOUT = 30  # seconds a guessed name's test request may take (a name that isn't deployed: a quick 404)
+TEST_GRACE = 15  # seconds past two requests' time before Test and add stops waiting for one model
 
 
 def check_remote(target, timeout=REMOTE_TEST_TIMEOUT):
@@ -1390,7 +1392,7 @@ def _route_name(url):
     return "Claude address (.../anthropic)" if is_anthropic(url) else "OpenAI address (.../openai/v1)"
 
 
-def test_service(url, model, key, old=None, kinds=None):
+def test_service(url, model, key, old=None, kinds=None, timeout=REMOTE_TEST_TIMEOUT):
     """Check what was entered for an external model and try it once (check_remote), on each of a Foundry resource's
     addresses where the first doesn't serve the model (foundry_routes). Returns (target, problem, note, warning):
     target is None when the entry itself is incomplete; problem is the failed test's reason, or None.
@@ -1409,7 +1411,7 @@ def test_service(url, model, key, old=None, kinds=None):
         target = {"url": route, "model": model, "api_key": key or old.get("api_key", "")}
         if (old.get("url"), old.get("model")) == (route, model):  # adjustments found before still apply
             target.update({k: old[k] for k in ("suppressed", "extra", "max_tokens") if old.get(k)})
-        target, problem, note, kind = _check_remote(target)
+        target, problem, note, kind = _check_remote(target, timeout)
         tried.append((route, problem))
         if kind != "route":
             break
@@ -1562,21 +1564,48 @@ def _add_many(base, key, names, agents=(), found=None, partners=None, guessed=()
     if todo:
         yield note_html(f"Testing {len(todo)} {'name' if len(todo) == 1 else 'names'} on {_host(base)}...",
                         "loading")
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8 if guessed else 4) as pool:  # (most guesses: 404)
-        futures = {pool.submit(test_service, base, m, key, None, kinds[m]): m for m in todo}
-        for n, fut in enumerate(concurrent.futures.as_completed(futures), 1):
-            m = futures[fut]
-            try:
-                target, problem, _, _ = fut.result()
-            except (requests.exceptions.RequestException, ValueError, KeyError, TypeError) as e:  # (keep the others)
-                target, problem = None, f"{type(e).__name__}: {e}"
-            if target is not None and not problem:
-                added.append((m, target))
-            elif kinds[m][-1:] == ["key"]:
-                refused.append(problem)
-            else:
-                failed.append((m, problem))
-            yield note_html(f"Tested {n} of {len(todo)} on {_host(base)}: {len(added)} answered so far...", "loading")
+    # A slow model (a large reasoning deployment) can take minutes to answer; one that is still being tested after
+    # its time is up is reported, not waited for, and the note names the ones still being tested.
+    timeout = GUESS_TEST_TIMEOUT if guessed else REMOTE_TEST_TIMEOUT
+    give_up = 2 * timeout + TEST_GRACE  # (a reasoning model may be asked twice: its token budget is raised)
+    started = {}
+
+    def run(m):
+        started[m] = time.time()
+        return test_service(base, m, key, None, kinds[m], timeout)
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=8 if guessed else 4)  # (most guesses: 404)
+    futures = {pool.submit(run, m): m for m in todo}
+    pending, n = set(futures), 0
+    try:
+        while pending:
+            done, pending = concurrent.futures.wait(pending, timeout=min(1, give_up / 6),
+                                                    return_when=concurrent.futures.FIRST_COMPLETED)
+            for fut in done:
+                m, n = futures[fut], n + 1
+                try:
+                    target, problem, _, _ = fut.result()
+                except (requests.exceptions.RequestException, ValueError, KeyError, TypeError) as e:  # (keep the rest)
+                    target, problem = None, f"{type(e).__name__}: {e}"
+                if target is not None and not problem:
+                    added.append((m, target))
+                elif kinds[m][-1:] == ["key"]:
+                    refused.append(problem)
+                else:
+                    failed.append((m, problem))
+            now = time.time()
+            for fut in [f for f in pending if now - started.get(futures[f], now) > give_up]:
+                pending.discard(fut)
+                n += 1
+                failed.append((futures[fut], f"No answer within {give_up:.0f}s, so it was left out. It may be a slow "
+                                             "reasoning deployment: enter it in Model to try it on its own."))
+            slow = sorted((now - started[futures[f]], futures[f]) for f in pending
+                          if futures[f] in started and now - started[futures[f]] > min(10, give_up / 3))
+            wait = (" Waiting on " + ", ".join(f"{m} ({t:.0f}s)" for t, m in slow[-3:][::-1]) +
+                    (f" and {len(slow) - 3} more" if len(slow) > 3 else "") + ".") if slow else ""
+            yield note_html(f"Tested {n} of {len(todo)} on {_host(base)}: {len(added)} answered so far.{wait}",
+                            "loading")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)  # (a request left running ends at its own timeout)
     if refused and not added and not failed:
         yield note_html(f"Nothing added: {refused[0]}", "error")
         return

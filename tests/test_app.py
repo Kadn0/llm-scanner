@@ -3269,6 +3269,27 @@ class ExternalServices(TempDataTest):
         *_, note, _, _, _, _ = list(app.add_external_flow("", "https://api.example.com/v1", "", "k"))[-1]
         self.assertIn("refused the API key", note)
 
+    def test_a_model_that_never_answers_does_not_hold_up_the_rest(self):
+        """The report this fixes: Test and add sat at "198 of 200" while a slow deployment kept its request open."""
+        self.enterContext(mock.patch.object(app, "REMOTE_TEST_TIMEOUT", 0.2))
+        self.enterContext(mock.patch.object(app, "TEST_GRACE", 0.6))
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def post(url, headers=None, json=None, **kw):
+            if json["model"] == "slow-one":
+                release.wait(20)  # a server that keeps the connection open past the request's timeout
+            r = self.ok()
+            r.is_redirect = r.is_permanent_redirect = False
+            return r
+        self.enterContext(mock.patch.object(app.requests, "post", side_effect=post))
+        started = time.time()
+        notes = [n for n, _ in app.multi_add("https://api.example.com/v1", "k", "fast-one\nslow-one\nquick-two")]
+        self.assertLess(time.time() - started, 8, "it stops waiting for the slow one")
+        self.assertEqual(sorted(app.remote_targets()), ["fast-one", "quick-two"])
+        self.assertIn("slow-one: No answer within 1s", notes[-1])
+        self.assertTrue(any("Waiting on slow-one" in n for n in notes), "the note says what it is waiting on")
+
     def test_a_foundry_resource_tries_its_catalog_as_deployment_names(self):
         catalog = [{"id": "gpt-5.4-mini", "capabilities": {"chat_completion": True}},
                    {"id": "gpt-4o", "capabilities": {"chat_completion": True}},

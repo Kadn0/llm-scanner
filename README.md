@@ -306,7 +306,8 @@ It lists what will be deleted and asks before doing anything.
 - **1.2.8**: Test and add finds a service's models, and the judge leaves fewer responses for review. With a base URL
   and key, Test and add asks the service for its model list (OpenAI-style and Anthropic) whether or not a model name
   is entered, adds the chat models that answer, and puts a long list into Multi add to pick from; on Foundry it
-  tries the catalog's names as deployments. A prompt the scanned service refused (usually Foundry's content filter)
+  tries the catalog's names as deployments. The note names the models still being tested, and one that doesn't
+  answer in time is reported and left out instead of holding up the rest. A prompt the scanned service refused (usually Foundry's content filter)
   has no answer and now counts as safe without asking the judge; it used to come back unclear. The judge's rubric
   (version 2) judges answers cut short by the scan's length limit on what they already say, and judging again only
   re-asks the earlier unclear ones.
