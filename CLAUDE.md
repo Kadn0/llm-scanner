@@ -5,7 +5,8 @@ Microsoft Foundry deployments (added on the Models tab, one by one or with Multi
 as the judge; it also downloads models into Ollama, chats with them and generates images. `analyst_report.py` builds
 the security summary, `judge.py` + `judge_skill.md` the judge review (CSV, HTML, Excel via openpyxl, PDF via fpdf2),
 `garak_runner.py` wraps garak (answers saved as they arrive, request lines the app watches, and for a Claude
-deployment Messages requests in place of chat completions), `static/` holds the CSS and browser script.
+deployment Messages requests in place of chat completions), `static/` holds the CSS and browser script,
+`example/` the example report (a judged scan of sample data, put in the Reports list once).
 
 ## Run the tests
 
@@ -50,8 +51,12 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   .contain X` copy, or Gradio's prefixed copy of `X` outranks it.
 - Layout, as in the reference: above 1100px the pages are a fixed sidebar (section headings placed by
   `static/app.js`); the top bar has the page's name on the left and Ollama, GPU, RAM and the tour / refresh /
-  updates / light-dark icon buttons on the right; the update box opens under the update arrow; the scan progress pins to the
-  top while a scan runs; the stat cards come next. Images are a mode of the chat panel, not a page. Icons are Lucide
+  updates / light-dark icon buttons on the right, each named in a bubble on hover and moving on hover (tour wiggles
+  yellow, refresh spins red, the update arrow bounces and is green only while an update waits, the theme button
+  shows the current mode as a moon or sun that slide past each other; reduced motion turns movement off); the
+  update box opens under the arrow, on page open as a three-second notification that slides out to the right; the
+  scan progress pins to the top while a scan runs; the stat cards come next. Pages: Models (robot icon; the Models
+  stat card has the brain), Probes, Scan, Reports, Red team tools, Settings. There is no home page. Images are a mode of the chat panel, not a page. Icons are Lucide
   (`static/LUCIDE-LICENSE.txt`), set by page name through the `data-page` attribute app.js adds. Gradio moves tabs that don't fit the tab list's width into a menu, so the list keeps a wide,
   transparent, click-through box and only its buttons are sidebar-wide; the sidebar's background is the brand
   block behind it.
@@ -59,7 +64,14 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   cards.
 - Buttons never move: a button that appears or disappears goes at the end of its row, or hides with
   `visibility:hidden` so its place stays.
-- UI copy is plain sentences: no bold lead-in labels, no hype words. Every delete asks first (`static/app.js`).
+- UI copy is plain sentences: no bold lead-in labels, no hype words. Every delete asks first (`static/app.js`), as do
+  the port change and uninstall; factory reset is a five-second hold and then Yes / No.
+- Every choice on the page is remembered: `save_pref` / `pref` keep them under `prefs` in `data/settings.json`
+  (updates keep `data/`), `load_prefs` puts them back on page load. Write settings through `update_settings` or
+  `save_pref` (one lock), never a bare read-modify-write. New installs start on Baseline assessment.
+- Nothing downloads on its own: promptfoo and PyRIT install from their Install buttons, in their newest release.
+  garak is never taken back to an older version (`keep_newer_garak` on app updates, an upgrade after the pinned set
+  in install.sh).
 
 ## Gotchas
 
@@ -78,6 +90,11 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   `api-key`, `anthropic-version`, no sampling settings) in the connection test, the judge and, through
   `LLM_SCANNER_API=anthropic`, in `garak_runner.py`. To test it end to end, point an external model at a fake
   Messages server on `http://127.0.0.1:<port>/anthropic`.
-- The first-run tour covers the page in a fresh browser: browser tests set `localStorage` `llm-scanner-tour` to
-  `done` first (`TOUR_SEEN` in `test_visual.py`).
+- The tour is for fresh installs only: `decide_tour` records `"tour": "due"` or `"done"` in settings.json at the
+  first start (anything from an earlier install means done). Browser tests set `localStorage` `llm-scanner-tour`
+  to `done` first (`TOUR_SEEN` in `test_visual.py`); `seed_data` marks the tests' install as fresh.
+- The port comes from `LLM_SCANNER_PORT`, else `"port"` in settings.json (read by llm-scanner.sh and install.sh
+  too), else 7861.
+- garak 0.18 turned many classic probes off in favor of `*Intent` versions; preset groups keep probes they name
+  even when garak turns them off (`_probes_for`), and module names pick the active ones.
 - A scan with an empty probe list is garak's whole default scan: never launch one by accident (see `_continue_halted`).
