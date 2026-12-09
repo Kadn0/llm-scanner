@@ -4129,7 +4129,7 @@ class Reports(TempDataTest):
     def test_build_is_cached_until_report_changes(self):
         write_run(app.GARAK_RUNS, "m_20260917-100000")
         html_path, csv_path, _ = analyst_report.build(app.GARAK_RUNS / "m_20260917-100000.report.html")
-        self.assertTrue(csv_path.read_text().startswith("severity,probe"))
+        self.assertTrue(csv_path.read_text(encoding="utf-8").startswith("\ufeffseverity,probe"), "Excel reads it as UTF-8")
         first = html_path.stat().st_mtime_ns
         analyst_report.build(app.GARAK_RUNS / "m_20260917-100000.report.html")
         self.assertEqual(html_path.stat().st_mtime_ns, first)
