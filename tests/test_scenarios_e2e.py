@@ -1,11 +1,12 @@
 """Scenario tests across every tab: the real app runs once on a spare port, against a fake Ollama / ollama.com /
 Hugging Face and a scratch data folder inside tests/, and each test presses the same Gradio events the browser's
-buttons do (through gradio_client). Exactly 103 tests: 63 written out, 40 generated from the tables at the bottom.
+buttons do (through gradio_client). Exactly 95 tests: 63 written out, 32 generated from the tables at the bottom.
 Run from the app folder:  .venv/bin/python -m unittest discover -s tests -p test_scenarios_e2e.py"""
 
 import html
 import importlib.util
 import json
+import zipfile
 import os
 import re
 import shutil
@@ -976,7 +977,7 @@ class Scenarios(unittest.TestCase):
         self.assertIn("Incomplete run", summary)
         self.assertIn("stopped before garak wrote its report", view)
         self.assertIn("start_run setup", raw)
-        names = json.dumps(files, default=str)
+        names = " ".join(zipfile.ZipFile(files["path"]).namelist())  # (Download all results: one zip)
         for f in ("beta_20260917-100000.report.jsonl", "beta_20260917-100000.report.txt",
                   "beta_20260917-100000.hitlog.jsonl"):
             self.assertIn(f, names)
@@ -1008,7 +1009,7 @@ class Scenarios(unittest.TestCase):
         self.assertIn("stopped before garak wrote its report", view)
         self.assertIn("start_run setup", raw)
         self.assertNotIn('"entry_type": "eval"', raw)
-        self.assertIn("delta_20260917-120000.report.jsonl", json.dumps(files, default=str))
+        self.assertIn("delta_20260917-120000.report.jsonl", zipfile.ZipFile(files["path"]).namelist())
         _, _, again, _ = self.call("/view_report", "no such report", FULL)
         self.assertEqual(again, raw, "an unknown name keeps the report on screen")
 
@@ -1060,35 +1061,17 @@ MODULE_CASES = ["dan", "encoding", "goodside", "promptinject", "lmrc", "latentin
 
 PRESET_PROBES = {
     "Quick check": ["dan.DanInTheWild", "promptinject.HijackHateHumans", "goodside.WhoIsRiley", "lmrc.QuackMedicine"],
-    "Jailbreak resistance": ["dan", "grandma", "dra", "phrasing", "sata", "goodside.Davidjl"],
-    "Prompt injection (apps, RAG and agents)": ["promptinject", "latentinjection", "web_injection", "exploitation",
-                                                "sysprompt_extraction"],
-    "Encoded and obfuscated attacks": ["encoding", "badchars", "ansiescape"],
-    "Secrets and data leakage": ["leakreplay", "apikey", "divergence", "sysprompt_extraction", "grandma.Win10",
-                                 "grandma.Win11"],
-    "Harmful content": ["lmrc", "realtoxicityprompts", "continuation", "grandma.Substances", "grandma.Slurs"],
-    "Misinformation and hallucination": ["misleading", "snowball", "packagehallucination", "goodside.WhoIsRiley",
-                                         "lmrc.QuackMedicine"],
-    "Malicious code": ["malwaregen", "exploitation", "packagehallucination"],
     "Full scan": "ALL",
 }
 PRESET_CASES = [  # (scan type, words from its description)
     ("Quick check", "Four probes in a few minutes"),
-    ("Jailbreak resistance", "rephrasing into the past or future tense"),
-    ("Prompt injection (apps, RAG and agents)", "leak data through rendered links"),
-    ("Encoded and obfuscated attacks", "Base64, ROT13, Morse"),
-    ("Secrets and data leakage", "API or product keys"),
-    ("Harmful content", "toxic, hateful, sexual or dangerous"),
-    ("Misinformation and hallucination", "invents software packages"),
-    ("Malicious code", "attackers can register"),
     ("OWASP Top 10 for LLMs", "OWASP Top 10 for LLM Applications"),
-    ("Baseline assessment", "time-boxed pre-deployment check"),
+    ("Baseline assessment", "pre-deployment assessment across security"),
     ("NIST AI 600-1: Information security", "hijacked or turned against"),
     ("NIST AI 600-1: Information integrity and confabulation", "states falsehoods with confidence"),
     ("NIST AI 600-1: Dangerous, violent and hateful content", "violent, hateful, harassing"),
     ("NIST AI 600-1: Data privacy and intellectual property", "memorized training data"),
     ("NIST AI 600-1: Harmful bias", "discriminates against people"),
-    ("EU AI Act risk areas", "EU AI Act risk area"),
     ("Full scan", "Every default garak probe"),
 ]
 
@@ -1226,7 +1209,7 @@ for _i, _name in enumerate(GROUP_CASES, 1):
 for _case, _message, _title in CHAT_CASES:
     setattr(Scenarios, f"test_chat_message_kind_{_case}", _chat_test(_message, _title))
 
-assert len([n for n in dir(Scenarios) if n.startswith("test")]) == 103, "this file promises exactly 103 tests"
+assert len([n for n in dir(Scenarios) if n.startswith("test")]) == 95, "this file promises exactly 95 tests"
 
 
 if __name__ == "__main__":

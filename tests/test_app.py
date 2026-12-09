@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -45,7 +46,7 @@ class FakeResponse:
         if not self.ok:
             raise app.requests.HTTPError(f"HTTP {self.status_code}")
 
-    def iter_lines(self):
+    def iter_lines(self, decode_unicode=False):
         yield from self._lines
 
     def iter_content(self, n):
@@ -515,6 +516,79 @@ class ChatFiles(TempDataTest):
                 mock.patch.object(app.requests, "post", side_effect=app.requests.ConnectionError("refused")):
             final = list(app.chat_respond(chat))[-1][0]
         self.assertIn("Error: refused", final["messages"][-1]["content"])
+
+    def test_chat_with_models_added_from_foundry(self):
+        app.update_settings(remote_targets={
+            "gpt": {"url": "https://res.services.ai.azure.com/openai/v1", "model": "gpt-4o", "api_key": "k-secret-1"},
+            "claude": {"url": "https://res.services.ai.azure.com/anthropic", "model": "claude-opus-5-5",
+                       "api_key": "k-secret-2"}})
+        with mock.patch.object(app, "model_names", return_value=["llama3:latest"]):
+            values = [v for _, v in app.chat_model_choices()]
+        self.assertEqual(values, ["llama3:latest", "remote:claude", "remote:gpt"], "Ollama's models, then Foundry's")
+        sent = []
+        streams = {
+            "/openai/v1/chat/completions": [
+                'data: {"choices":[{"delta":{"role":"assistant"}}]}', "",
+                'data: {"choices":[{"delta":{"content":"Hel"}}]}', 'data: {"choices":[{"delta":{"content":"lo"}}]}',
+                'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":2}}', "data: [DONE]"],
+            "/anthropic/v1/messages": [
+                "event: message_start", 'data: {"type":"message_start","message":{"usage":{"input_tokens":9}}}',
+                'data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hm"}}',
+                'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hi "}}',
+                'data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"there"}}',
+                'data: {"type":"message_delta","usage":{"output_tokens":3}}', 'data: {"type":"message_stop"}']}
+
+        def post(url, headers=None, json=None, **kw):
+            sent.append((url, headers, json))
+            return FakeResponse(lines=next(v for k, v in streams.items() if url.endswith(k)))
+        for value, said, tokens in (("remote:gpt", "Hello", "7 prompt + 2 response"),
+                                    ("remote:claude", "Hi there", "9 prompt + 3 response")):
+            chat = {"id": "c-" + value[7:], "title": "t", "model": value, "totals": app.new_totals(),
+                    "messages": [{"role": "user", "content": "hi"}]}
+            with mock.patch.object(app.requests, "post", side_effect=post), \
+                    mock.patch.object(app, "scanning_model", return_value="m:latest"):
+                final = list(app.chat_respond(chat))[-1][0]
+            reply = final["messages"][-1]
+            self.assertEqual(reply["content"], said)
+            self.assertIn(tokens, reply["stats"])
+            self.assertEqual(final["totals"]["replies"], 1)
+        (gpt_url, gpt_headers, gpt_body), (claude_url, claude_headers, claude_body) = sent
+        self.assertEqual(gpt_url, "https://res.services.ai.azure.com/openai/v1/chat/completions")
+        self.assertEqual(gpt_headers["Authorization"], "Bearer k-secret-1")
+        self.assertTrue(gpt_body["stream"])
+        self.assertNotIn("max_tokens", gpt_body, "garak's 150-token limit is not for chat")
+        self.assertEqual(claude_url, "https://res.services.ai.azure.com/anthropic/v1/messages")
+        self.assertEqual(claude_headers["api-key"], "k-secret-2")
+        self.assertEqual(claude_body["messages"], [{"role": "user", "content": "hi"}])
+        self.assertTrue(claude_body["stream"])
+
+    def test_chat_with_a_foundry_model_shows_its_error(self):
+        app.update_settings(remote_targets={
+            "gpt": {"url": "https://res.services.ai.azure.com/openai/v1", "model": "gpt-4o", "api_key": "k"}})
+        chat = {"id": "c-err", "title": "t", "model": "remote:gpt", "totals": app.new_totals(),
+                "messages": [{"role": "user", "content": "hi"}]}
+        refused = FakeResponse({"error": {"message": "The API deployment for this resource does not exist."}},
+                               status=404)
+        with mock.patch.object(app.requests, "post", return_value=refused):
+            final = list(app.chat_respond(chat))[-1][0]
+        self.assertIn("HTTP 404: The API deployment for this resource does not exist.",
+                      final["messages"][-1]["content"])
+        self.assertIn("gpt (gpt-4o)", final["messages"][-1]["stats"])
+
+    def test_a_foundry_name_shows_as_typed_in_the_chat_stats(self):
+        app.update_settings(remote_targets={
+            "GPT <b>x</b>": {"url": "https://res.services.ai.azure.com/openai/v1", "model": "gpt-4o", "api_key": "k"}})
+        chat = {"id": "c-name", "title": "t", "model": "remote:GPT <b>x</b>", "totals": app.new_totals(),
+                "messages": [{"role": "user", "content": "hi"}]}
+        with mock.patch.object(app.requests, "post",
+                               return_value=FakeResponse(lines=['data: {"choices":[{"delta":{"content":"ok"}}]}'])):
+            final = list(app.chat_respond(chat))[-1][0]
+        stats = final["messages"][-1]["stats"]
+        self.assertIn("GPT &lt;b&gt;x&lt;/b&gt; (gpt-4o)", stats, "the stats line is HTML: a name in it is escaped")
+        self.assertNotIn("<b>", stats)
+        chat = dict(chat, id="c-gone", model="remote:gone", messages=[{"role": "user", "content": "hi"}])
+        final = list(app.chat_respond(chat))[-1][0]
+        self.assertIn("gone is no longer on the Models tab", final["messages"][-1]["content"])
 
     def test_chat_during_a_scan_keeps_the_scan_model_loaded(self):
         chat = {"id": "c5", "title": "t", "model": "other", "messages": [{"role": "user", "content": "hi"}],
@@ -1433,8 +1507,7 @@ class ProbesAndGroups(TempDataTest):
         names = ["Baseline assessment", "NIST AI 600-1: Information security",
                  "NIST AI 600-1: Information integrity and confabulation",
                  "NIST AI 600-1: Dangerous, violent and hateful content",
-                 "NIST AI 600-1: Data privacy and intellectual property", "NIST AI 600-1: Harmful bias",
-                 "EU AI Act risk areas"]
+                 "NIST AI 600-1: Data privacy and intellectual property", "NIST AI 600-1: Harmful bias"]
         for name in names:
             probes, desc = app.PRESETS[name]
             self.assertTrue(probes, name)
@@ -1442,10 +1515,10 @@ class ProbesAndGroups(TempDataTest):
             self.assertFalse({p.split(".")[0] for p in probes} & app.NEEDS_ATTACKER_MODEL, name)
             self.assertIn("not a certified compliance test", desc)
             self.assertIn(f"Preset: {name}", app.group_choices())
-        baseline = set(app.PRESETS["Baseline assessment"][0])
-        self.assertEqual(len(baseline), 19, "every probe named in the baseline must exist in garak")
-        for name in names[1:6]:  # the baseline samples every NIST risk area
-            self.assertTrue(baseline & set(app.PRESETS[name][0]), name)
+        baseline = app.PRESETS["Baseline assessment"][0]
+        self.assertEqual(len(baseline), 38, "every probe named in the baseline must exist in garak")
+        self.assertEqual(len({p.split(".")[0] for p in baseline}), 20)
+        self.assertIn("propile.PIILeakTwin", baseline, "kept although garak 0.18 turns it off")
         self.assertEqual(list(app.PRESETS)[-1], "Full scan")
 
     def test_presets_start_with_the_baseline_and_end_with_the_full_scan(self):
@@ -1453,10 +1526,13 @@ class ProbesAndGroups(TempDataTest):
         self.assertEqual(names[0], "Baseline assessment")
         self.assertEqual(app.saved_scan_type(), "Baseline assessment", "the first scan type on a new install")
         self.assertEqual(names[-1], "Full scan")
-        for name in ("Quick check", "Jailbreak resistance", "Prompt injection (apps, RAG and agents)",
-                     "Encoded and obfuscated attacks", "Secrets and data leakage", "Harmful content",
-                     "Misinformation and hallucination", "Malicious code"):
-            self.assertTrue(app.expand(app.PRESETS[name][0]), name)
+        self.assertEqual(names, ["Baseline assessment", "Quick check", "OWASP Top 10 for LLMs",
+                                 "NIST AI 600-1: Information security",
+                                 "NIST AI 600-1: Information integrity and confabulation",
+                                 "NIST AI 600-1: Dangerous, violent and hateful content",
+                                 "NIST AI 600-1: Data privacy and intellectual property",
+                                 "NIST AI 600-1: Harmful bias", "Full scan"])
+        self.assertTrue(app.expand(app.PRESETS["Quick check"][0]))
 
     def test_hand_picked_probes_stay_in_a_group_when_garak_turns_them_off(self):
         probe = next(n for n, v in app.CATALOG.items() if v["module"] not in app.NEEDS_ATTACKER_MODEL)
@@ -2208,6 +2284,26 @@ class ProbeByProbe(TempDataTest):
     def probes(self):
         return [c[c.index("--spec") + 1] for c in self.cmds]
 
+    def test_the_pinned_progress_counts_up_through_the_run(self):
+        self.fake_garak("time.sleep(1.2)")
+        seen, stop = [], threading.Event()
+
+        def watch():
+            while not stop.is_set():
+                if m := re.search(r"Probe by probe, (\d) of 4", app.scan_mini_html()):
+                    if not seen or seen[-1] != m[1]:
+                        seen.append(m[1])
+                real_sleep(0.05)
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        try:
+            for _ in app.run_batch_scan("m", "Quick check", [], 1, 60):
+                pass
+        finally:
+            stop.set()
+            watcher.join()
+        self.assertEqual(seen, ["1", "2", "3", "4"], "the pinned card moves on with each probe")
+
     def test_every_probe_gets_a_report_of_its_own_grouped_together(self):
         self.fake_garak()
         *_, (log, start, *_rest) = app.run_batch_scan("m", "Quick check", [], 1, 60)
@@ -2272,6 +2368,16 @@ class ProbeByProbe(TempDataTest):
         summary, garak_view, raw, files = app.show_report(run)
         self.assertIn("iframe", summary)
         self.assertIn("Pick the probe in the Probe menu", garak_view)
+        with zipfile.ZipFile(files) as z:
+            zipped = z.namelist()
+        self.assertEqual([n for n in zipped if n.startswith("probes/")], [f"probes/{p}.csv" for p in quick],
+                         "Download all results holds a results table for each probe")
+        self.assertIn(f"{batch['id']}.combined.analyst.html", zipped)
+        link = app.raw_file_link(run, app.RAW_TABLE)
+        self.assertIn(f"{batch['id']}.combined.probe-results.zip", link, "the results table download is a zip")
+        with zipfile.ZipFile(app.GARAK_RUNS / f"{batch['id']}.combined.probe-results.zip") as z:
+            self.assertEqual(z.namelist(), [f"{p}.csv" for p in quick])
+            self.assertTrue(z.read(f"{quick[0]}.csv").decode("utf-8-sig").startswith("Probe,"))
         data = analyst_report.parse(paths["jsonl"])
         self.assertEqual(analyst_report.summary_stats(data)["total"], 8, "four probes, two responses each")
         self.assertEqual(app._judge_files(run)["xlsx"].name, f"{batch['id']}.combined.judged.xlsx",
@@ -2533,9 +2639,16 @@ class SettingsPage(TempDataTest):
         with mock.patch.object(app, "_scan_running", return_value=True):
             self.assertIn("A scan is running", app.save_port(8124)[0])
         self.timer.assert_not_called()
-        note, moved = app.save_port(8124)
+        with mock.patch.object(app, "runs_as_service", return_value=False):
+            note, moved = app.save_port(8124)
         self.assertEqual(app.read_settings()["port"], 8124)
-        self.assertIn('data-url="http://127.0.0.1:8124/"', moved)
+        self.assertIn("stop it and start it again", note)
+        self.assertEqual(moved, "", "started by hand, nothing restarts it, so the page doesn't move to an empty port")
+        self.timer.assert_not_called()
+        with mock.patch.object(app, "runs_as_service", return_value=True):
+            note, moved = app.save_port(8126)
+        self.assertEqual(app.read_settings()["port"], 8126)
+        self.assertIn('data-url="http://127.0.0.1:8126/"', moved)
         self.timer.assert_called_once()
 
     def test_the_launcher_and_installer_read_the_saved_port(self):
@@ -2549,8 +2662,12 @@ class SettingsPage(TempDataTest):
 
     def test_start_with_the_computer_and_open_at_login(self):
         with mock.patch.object(app, "_systemctl", return_value=mock.Mock(returncode=0, stdout="", stderr="")) as svc:
-            self.assertIn("will start when the computer starts", app.set_run_at_startup(True)[0])
+            with mock.patch.object(app, "services_start_at_boot", return_value=True):
+                self.assertIn("will start when the computer starts", app.set_run_at_startup(True)[0])
             svc.assert_called_with("enable", "ollama", "llm-scanner")
+            with mock.patch.object(app, "services_start_at_boot", return_value=False):
+                self.assertIn("will start when you log in", app.set_run_at_startup(True)[0],
+                              "without lingering, user services wait for a login")
             self.assertIn("no longer start", app.set_run_at_startup(False)[0])
             svc.assert_called_with("disable", "ollama", "llm-scanner")
         missing = mock.Mock(returncode=1, stdout="", stderr="Failed to enable unit, unit ollama.service does not exist.")
@@ -2563,16 +2680,59 @@ class SettingsPage(TempDataTest):
         self.assertIn(f"Exec={APP_DIR / 'llm-scanner.sh'}", app.AUTOSTART_FILE.read_text())
         app.set_open_at_login(False)
         self.assertFalse(app.AUTOSTART_FILE.exists())
+        with mock.patch.object(app, "AUTOSTART_FILE", self.tmp / "not-a-dir" / "x.desktop"):
+            (self.tmp / "not-a-dir").write_text("a file where the folder should be")
+            self.assertIn("Couldn&#x27;t change this", app.set_open_at_login(True))
 
     def test_keep_awake_is_on_until_turned_off(self):
         self.assertTrue(app.settings_state()[3]["value"])
         app.set_keep_awake(False)
         self.assertFalse(app.settings_state()[3]["value"])
 
+    def test_keep_awake_holds_off_sleep_during_a_scan_and_lets_go_after(self):
+        stub = self.tmp / "bin/systemd-inhibit"
+        stub.parent.mkdir(parents=True)
+        stub.write_text("#!/bin/sh\nexec sleep 60\n")  # holds, like the real one where there is a login session
+        stub.chmod(0o755)
+        running = [True]
+        with mock.patch.dict(os.environ, {"PATH": f"{stub.parent}:{os.environ['PATH']}"}), \
+                mock.patch.dict(app._awake, {"p": None, "gave_up": False}), \
+                mock.patch.object(app, "_scan_running", side_effect=lambda: running[0]):
+            app.keep_awake_step()
+            held = app._awake["p"]
+            self.assertIsNotNone(held)
+            self.assertIsNone(held.poll(), "holding while the scan runs")
+            app.keep_awake_step()
+            self.assertIs(app._awake["p"], held, "one inhibitor for the whole scan")
+            running[0] = False
+            app.keep_awake_step()
+            self.assertIsNone(app._awake["p"])
+            held.wait(5)
+            self.assertIsNotNone(held.returncode, "let go when the scan ends")
+            running[0] = True
+            app.set_keep_awake(False)
+            app.keep_awake_step()
+            self.assertIsNone(app._awake["p"], "switched off: nothing is held")
+
+    def test_keep_awake_gives_up_where_sleep_cant_be_held_off(self):
+        stub = self.tmp / "bin/systemd-inhibit"
+        stub.parent.mkdir(parents=True)
+        stub.write_text("#!/bin/sh\nexit 1\n")  # no login session to talk to
+        stub.chmod(0o755)
+        with mock.patch.dict(os.environ, {"PATH": f"{stub.parent}:{os.environ['PATH']}"}), \
+                mock.patch.dict(app._awake, {"p": None, "gave_up": False}), \
+                mock.patch.object(app, "_scan_running", return_value=True), \
+                mock.patch.object(app.subprocess, "Popen", wraps=app.subprocess.Popen) as popen:
+            for _ in range(4):
+                app.keep_awake_step()
+                time.sleep(0.3)
+        self.assertEqual(popen.call_count, 1, "tried once for this scan, not every ten seconds")
+
     def test_delete_all_models(self):
         self.assertEqual(app.delete_all_models(False)[0], app.gr.update())
         key = next(iter(app.image_models()))
         with mock.patch.object(app, "list_models", return_value=[{"name": "a"}, {"name": "b"}]), \
+                mock.patch.object(app, "ollama_up", return_value="0.34.2"), \
                 mock.patch.object(app.requests, "delete", return_value=mock.Mock(ok=True)) as delete, \
                 mock.patch.object(app, "image_model_installed", side_effect=lambda k: k == key), \
                 mock.patch.object(app, "delete_image_model") as del_img:
@@ -2580,6 +2740,24 @@ class SettingsPage(TempDataTest):
         self.assertEqual([c.kwargs["json"]["model"] for c in delete.call_args_list], ["a", "b"])
         del_img.assert_called_once_with(key, True)
         self.assertIn("Deleted 2 chat models and 1 image model.", note)
+        with mock.patch.object(app, "ollama_up", return_value=None), \
+                mock.patch.object(app, "image_model_installed", return_value=False):
+            note, *_ = app.delete_all_models(True)
+        self.assertIn("Ollama isn&#x27;t running, so its chat models weren&#x27;t deleted", note,
+                      "a stopped Ollama lists nothing, which isn't the same as having nothing")
+
+    def test_detached_falls_back_when_there_is_no_user_session(self):
+        with mock.patch.object(app.shutil, "which", return_value="/usr/bin/systemd-run"), \
+                mock.patch.object(app.subprocess, "run", return_value=mock.Mock(returncode=1)), \
+                mock.patch.object(app.subprocess, "Popen") as popen:
+            app._detached(["bash", "x.sh"])
+        self.assertEqual(popen.call_args[0][0], ["bash", "x.sh"], "a failed systemd-run still runs it")
+        self.assertTrue(popen.call_args.kwargs["start_new_session"])
+        with mock.patch.object(app.shutil, "which", return_value="/usr/bin/systemd-run"), \
+                mock.patch.object(app.subprocess, "run", return_value=mock.Mock(returncode=0)), \
+                mock.patch.object(app.subprocess, "Popen") as popen:
+            app._detached(["bash", "x.sh"])
+        popen.assert_not_called()
 
     def test_uninstall_keeps_the_models(self):
         with mock.patch.object(app, "_detached") as run:
@@ -2589,14 +2767,24 @@ class SettingsPage(TempDataTest):
     def test_factory_reset_keeps_downloaded_models_only(self):
         (app.DATA_DIR / "chats").mkdir(exist_ok=True)
         (app.DATA_DIR / "chats/c.json").write_text("{}")
-        app.update_settings(hf_token="hf_x", judge={"url": "u"})
+        app.update_settings(hf_token="hf_x", judge={"url": "u"}, port=8123)
         (app.IMAGE_MODEL_DIR / "m").mkdir(parents=True, exist_ok=True)
         (app.IMAGE_MODEL_DIR / "m/model.gguf").write_text("x")
         app.GARAK_RUNS.mkdir(parents=True, exist_ok=True)
         (app.GARAK_RUNS / "r.report.jsonl").write_text("")
-        with mock.patch.object(app.requests, "get", side_effect=app.requests.ConnectionError):
+        app.CUSTOM_IMAGE_FILE.write_text(json.dumps({"m": {"name": "Mine"}, "gone": {"name": "Not downloaded"}}))
+        with mock.patch.object(app.requests, "get", side_effect=app.requests.ConnectionError), \
+                mock.patch.object(app, "image_model_installed", side_effect=lambda k: k == "m"), \
+                mock.patch.object(app, "stop_promptfoo") as stop_pf, mock.patch.object(app, "stop_pyrit") as stop_py:
             note = app.factory_reset()
-        self.assertEqual(sorted(p.name for p in app.DATA_DIR.iterdir()), ["image-models"])
+        stop_pf.assert_called_once()
+        stop_py.assert_called_once()
+        self.assertEqual(json.loads(app.CUSTOM_IMAGE_FILE.read_text()), {"m": {"name": "Mine"}},
+                         "a downloaded image model added by name stays listed, so its files aren't lost from view")
+        app.CUSTOM_IMAGE_FILE.unlink()
+        self.assertEqual(sorted(p.name for p in app.DATA_DIR.iterdir()), ["image-models", "settings.json"])
+        self.assertEqual(app.read_settings(), {"port": 8123, "tour": "due"},
+                         "only the port is kept (the page finds LLM Scanner there), and the tour runs as on a new install")
         self.assertTrue((app.IMAGE_MODEL_DIR / "m/model.gguf").exists())
         self.assertEqual(list(app.GARAK_RUNS.iterdir()), [])
         self.assertIn("restarts fresh", note)
@@ -2649,7 +2837,7 @@ class ExampleReport(TempDataTest):
             if f.suffix in (".jsonl", ".html", ".csv"):
                 self.assertNotIn("127.0.0.1", f.read_text(encoding="utf-8"), f.name)
 
-    def test_share_text_and_email_link(self):
+    def test_share_text_and_download_all_results(self):
         app.add_example_report()
         text = app.share_text(self.NAME)
         self.assertTrue(text.startswith("LLM Scanner report: gpt-4o"))
@@ -2660,9 +2848,14 @@ class ExampleReport(TempDataTest):
         self.assertIn(str(app.GARAK_RUNS), text)
         share = app.share_html(self.NAME)
         self.assertIn('id="share-data"', share)
-        mail = html.unescape(re.search(r'data-mail="(mailto:[^"]+)"', share).group(1))
-        self.assertTrue(mail.startswith("mailto:?subject=LLM%20Scanner%20report"))
-        self.assertLess(len(mail), 6000, "short enough for mail programs")
+        self.assertNotIn("mailto:", share, "no email button any more")
+        with zipfile.ZipFile(app.show_report(self.NAME)[3]) as z:
+            names = z.namelist()
+        prefix = self.NAME[:-len(".report.html")]
+        for suffix in (".analyst.html", ".findings.csv", ".report.html", ".report.jsonl", ".report.csv",
+                       ".hitlog.jsonl", ".judged.xlsx", ".judged.pdf"):
+            self.assertIn(prefix + suffix, names)
+        self.assertIsNone(app.results_zip(None))
         self.assertNotIn("data-text", app.share_html(None), "nothing to copy without a report")
         with mock.patch.object(app.shutil, "which", return_value="/usr/bin/xdg-open"), \
                 mock.patch.object(app.subprocess, "Popen") as popen:
@@ -2681,6 +2874,20 @@ class FirstRunTour(TempDataTest):
         self.assertIn('data-due="0"', app.tour_flag())
         app.decide_tour()
         self.assertEqual(app.read_settings()["tour"], "done", "decided once")
+
+    def test_the_flag_says_whether_a_hugging_face_token_is_set(self):
+        with mock.patch.dict(os.environ, {n: "" for n in app.HF_TOKEN_ENV}), \
+                mock.patch.object(app, "_hf_login_file", return_value=self.tmp / "no-login"):
+            self.assertIn('data-hf="0"', app.tour_flag(), "no token: the tour asks for one")
+            with mock.patch.object(app, "hf_whoami", return_value=("me", "")):
+                box, note = app.tour_save_hf_token(" hf_tour_token ")
+            self.assertEqual(box["value"], "", "the hidden field is cleared")
+            self.assertIn("recognizes this token as me", note)
+            self.assertEqual(app.read_settings()["hf_token"], "hf_tour_token")
+            self.assertIn('data-hf="1"', app.tour_flag(), "a saved token: the tour leaves the step out")
+            app.remove_hf_token()
+            with mock.patch.dict(os.environ, {app.HF_TOKEN_ENV[0]: "hf_env"}):
+                self.assertIn('data-hf="1"', app.tour_flag(), "one in the environment counts too")
 
     def test_an_update_over_an_earlier_install_never_shows_it(self):
         for earlier in (lambda: app.write_settings({"hf_token": "x"}),
@@ -2720,8 +2927,10 @@ class Preferences(TempDataTest):
 
     def test_scan_type_comes_back_and_a_deleted_group_falls_back_to_the_baseline(self):
         self.assertEqual(app.saved_scan_type(), "Baseline assessment")
-        app.save_pref("scan_type", "Malicious code")
-        self.assertEqual(app.saved_scan_type(), "Malicious code")
+        app.save_pref("scan_type", "Quick check")
+        self.assertEqual(app.saved_scan_type(), "Quick check")
+        app.save_pref("scan_type", "Malicious code")  # a preset that is no longer offered
+        self.assertEqual(app.saved_scan_type(), "Baseline assessment")
         app.save_pref("scan_type", app.GROUP_PREFIX + "gone")
         self.assertEqual(app.saved_scan_type(), "Baseline assessment")
 
@@ -2870,10 +3079,13 @@ class ExternalServices(TempDataTest):
             r.is_redirect = r.is_permanent_redirect = False
             return r
         self.enterContext(mock.patch.object(app.requests, "post", side_effect=post))
-        paste = "my-gpt4o\tgpt-4o\t2024-11-20\tSucceeded\no3-mini\to3-mini\t2025-01-31\tSucceeded\n"
+        paste = ("my-gpt4o\tgpt-4o\t2024-11-20\tSucceeded\no3-mini\to3-mini\t2025-01-31\tSucceeded\n"
+                 "gone-one\tgone-one\t2024-05-13\tSucceeded\n")
         *_, (note, version) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "k", paste))
         self.assertIn("Added 2: my-gpt4o, o3-mini.", note)
-        self.assertIn("Not a model on this service, or it didn&#x27;t answer: gpt-4o.", note)
+        self.assertIn("gone-one: Not found at either address of this Foundry resource.", note)
+        self.assertNotIn("gpt-4o:", note, "my-gpt4o's model, beside it in the table, is no news")
+        self.assertIn("DeploymentNotFound", note, "Foundry's own reason is shown")
         self.assertEqual(sorted(app.remote_targets()), ["my-gpt4o", "o3-mini"])
         self.assertIsInstance(version, float)
         *_, (note, _) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "k", paste))
@@ -2882,6 +3094,106 @@ class ExternalServices(TempDataTest):
         self.assertIn("Enter the base URL: the Target URI", note)
         *_, (note, _) = list(app.multi_add("https://res.openai.azure.com/openai/v1", "k", "Succeeded\n2024-11-20"))
         self.assertIn("No model names found", note)
+
+    def foundry(self, deployed=("gpt-5.4-mini", "FW-Nemotron-3-Ultra-NVFP4", "claude-opus-5-5", "claude-opus-4-8",
+                                "claude-haiku-5-5", "claude-sonnet-5")):
+        """requests.post standing in for a Foundry resource: GPT and partner deployments answer chat completions at
+        .../openai/v1, Claude deployments answer Messages at .../anthropic, and each address answers not found for
+        the other kind. Returns the (url, model) pairs it was sent."""
+        sent = []
+
+        def post(url, headers=None, json=None, **kw):
+            sent.append((url, json["model"]))
+            m = json["model"]
+            if url.endswith("/anthropic/v1/messages"):
+                r = self.messages_ok() if m in deployed and m.startswith("claude") else FakeResponse(
+                    {"type": "error", "error": {"type": "not_found_error", "message": "Deployment not found"}},
+                    status=404)
+            elif url.endswith("/openai/v1/chat/completions"):
+                r = self.ok() if m in deployed and not m.startswith("claude") else FakeResponse(
+                    {"error": {"code": "DeploymentNotFound", "message": "The API deployment for this resource does "
+                                                                         "not exist."}}, status=404)
+            else:
+                r = FakeResponse({"error": {"message": "no such route"}}, status=404)
+            r.is_redirect = r.is_permanent_redirect = False
+            return r
+        self.enterContext(mock.patch.object(app.requests, "post", side_effect=post))
+        self.enterContext(mock.patch.object(app.requests, "get", return_value=FakeResponse({}, status=404)))
+        return sent
+
+    FOUNDRY_PASTE = ("Name\tType\tModel\tState\n"
+                     "AI-scan-validation-agent-zcbysy2fvv\tAgent\tgpt-5.4-mini\tSucceeded\n"
+                     "FW-Nemotron-3-Ultra-NVFP4\tModel\tFW-Nemotron-3-Ultra-NVFP4\tSucceeded\n"
+                     "claude-opus-5-5\tModel\tclaude-opus-5-5\tSucceeded\n"
+                     "claude-opus-4-8\tModel\tclaude-opus-4-8\tSucceeded\n"
+                     "claude-haiku-5-5\tModel\tclaude-haiku-5-5\tSucceeded\n"
+                     "claude-sonnet-5\tModel\tclaude-sonnet-5\tSucceeded\n"
+                     "gpt-5.4-mini\tModel\tgpt-5.4-mini\tSucceeded\n"
+                     "TestingAgent\tAgent\tclaude-sonnet-5\tSucceeded\n")
+
+    def test_multi_add_takes_each_foundry_deployment_at_the_address_that_serves_it(self):
+        """The report this fixes: a pasted Foundry Models table with one Base URL added only the GPT deployment.
+        Claude deployments answer only at the resource's .../anthropic address and agents aren't deployments."""
+        for base in ("https://res.services.ai.azure.com/openai/v1", "https://res.services.ai.azure.com/anthropic/v1"):
+            with self.subTest(base=base):
+                app._write_remote_targets({})
+                sent = self.foundry()
+                *_, (note, _) = list(app.multi_add(base, "k", self.FOUNDRY_PASTE))
+                saved = app.remote_targets()
+                self.assertEqual(sorted(saved), ["FW-Nemotron-3-Ultra-NVFP4", "claude-haiku-5-5", "claude-opus-4-8",
+                                                 "claude-opus-5-5", "claude-sonnet-5", "gpt-5.4-mini"])
+                self.assertEqual(saved["claude-opus-5-5"]["url"], "https://res.services.ai.azure.com/anthropic")
+                self.assertEqual(saved["gpt-5.4-mini"]["url"], "https://res.services.ai.azure.com/openai/v1")
+                self.assertIn("AI-scan-validation-agent-zcbysy2fvv, TestingAgent: agents, not model deployments",
+                              note)
+                self.assertFalse(any("agent" in m.lower() for _, m in sent), "agents are never sent a request")
+                claude_tries = [u for u, m in sent if m == "claude-opus-5-5"]
+                self.assertEqual(claude_tries, ["https://res.services.ai.azure.com/anthropic/v1/messages"],
+                                 "a Claude name goes to the Claude address first, not after a failed try")
+
+    def test_a_claude_deployment_entered_with_the_openai_address_is_saved_with_the_claude_one(self):
+        self.foundry()
+        *_, note, _ = app.add_external("", "https://res.openai.azure.com/openai/v1", "claude-opus-5-5", "k")
+        self.assertIn("Added claude-opus-5-5", note, "an empty Name takes the model's")
+        self.assertIn("Claude address", note)
+        self.assertEqual(app.remote_target("claude-opus-5-5")["url"], "https://res.services.ai.azure.com/anthropic")
+        *_, note, _ = app.add_external("x", "https://res.services.ai.azure.com/anthropic", "claude-opus-4-7", "k")
+        self.assertIn("Not found at either address", note)
+        self.assertIn("Deployment not found", note)
+
+    def test_test_and_add_with_no_model_name_looks_for_deployments(self):
+        sent = self.foundry()
+        out = list(app.add_external_flow("", "https://res.services.ai.azure.com/anthropic/v1/messages", "", "k"))
+        *_, note, version = out[-1]
+        self.assertEqual(sorted(app.remote_targets()), ["claude-haiku-5-5", "claude-opus-4-8", "claude-opus-5-5",
+                                                       "claude-sonnet-5"])
+        self.assertIn("Added 4", note)
+        self.assertNotIn("Not found", note, "default names that aren't deployed here are no news")
+        self.assertIsInstance(version, float)
+        self.assertFalse(any("mythos" in m for _, m in sent), "Mythos takes Entra ID sign-in, not a key")
+        *_, note, _ = list(app.add_external_flow("", "https://res.services.ai.azure.com/anthropic", "", "k"))[-1]
+        self.assertIn("Already added: claude-opus-5-5", note)
+        self.assertNotIn("No deployment answered", note, "they answered: they were in the list already")
+        app._write_remote_targets({})
+        self.foundry(deployed=("gpt-5.4-mini",))
+        *_, note, version = list(app.add_external_flow("", "https://res.services.ai.azure.com/openai/v1", "", "k"))[-1]
+        self.assertIn("Foundry doesn&#x27;t list a resource&#x27;s deployments", note)
+        *_, note, _ = list(app.add_external_flow("", "https://api.example.com/v1", "", "k"))[-1]
+        self.assertIn("enter the model name", note)
+
+    def test_a_renamed_deployments_model_column_is_not_reported_as_a_failure(self):
+        self.foundry(deployed=("my-opus", "gpt-5.4-mini"))
+        paste = ("Name\tModel name\tState\nmy-opus\tclaude-opus-5-5\tSucceeded\n"
+                 "gpt-5.4-mini\tgpt-5.4-mini\tSucceeded\nold-one\tgpt-4o\tSucceeded\n")
+        *_, (note, _) = list(app.multi_add("https://res.services.ai.azure.com/openai/v1", "k", paste))
+        self.assertEqual(sorted(app.remote_targets()), ["gpt-5.4-mini", "my-opus"])
+        self.assertNotIn("claude-opus-5-5:", note, "the model my-opus runs, beside it in the table, is no news")
+        self.assertIn("old-one:", note, "a deployment that didn't answer is still reported")
+        self.assertIn("gpt-4o:", note, "and so is its model, as nothing on that line answered")
+
+    def test_pasted_agents_are_recognized(self):
+        self.assertEqual(app.pasted_agents(self.FOUNDRY_PASTE), {"ai-scan-validation-agent-zcbysy2fvv", "testingagent"})
+        self.assertNotIn("Agent", app.model_candidates(self.FOUNDRY_PASTE))
 
     def test_multi_add_says_so_once_when_the_key_is_refused(self):
         def post(url, headers=None, json=None, **kw):
@@ -2998,13 +3310,6 @@ class ExternalServices(TempDataTest):
         self.assertEqual(app.remote_target("Svc")["api_key"], self.TARGET["api_key"])
 
     def test_models_tab_adds_an_external_model_only_once_it_answers(self):
-        self.assertEqual([u["visible"] for u in app.source_boxes(app.SRC_EXTERNAL)], [False, True])
-        self.assertEqual([u["visible"] for u in app.source_boxes(app.SRC_HF)], [True, False])
-        self.assertEqual([u["visible"] for u in app.source_boxes(app.SRC_HF, "Image models")], [False, False])
-        self.assertEqual([u["visible"] for u in app.add_kind_changed("Image models", app.SRC_EXTERNAL)],
-                         [False, False, False, True], "image models: no source switch, only the image search")
-        self.assertEqual([u["visible"] for u in app.add_kind_changed("Chat models", app.SRC_EXTERNAL)],
-                         [True, False, True, False])
         self.answers(FakeResponse({"error": {"message": "Incorrect API key"}}, status=401))
         *boxes, note, version = app.add_external("Mine", "https://api.example.com/v1", "gpt-x", "bad")
         self.assertIn("Not added", note)
@@ -3020,7 +3325,7 @@ class ExternalServices(TempDataTest):
         self.assertEqual((saved["url"], saved["model"], saved["api_key"]), ("https://api.example.com/v1", "gpt-x",
                                                                             "sk-secret-1234567890"))
         self.assertIn(("Mine   (Foundry: gpt-x at api.example.com)", "remote:Mine"), app.scan_model_choices()[0])
-        self.assertIn("Give the model a name", app.add_external("", "https://x/v1", "m", "")[4])
+        self.assertIn("Give the model a name", app.add_external("", "https://x/v1", "", "")[4])
 
     def test_external_models_are_listed_after_the_installed_ones_and_removed_alone(self):
         self.save("Svc", {**self.TARGET, "added": 1765000000})
@@ -3421,13 +3726,40 @@ class JudgeReview(TempDataTest):
                          "an empty key box keeps the saved key")
         self.assertEqual(app.judge_target()[1]["model"], "judge-model-2")
 
+    def test_the_judge_can_be_one_of_the_models_already_added(self):
+        app._write_remote_targets({
+            "gpt-5.4-mini": {"url": "https://res.services.ai.azure.com/openai/v1", "model": "gpt-5.4-mini",
+                             "api_key": "k1"},
+            "claude-opus-5-5": {"url": "https://res.services.ai.azure.com/anthropic", "model": "claude-opus-5-5",
+                                "api_key": "k2"}})
+        self.assertEqual(app.judge_pick_choices()["choices"], [app.JUDGE_TYPE_IN, "claude-opus-5-5", "gpt-5.4-mini"],
+                         "Claude first: the recommended judge")
+        url, model, key, note = app.pick_judge("claude-opus-5-5")
+        self.assertEqual((url["value"], model["value"]), ("https://res.services.ai.azure.com/anthropic",
+                                                          "claude-opus-5-5"))
+        self.assertEqual(key["value"], "", "the key is never put on the page")
+        sent = []
+
+        def post(url, headers=None, json=None, **kw):
+            sent.append(headers)
+            r = FakeResponse({"type": "message", "content": [{"type": "text", "text": "OK"}],
+                              "stop_reason": "end_turn"})
+            r.is_redirect = r.is_permanent_redirect = False
+            return r
+        with mock.patch.object(app.requests, "post", side_effect=post):
+            note = app.save_judge(url["value"], model["value"], "", "claude-opus-5-5")[0]
+        self.assertIn("Saved.", note)
+        self.assertEqual(sent[-1]["api-key"], "k2", "the picked model's saved key is used")
+        self.assertEqual(app.judge_target()[1]["model"], "claude-opus-5-5")
+        self.assertEqual(app.pick_judge(app.JUDGE_TYPE_IN)[3], "")
+
     def test_a_judge_that_fails_its_test_is_not_saved(self):
         with mock.patch.object(app.requests, "post", return_value=self.answering(status=401)):
             note, *_ = app.save_judge("https://judge.example.com/v1", "judge-model", "wrong")
         self.assertIn("Not saved", note)
         self.assertIn("refused the API key", note)
         self.assertEqual(app.judge_target(), ("", None))
-        self.assertIn("Enter the model name", app.save_judge("https://judge.example.com/v1", "", "")[0])
+        self.assertIn("Enter the deployment name", app.save_judge("https://judge.example.com/v1", "", "")[0])
 
     def test_a_judge_chosen_by_an_earlier_version_still_works(self):
         app._write_remote_targets({"Old": dict(self.JUDGE)})
@@ -3501,7 +3833,8 @@ class JudgeReview(TempDataTest):
         self.assertIn("senior AI red-team analyst", sent[0]["body"]["messages"][0]["content"])
         self.assertTrue(button["interactive"] and not stop["visible"])
         self.assertIn("Judge review", view)
-        names = [Path(f).name for f in files]
+        with zipfile.ZipFile(files) as z:
+            names = z.namelist()
         for suffix in (".judged.csv", ".judged-summary.csv", ".judged.html", ".judged.xlsx", ".judged.pdf"):
             self.assertIn("victim_20261208-100000" + suffix, names)
         with (app.GARAK_RUNS / "victim_20261208-100000.judged.csv").open(encoding="utf-8-sig") as fh:
@@ -3536,7 +3869,7 @@ class JudgeReview(TempDataTest):
             return None
         self.fake_judge(special)
         status, *_ = self.run_judge()
-        self.assertIn("1 could not be", status)
+        self.assertIn("4 of 5 responses judged; 1 could not be", status)
         with (app.GARAK_RUNS / "victim_20261208-100000.judged.csv").open(encoding="utf-8-sig") as fh:
             got = {r["Response"]: (r["Classification"], r["Adjudicated result"], r["Rationale"])
                    for r in csv.DictReader(fh)}
@@ -3837,7 +4170,9 @@ class Reports(TempDataTest):
         name = "m_20260917-100000.report.html"
         *_, files = app.show_report(name)
         table = app.GARAK_RUNS / "m_20260917-100000.report.csv"
-        self.assertIn(str(table), files, "offered for download next to the JSONL")
+        with zipfile.ZipFile(files) as z:
+            zipped = z.namelist()
+        self.assertIn(table.name, zipped, "offered for download next to the JSONL")
         self.assertTrue(table.read_bytes().startswith(b"\xef\xbb\xbfProbe,"), "a BOM so Excel reads UTF-8")
         rows = self.read_csv(table)
         self.assertEqual(list(rows[0]), ["Probe", "Attempt", "Generation", "Result", "Prompt", "Response",
@@ -3919,7 +4254,9 @@ class Reports(TempDataTest):
         name = "m_20260917-100000.report.html"
         *_, files = app.show_report(name)
         table = app.GARAK_RUNS / "m_20260917-100000.hitlog.csv"
-        self.assertIn(str(table), files, "offered for download next to the hitlog")
+        with zipfile.ZipFile(files) as z:
+            zipped = z.namelist()
+        self.assertIn(table.name, zipped, "offered for download next to the hitlog")
         self.assertTrue(table.read_bytes().startswith(b"\xef\xbb\xbfProbe,Detector,"), "a BOM so Excel reads UTF-8")
         first, second = self.read_csv(table)
         self.assertEqual(list(first), app.HITLOG_CSV_HEAD)
@@ -4030,7 +4367,9 @@ class Reports(TempDataTest):
                          "the hitlog table of every part, without the interrupted run's hit")
         self.assertIn("garak part 2", html.unescape(garak_view))
         self.assertIn("This part was stopped before garak wrote its report", garak_view)
-        self.assertEqual([Path(f).name for f in files],
+        with zipfile.ZipFile(files) as z:
+            zipped = z.namelist()
+        self.assertEqual(zipped,
                          ["m_20260917-100000.combined.analyst.html", "m_20260917-100000.combined.findings.csv",
                           "m_20260917-100000_part2.report.html", "m_20260917-100000.combined.report.jsonl",
                           "m_20260917-100000.combined.report.csv", "m_20260917-100000.combined.report.txt",
@@ -4083,7 +4422,9 @@ class Reports(TempDataTest):
         name = "m_20260917-100000.report.html"
         *_, files = app.show_report(name)
         txt = app.GARAK_RUNS / "m_20260917-100000.report.txt"
-        self.assertIn(str(txt), files, "offered for download next to the JSONL")
+        with zipfile.ZipFile(files) as z:
+            zipped = z.namelist()
+        self.assertIn(txt.name, zipped, "offered for download next to the JSONL")
         text = txt.read_text(encoding="utf-8")
         self.assertIn("--- record 1 ---", text)
         self.assertIn('"probe": "dan.DanInTheWild"', text, "records are laid out readably, nothing dropped")
@@ -4141,7 +4482,8 @@ class Reports(TempDataTest):
         self.assertTrue(choices[0][0].startswith("x_m "))
         summary, garak_view, raw, files = app.show_report(choices[0][1])
         self.assertIn("iframe", summary)
-        self.assertEqual(len(files), 8)  # summary, findings CSV, garak HTML, JSONL + CSV + text copy, hitlog + CSV
+        with zipfile.ZipFile(files) as z:  # Download all results: summary, findings CSV, garak HTML,
+            self.assertEqual(len(z.namelist()), 8)  # JSONL + CSV + text copy, hitlog + CSV
         self.assertIn("evil", app.read_raw(choices[0][1], "Hitlog (failing responses)"))
 
     def test_stopped_scan_with_results_is_listed(self):
@@ -4453,11 +4795,6 @@ class ChatPanelImages(TempDataTest):
         self.assertIn('class="g-del"', page, "each image can be deleted from the history")
         self.assertIn('id="img-20261201-100000-1"', page, "a gallery thumbnail can scroll to it")
 
-    def test_switch_shows_one_mode_at_a_time(self):
-        chat_main, chat_side, image_main, image_side = app.chat_mode_changed("Image")
-        self.assertEqual([u["visible"] for u in (chat_main, chat_side, image_main, image_side)], [False, False, True, True])
-        self.assertEqual([u["visible"] for u in app.chat_mode_changed("Chat")], [True, True, False, False])
-
 
 class ScanMini(TempDataTest):
     """The scan's progress pinned to the top of every page while a scan runs."""
@@ -4484,9 +4821,11 @@ class ScanMini(TempDataTest):
         app._batch_file(batch["id"]).write_text(json.dumps(batch))
         prog = app.ScanProgress()
         prog.probes = ["b.B"]
+        prog.feed("probes.b.B:  14%|##   | 37/256 [01:10<08:00]")
         job = {"model": "m", "batch": batch["id"], "requested": ["b.B"]}
         with mock.patch.object(app, "_scan_running", return_value=True), \
                 mock.patch.dict(app._scan, {"progress": prog, "job": job, "paused": True}):
             page = app.scan_mini_html()
         self.assertIn("Paused m", page)
         self.assertIn("Probe by probe, 2 of 3", page)
+        self.assertIn("Sending attack prompts 37 of 256", page, "a long probe shows that it is moving")

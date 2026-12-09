@@ -1,0 +1,10 @@
+{
+  "extraKnownMarketplaces": {
+    "stillhunter": {
+      "source": { "source": "github", "repo": "stillhunter/stillhunter" }
+    }
+  },
+  "enabledPlugins": {
+    "stillhunter@stillhunter": true
+  }
+}

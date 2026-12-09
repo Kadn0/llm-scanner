@@ -42,12 +42,13 @@ reuses those answers instead of asking again. When a scan can't continue on its 
 is down, the disk is full), it halts with the reason and waits for Continue. It is never dropped.
 
 Tick Scan by probe (off by default) to run each probe as a scan of its own. On the Reports tab the run is one
-report: its summary and judge review cover every probe, and the Probe menu opens each probe's own report.
+report: its summary and judge review cover every probe, and the Probe menu opens each probe's own report. Each probe
+also gets its own results table (CSV): the Results table download under Raw data is a zip of them.
 
 An example report, made from sample data and marked as such, is in the Reports list until you delete it. Copy
-summary puts the shown report's summary on the clipboard as text. Email summary opens this computer's mail program
-with it filled in, so it needs one that is set up, and a link can't carry attachments. Open folder shows the
-report files, to attach or copy elsewhere.
+summary puts the shown report's summary on the clipboard as text. Download all results saves one zip of the shown
+report's files: the security summary, the CSVs, the judge review as Excel and PDF, garak's own report and the raw
+data (and for a probe-by-probe run, each probe's CSV in a probes folder). Open folder shows the report files.
 
 ### Judge review
 
@@ -68,7 +69,9 @@ are listed for review.
 One Models list holds the chat models on this computer, your Foundry models and the image models, with a search
 box and what they take on disk. Search Hugging Face or the Ollama library (or switch Add a model to Image models),
 and LLM Scanner picks the version that fits your GPU. Downloads resume after an interruption and can be
-reordered. For gated and private models, the gear on the Add a model card holds a Hugging Face access token. Chats are saved and searchable, take attachments (images for vision models, text, PDF
+reordered. For gated and private models, the gear on the Add a model card holds a Hugging Face access token (a
+fresh install's tour asks for it once, with Do later). Chat works with the models on this computer and the ones you
+added from Foundry. Chats are saved and searchable, take attachments (images for vision models in Ollama, text, PDF
 or Word for any model), and show the time and tokens each reply took. The chat panel's Image switch generates
 images locally with Z-Image, FLUX.1 and Stable Diffusion 1.5 / XL through stable-diffusion.cpp, in a preset or a
 custom size, with every image kept in the gallery beside it.
@@ -86,8 +89,9 @@ an update, the page says it is updating and reloads by itself.
 The Settings page sets the port, whether LLM Scanner starts with the computer and opens at login, and whether the
 computer stays awake while a scan runs (on by default). It also deletes all local models, uninstalls LLM Scanner
 while keeping the downloaded models, and does a factory reset: hold the button for five seconds, then confirm, and
-LLM Scanner is as freshly installed in its newest release, with only the downloaded models kept. The port change,
-deleting the models, uninstalling and the reset ask first; the switches take effect at once.
+LLM Scanner is as freshly installed in its newest release, with only the downloaded models and the port kept. The
+port change, deleting the models, uninstalling and the reset ask first; the switches take effect at once. The port
+change restarts LLM Scanner's service and moves the page; a copy started by hand saves the port for its next start.
 
 ### Red team tools and upkeep
 
@@ -267,13 +271,32 @@ It lists what will be deleted and asks before doing anything.
 | `judge.py`, `judge_skill.md` | Judge review: the judge's requests, its standard rubric, and the review as Excel, PDF, CSV and a page |
 | `garak_runner.py` | Runs garak with the app's settings: Ollama thinking control and keep-alive, saved answers, and Anthropic's Messages API for Claude deployments |
 | `static/` | Styling, browser scripts, the app icon, and the Lucide icons' license |
-| `tests/` | Automated tests: `test_app.py` (functions), `test_ui.py` (every page, against a fake Ollama), `test_updates.py` (updates, including upgrading earlier releases). No network, models or real data needed |
+| `tests/` | Automated tests: `test_app.py` (functions), `test_ui.py` (every page, against a fake Ollama), `test_updates.py` (updates, including upgrading earlier releases). No network, models or real data needed. `sandbox.py` serves a throwaway copy with sample data on port 7871 |
+| `.stillhunter/`, `.claude/settings.json` | Stillhunter, a Claude Code plugin that hunts bugs in a change in a real browser, set up to hunt the sandbox copy (start `tests/sandbox.py`, then `/stillhunter:hunt`), never a real install |
 | `install.sh`, `uninstall.sh`, `export-data.sh` | Setup, removal, and data export |
 | `VERSION` | The version number the update check compares against |
 | `requirements.txt` | Exact Python package versions |
 
 ## Changelog
 
+- **1.2.5**: Foundry fixes and a smoother page. Multi add sends each deployment to its own route (Claude at
+  /anthropic, the others at /openai/v1), accepts a base URL ending in /anthropic/v1, says why each name failed (but
+  not for a renamed deployment's model column when the deployment answered), and with Model left empty tries the
+  deployment names it can find and says which were already added. The judge's done line counts only the responses
+  it judged. Chat works with Foundry models, and the judge setup
+  can pick a saved model or take typed-in details. Baseline assessment is the 38-probe Assessment list, and the
+  presets are Quick check, Full scan, OWASP Top 10 and the NIST ones (your own groups stay). Reports have one
+  Download all results zip in place of the file list and the Email summary button, and a probe-by-probe run gets a
+  CSV per probe, zipped in the results table. The scan widget shows how many prompts the current probe has sent.
+  Switching chat and image or the Add a model source no longer stutters, the page no longer stores each request's
+  inputs (keys included) in the browser, the factory reset bar runs smoothly, and Update all for the red team tools
+  no longer freezes the page. A fresh install's tour asks for a Hugging Face token, with Do later. The update notice
+  slides in from the right for three seconds. On Settings: the port change and the reset don't wait for a restart
+  that can't happen, start with the computer says when it really starts, deleting all models while Ollama is
+  stopped says so instead of reporting none deleted, a reset keeps downloaded image models you added by name and
+  stops the red team tools first, and a refused reset puts the button back. Uninstall works even where it can't
+  start as a service of its own, factory reset keeps the port and shows the tour again, keep awake doesn't keep
+  retrying where the computer can't be kept awake, and an invalid port says so without asking to restart first.
 - **1.2.4**: A pass over every page and export. Search errors say what went wrong in words, the Foundry form's hints
   use Foundry examples, the port is checked with a clear message, and the start-with-the-computer switch goes back
   when it can't be changed. Select all sits at the end of the Reports row so nothing moves, the share buttons

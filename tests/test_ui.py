@@ -6,6 +6,7 @@ Deleting a chat or a chat model happens through per-row buttons that Gradio buil
 its API); those handlers are covered in test_app.py (ChatFiles, DeleteModels)."""
 
 import json
+import zipfile
 import os
 import shutil
 import socket
@@ -364,7 +365,8 @@ class AppPages(unittest.TestCase):
         self.assertIn("LLM security assessment", summary)  # ticking a report also shows it
         self.assertIn("iframe", garak_view)
         self.assertIn("start_run setup", raw)
-        self.assertEqual(len(files), 8)  # summary, findings CSV, garak HTML, JSONL + CSV + text copy, hitlog + CSV
+        # Download all results: summary, findings CSV, garak HTML, JSONL + CSV + text copy, hitlog + CSV, in one zip
+        self.assertEqual(len(zipfile.ZipFile(files).namelist()), 8)  # (gradio_client hands back its local path)
         self.assertIn("evil", self.call("/read_raw", hitlog))
 
         summary, garak_view, *_ = self.call("/reports_ticked", [complete, stopped], full)

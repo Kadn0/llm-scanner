@@ -255,6 +255,8 @@ button.card-gear:hover { opacity:1; background-color:var(--gray-4) !important; }
 .required [data-testid="block-info"]::after { content:" *"; color:var(--red-text); font-weight:600; }
 .note-line { color:var(--text-2); font-size:14px; line-height:1.5; padding:2px 0; }
 .note-line.loading { color:var(--text-soft); } .note-line.error { color:var(--orange-text); }
+.note-line .add-reasons { margin:6px 0 0; padding-left:18px; color:var(--text-2); }
+.note-line .add-reasons li { margin:3px 0; overflow-wrap:anywhere; }
 .gradio-container .wrap.default:not(.hide) { background:var(--veil-busy) !important; backdrop-filter:blur(2px);
        border-radius:12px; }
 .gradio-container .wrap.default .eta-bar { background:var(--accent-tint) !important; }
@@ -521,13 +523,23 @@ button.row-del:hover { background:var(--red-bg) url("data:image/svg+xml,%3Csvg x
 .options, .option-list { overscroll-behavior: contain; }
 
 /* ---------------------------------------------------------------- motion */
+/* The two-way switches swap their panels in the browser, at the click: every panel stays on the page and the
+   checked option shows its own. Add a model: Image models shows the image search; Chat models the source switch
+   and the picked source's box (Foundry is SRC_EXTERNAL in app.py). The chat panel: Chat or Image. */
+.add-model-card:has(#add-kind input[value="Image models"]:checked) :is(.source-switch, #hub-add, #ext-add),
+.add-model-card:not(:has(#add-kind input[value="Image models"]:checked)) #img-add,
+.add-model-card:has(.source-switch input[value="Foundry"]:checked) #hub-add,
+.add-model-card:not(:has(.source-switch input[value="Foundry"]:checked)) #ext-add,
+.chat-card:has(.mode-switch input[value="Image"]:checked) .chat-layout :is(.chat-main, .chat-sidebar):not(.image-main, .image-sidebar),
+.chat-card:not(:has(.mode-switch input[value="Image"]:checked)) .chat-layout :is(.image-main, .image-sidebar) { display:none !important; }
+
 /* sliding highlight behind the selected tab / switch option (placed by static/app.js) */
 [role="tablist"].has-glider, .segmented .wrap.has-glider { position:relative; isolation:isolate; }
 .glider { position:absolute; left:0; top:0; z-index:-1; border-radius:8px; pointer-events:none; }
 [role="tablist"] > .glider { background:var(--text-1); box-shadow:0 1px 3px rgba(0,0,0,.4), 0 4px 14px rgba(0,0,0,.25); }
 .segmented .wrap > .glider { background:var(--gray-7); box-shadow:0 1px 4px rgba(0,0,0,.4); }
-.glider.ready { transition:transform .42s cubic-bezier(.3,.8,.2,1), width .42s cubic-bezier(.3,.8,.2,1),
-                height .42s cubic-bezier(.3,.8,.2,1), opacity .2s ease; }
+.glider.ready { transition:transform .28s cubic-bezier(.3,.8,.2,1), width .28s cubic-bezier(.3,.8,.2,1),
+                height .28s cubic-bezier(.3,.8,.2,1), opacity .2s ease; will-change:transform; }
 [role="tablist"].has-glider button[role="tab"][aria-selected="true"] { background:transparent !important; }
 .segmented .wrap.has-glider label.selected, .segmented .wrap.has-glider label:has(input:checked) { background:transparent !important; }
 button[role="tab"], .segmented label { transition:color .3s ease, background-color .2s ease !important; }
@@ -1022,17 +1034,21 @@ button.stop { border-width:1px !important; border-style:solid !important; box-sh
 .top-row > .statusrow > .status-holder { flex:0 1 auto !important; }
 .statusrow > button.nav-icon, .theme-toggle { flex:0 0 34px !important; width:34px !important; min-width:34px !important;
         height:34px !important; max-height:34px; padding:0 !important; border-radius:8px !important; font-size:0 !important;
-        background:var(--card) center / 17px 17px no-repeat !important; box-shadow:var(--tile-shadow); border:none !important; }
-.statusrow > button.nav-icon:hover, .theme-toggle:hover { background-color:var(--gray-3) !important; }
+        background:transparent center / 17px 17px no-repeat !important; box-shadow:none !important; border:none !important; }
+/* no box behind them, at rest or on hover: the glyph's color and movement say it is pointed at */
+.statusrow > button.nav-icon:hover, .theme-toggle:hover, .statusrow > button.nav-icon:active, .theme-toggle:active,
+.statusrow > button.nav-icon:focus, .theme-toggle:focus { background-color:transparent !important; box-shadow:none !important;
+        border:none !important; outline:none; }
+.statusrow > button.nav-icon:focus-visible, .theme-toggle:focus-visible { outline:2px solid var(--accent) !important;
+        outline-offset:1px; }
 .theme-holder { align-self:center; }
-/* the update box opens as a notification when the page opens with updates waiting, then slides out to the right
-   after a few seconds (static/app.js adds .up-away); the update arrow brings it back */
-.top-row > .update-box { transition:transform .45s ease, opacity .45s ease; }
-.top-row > .update-box.up-away { transform:translateX(calc(100% + 40px)); opacity:0; pointer-events:none; }
+/* the update box waits off the right edge; static/app.js adds .up-in to slide it in (as a notification when the
+   page opens with updates waiting, when the update arrow is clicked, and while an update runs) */
+.top-row > .update-box { transform:translateX(calc(100% + 60px)); opacity:0; pointer-events:none;
+        transition:transform .5s cubic-bezier(.22,.8,.24,1), opacity .4s ease; will-change:transform; }
+.top-row > .update-box.up-in { transform:none; opacity:1; pointer-events:auto; }
 body.reduce-motion .top-row > .update-box, body.reduce-motion .gradio-container .contain .top-row > .update-box {
-        transition:opacity .2s ease; }
-body.reduce-motion .top-row > .update-box.up-away,
-body.reduce-motion .gradio-container .contain .top-row > .update-box.up-away { transform:none; }
+        transform:none; transition:opacity .2s ease; }
 .top-row > .update-box { position:absolute !important; top:calc(100% - 6px); right:0; z-index:40; width:min(440px, 100%) !important;
         max-width:none; margin:0 !important; background:var(--card) !important; border:none !important; border-radius:12px !important;
         box-shadow:0 8px 26px -4px rgba(20,20,20,.15), 0 8px 9px -5px rgba(20,20,20,.06) !important; }
@@ -1123,6 +1139,21 @@ body.reduce-motion .gradio-container .contain .theme-toggle::after { animation:n
         text-transform:uppercase; margin-bottom:6px; }
 .tour-card h3 { margin:0 0 6px; font-size:17px; font-weight:700; color:var(--text-1); }
 .tour-card p { margin:0 0 16px; font-size:14px; line-height:1.55; color:var(--text-2); }
+/* the tour's Hugging Face token step: a token field and Save above the step's buttons */
+.tour-hf { margin:-4px 0 16px; }
+.tour-hf[hidden] { display:none; }
+.tour-hf-row { display:flex; gap:8px; }
+.tour-hf input { flex:1 1 auto; min-width:0; height:38px; padding:0 12px; border-radius:8px; border:1px solid var(--input-line);
+        background:var(--card); color:var(--text-1); font:inherit; font-size:14px; }
+.tour-hf input:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+.tour-hf-save { border:none; border-radius:8px; padding:0 16px; height:38px; background:var(--gray-4); color:var(--text-1);
+        font:inherit; font-size:12.5px; font-weight:700; text-transform:uppercase; letter-spacing:.03em; cursor:pointer; }
+.tour-hf-save:hover { background:var(--gray-5); }
+.tour-hf-save:disabled { opacity:.6; cursor:default; }
+.tour-hf-save:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.tour-hf-msg { display:block; margin-top:6px; font-size:13px; line-height:1.45; color:var(--text-2); }
+.tour-hf-msg:empty { display:none; }
+.tour-hf-msg.error { color:var(--orange-text); }
 .tour-actions { display:flex; align-items:center; gap:8px; }
 .tour-gap { flex:1 1 auto; }
 .tour-actions button { border:none; border-radius:8px; padding:8px 16px; font:inherit; font-size:12.5px; font-weight:700;
@@ -1171,6 +1202,7 @@ body.reduce-motion .gradio-container .contain .theme-toggle::after { animation:n
 .scan-mini .sm-top b { color:var(--text-1); font-weight:700; overflow:hidden; text-overflow:ellipsis; }
 .scan-mini .sm-probe { font-family:"IBM Plex Mono", ui-monospace, monospace; font-size:12.5px; color:var(--text-soft);
         overflow:hidden; text-overflow:ellipsis; }
+.scan-mini .sm-step { font-size:12.5px; color:var(--text-soft); overflow:hidden; text-overflow:ellipsis; }
 .scan-mini .sm-bar { display:block; height:6px; border-radius:3px; background:var(--gray-4); overflow:hidden; }
 .scan-mini .sm-bar i { display:block; height:100%; border-radius:3px; background:var(--solid); transition:width .6s ease; }
 .scan-mini .sm-pct { flex:0 0 auto; font-size:15px; font-weight:700; color:var(--text-1); font-variant-numeric:tabular-nums; }
@@ -1223,18 +1255,23 @@ body.reduce-motion .gradio-container .contain .theme-toggle::after { animation:n
 /* Settings page */
 .settings-card .wrap:has(> label) { gap:10px !important; }
 /* Factory reset: hold for five seconds. The bar fills left to right through green, yellow and red; over the bar
-   the label is shown in the bar's inverted colors (a second, clipped copy of it); static/app.js sets --hold (0-1). */
+   the label is shown in the bar's inverted colors. The bar is a window sliding in from the left (.hold-fill) over
+   colors that slide the other way (.hold-fill-in), so the colors stay put while the window opens. Both are
+   transforms the browser runs by itself over the five seconds: nothing is repainted frame by frame. */
 .hold-holder { margin:4px 0 10px !important; }
-.hold-reset { --hold:0; position:relative; overflow:hidden; width:min(360px, 100%); height:48px; border-radius:8px;
+.hold-reset { position:relative; overflow:hidden; isolation:isolate; width:min(360px, 100%); height:48px; border-radius:8px;
         border:1px solid var(--gray-6); background:var(--card); box-shadow:var(--tile-shadow); cursor:pointer;
         touch-action:none; user-select:none; -webkit-user-select:none; font:700 13px "Open Sans",sans-serif;
         text-transform:uppercase; letter-spacing:.04em; padding:0; }
 .hold-reset:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-.hold-fill { position:absolute; inset:0; background:linear-gradient(90deg, var(--hold-1), var(--hold-2) 50%, var(--hold-3));
-        clip-path:inset(0 calc((1 - var(--hold)) * 100%) 0 0); }
+.hold-fill, .hold-fill-in { position:absolute; inset:0; will-change:transform; transition:transform .25s ease; }
+.hold-fill { overflow:hidden; transform:translateX(-100%); }
+.hold-fill-in { background:linear-gradient(90deg, var(--hold-1), var(--hold-2) 50%, var(--hold-3)); transform:translateX(100%); }
+.hold-reset.holding .hold-fill, .hold-reset.holding .hold-fill-in,
+.hold-reset.held .hold-fill, .hold-reset.held .hold-fill-in { transform:none; transition:transform 5s linear; }
 .hold-text { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--text-1); }
-.hold-text.hold-inv { background:linear-gradient(90deg, var(--hold-inv-1), var(--hold-inv-2) 50%, var(--hold-inv-3)); -webkit-background-clip:text; /* unslop-ignore: the factory reset label in the inverted colors of its own hold bar, asked for by the user; not a heading */
-        background-clip:text; color:transparent; clip-path:inset(0 calc((1 - var(--hold)) * 100%) 0 0); }  /* unslop-ignore: same rule as the line above */
+.hold-text.hold-inv { background-image:linear-gradient(90deg, var(--hold-inv-1), var(--hold-inv-2) 50%, var(--hold-inv-3)); -webkit-background-clip:text; /* unslop-ignore: the factory reset label in the inverted colors of its own hold bar, asked for by the user; not a heading */
+        background-clip:text; color:transparent; }  /* unslop-ignore: same rule as the line above */
 .hold-ask { display:flex; align-items:center; flex-wrap:wrap; gap:10px; color:var(--text-1); font-size:14px; margin:4px 0 10px; }
 .hold-ask button { height:38px; padding:0 18px; border-radius:8px; border:none; cursor:pointer; font:700 13px "Open Sans",sans-serif;
         text-transform:uppercase; letter-spacing:.02em; box-shadow:var(--tile-shadow); }

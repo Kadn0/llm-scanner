@@ -16,6 +16,7 @@ import sys
 import tarfile
 import time
 import unittest
+import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
@@ -174,7 +175,8 @@ class ReportTicking(RunsTest):
         button, picked, shown, group, summary, garak_view, raw, files = app.reports_ticked([a, b], [], None, JSONL_PICK)
         self.assertEqual((picked, shown), ([a, b], b))
         self.assertEqual(button["value"], "Delete 2 reports")
-        self.assertIn(str(self.runs / "b_20260917-100000.analyst.html"), files)
+        with zipfile.ZipFile(files) as z:
+            self.assertIn("b_20260917-100000.analyst.html", z.namelist())
 
     def test_unticking_after_the_shown_report_vanished_shows_the_first_ticked(self):
         a = self.make_run("a_20260917-100000", mtime=1_000_000)
@@ -299,14 +301,17 @@ class ShowReport(RunsTest):
         self.assertIn("Could not build the security summary", summary)
         self.assertIn("&lt;html&gt;garak only", garak_view)
         self.assertEqual(raw, "File not found.")
-        self.assertEqual(files, [str(f)])
+        with zipfile.ZipFile(files) as z:
+            self.assertEqual(z.namelist(), [f.name], "Download all results holds what there is")
 
     def test_show_report_for_a_stopped_run(self):
         name = self.make_run("m_20260917-110000", complete=False)
         summary, garak_view, raw, files = app.show_report(name, HITLOG_PICK)
         self.assertIn("stopped before garak wrote its report", garak_view)
         p = "m_20260917-110000"
-        self.assertEqual([Path(f).name for f in files], [f"{p}.analyst.html", f"{p}.findings.csv", f"{p}.report.jsonl",
+        with zipfile.ZipFile(files) as z:
+            zipped = z.namelist()
+        self.assertEqual(zipped, [f"{p}.analyst.html", f"{p}.findings.csv", f"{p}.report.jsonl",
                                                          f"{p}.report.csv", f"{p}.report.txt", f"{p}.hitlog.jsonl",
                                                          f"{p}.hitlog.csv"])
         self.assertIn("evil", raw)
@@ -358,7 +363,9 @@ class DeleteAndOpenReports(RunsTest):
             app.delete_reports([gone], True, gone, JSONL_PICK)
         self.assertEqual(shown, keep)
         self.assertEqual([n for _, n in listing["choices"]], [keep])
-        self.assertTrue(files and all(Path(f).name.startswith("keep_20260917-100000.") for f in files), files)
+        self.assertEqual(Path(files).name, "keep_20260917-100000.all-results.zip")
+        with zipfile.ZipFile(files) as z:
+            self.assertTrue(all(n.startswith("keep_20260917-100000.") for n in z.namelist()), z.namelist())
         self.assertIn("Deleted 1 report (3 files).", note)
 
     def test_deleting_the_last_report_empties_the_viewer(self):
@@ -369,7 +376,7 @@ class DeleteAndOpenReports(RunsTest):
         self.assertIsNone(out[4])
         self.assertIn("No reports yet", out[5])
         self.assertIsNone(out[8])
-        self.assertIn("Deleted 1 report (8 files).", out[9])
+        self.assertIn("Deleted 1 report (9 files).", out[9], "the Download all results zip goes too")
         self.assertFalse(out[1]["value"])
         self.assertEqual(list(self.runs.iterdir()), [])
 
@@ -1380,7 +1387,8 @@ class ModelListsRefresh(TempDataTest):
                 mock.patch.object(app, "scan_model_choices", return_value=([("a", "a"), ("b", "b")], "a")):
             scan_upd, chat_upd = app.model_choices_changed(chat)
         self.assertEqual(scan_upd, upd(choices=[("a", "a"), ("b", "b")]))
-        self.assertEqual(chat_upd, upd(value="gone:latest", choices=["a", "b", "gone:latest"], interactive=False,
+        self.assertEqual(chat_upd, upd(value="gone:latest", choices=[("a", "a"), ("b", "b"), ("gone:latest", "gone:latest")],
+                                       interactive=False,
                                        label="Model (locked to this chat)"))
 
     def test_refresh_all_without_a_chat(self):
@@ -1395,7 +1403,7 @@ class ModelListsRefresh(TempDataTest):
         self.assertEqual(scan_upd, upd(choices=choices, value="a"))
         self.assertEqual(scan_type["choices"][-2:], [app.GROUP_PREFIX + "mine", app.CURRENT])
         self.assertIn("mine", groups["choices"])
-        self.assertEqual(chat_upd, upd(choices=["a", "b"], value="a", interactive=True, label="Model"))
+        self.assertEqual(chat_upd, upd(choices=[("a", "a"), ("b", "b")], value="a", interactive=True, label="Model"))
 
 
 if __name__ == "__main__":
