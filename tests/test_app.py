@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -2482,6 +2483,120 @@ class ModelsList(TempDataTest):
         self.assertEqual(app.image_dimensions("Wide 1280 x 720", 300, 300), (1280, 720), "presets ignore the fields")
         self.assertTrue(app.size_picked(app.CUSTOM_SIZE)["visible"])
         self.assertFalse(app.size_picked("Wide 1280 x 720")["visible"])
+
+
+class SettingsPage(TempDataTest):
+    """The Settings page: port, starting with the computer, keeping it awake, deleting models, reset and uninstall."""
+
+    def setUp(self):
+        super().setUp()
+        self.enterContext(mock.patch.object(app, "AUTOSTART_FILE", self.tmp / "autostart/llm-scanner.desktop"))
+        self.timer = self.enterContext(mock.patch.object(app.threading, "Timer"))
+        env = {k: v for k, v in os.environ.items() if k != "LLM_SCANNER_PORT"}
+        self.enterContext(mock.patch.dict(os.environ, env, clear=True))
+
+    def test_port_comes_from_the_environment_then_the_settings(self):
+        self.assertEqual(app.app_port(), 7861)
+        app.update_settings(port=8123)
+        self.assertEqual(app.app_port(), 8123)
+        with mock.patch.dict(os.environ, {"LLM_SCANNER_PORT": "7899"}):
+            self.assertEqual(app.app_port(), 7899, "tests and an update's check run choose their own")
+
+    def test_saving_a_port_checks_it_then_restarts_there(self):
+        self.assertIn("from 1024 to 65535", app.save_port(80)[0])
+        self.assertIn("from 1024 to 65535", app.save_port("x")[0])
+        self.assertIn("already uses port 7861", app.save_port(7861)[0])
+        with socket.socket() as busy:
+            busy.bind(("127.0.0.1", 0))
+            busy.listen()
+            self.assertIn("in use by another program", app.save_port(busy.getsockname()[1])[0])
+        with mock.patch.object(app, "_scan_running", return_value=True):
+            self.assertIn("A scan is running", app.save_port(8124)[0])
+        self.timer.assert_not_called()
+        note, moved = app.save_port(8124)
+        self.assertEqual(app.read_settings()["port"], 8124)
+        self.assertIn('data-url="http://127.0.0.1:8124/"', moved)
+        self.timer.assert_called_once()
+
+    def test_the_launcher_and_installer_read_the_saved_port(self):
+        for script in ("llm-scanner.sh", "install.sh"):
+            text = (APP_DIR / script).read_text()
+            self.assertIn('data/settings.json', text, script)
+        app.update_settings(port=8125)
+        line = next(x for x in (APP_DIR / "llm-scanner.sh").read_text().splitlines() if x.startswith('PORT="$(sed'))
+        cmd = line[len('PORT="$('):-2].replace('"$HOME/llm-scanner/data/settings.json"', str(app.SETTINGS_FILE))
+        self.assertEqual(subprocess.run(["bash", "-c", cmd], capture_output=True, text=True).stdout.strip(), "8125")
+
+    def test_start_with_the_computer_and_open_at_login(self):
+        with mock.patch.object(app, "_service", return_value=mock.Mock(returncode=0, stdout="", stderr="")) as svc:
+            self.assertIn("will start when the computer starts", app.set_run_at_startup(True))
+            svc.assert_called_with("enable", "ollama", "llm-scanner")
+            self.assertIn("no longer start", app.set_run_at_startup(False))
+            svc.assert_called_with("disable", "ollama", "llm-scanner")
+        app.set_open_at_login(True)
+        self.assertIn(f"Exec={APP_DIR / 'llm-scanner.sh'}", app.AUTOSTART_FILE.read_text())
+        app.set_open_at_login(False)
+        self.assertFalse(app.AUTOSTART_FILE.exists())
+
+    def test_keep_awake_is_on_until_turned_off(self):
+        self.assertTrue(app.settings_state()[3]["value"])
+        app.set_keep_awake(False)
+        self.assertFalse(app.settings_state()[3]["value"])
+
+    def test_delete_all_models(self):
+        self.assertEqual(app.delete_all_models(False)[0], app.gr.update())
+        key = next(iter(app.image_models()))
+        with mock.patch.object(app, "list_models", return_value=[{"name": "a"}, {"name": "b"}]), \
+                mock.patch.object(app.requests, "delete", return_value=mock.Mock(ok=True)) as delete, \
+                mock.patch.object(app, "image_model_installed", side_effect=lambda k: k == key), \
+                mock.patch.object(app, "delete_image_model") as del_img:
+            note, *_ = app.delete_all_models(True)
+        self.assertEqual([c.kwargs["json"]["model"] for c in delete.call_args_list], ["a", "b"])
+        del_img.assert_called_once_with(key, True)
+        self.assertIn("Deleted 2 chat models and 1 image model.", note)
+
+    def test_uninstall_keeps_the_models(self):
+        with mock.patch.object(app, "_detached") as run:
+            self.assertIn("Your downloaded models stay", app.uninstall_app(True))
+        self.assertEqual(run.call_args[0][0][-2:], ["--yes", "--keep-models"])
+
+    def test_factory_reset_keeps_downloaded_models_only(self):
+        (app.DATA_DIR / "chats").mkdir(exist_ok=True)
+        (app.DATA_DIR / "chats/c.json").write_text("{}")
+        app.update_settings(hf_token="hf_x", judge={"url": "u"})
+        (app.IMAGE_MODEL_DIR / "m").mkdir(parents=True, exist_ok=True)
+        (app.IMAGE_MODEL_DIR / "m/model.gguf").write_text("x")
+        app.GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+        (app.GARAK_RUNS / "r.report.jsonl").write_text("")
+        with mock.patch.object(app.requests, "get", side_effect=app.requests.ConnectionError):
+            note = app.factory_reset()
+        self.assertEqual(sorted(p.name for p in app.DATA_DIR.iterdir()), ["image-models"])
+        self.assertTrue((app.IMAGE_MODEL_DIR / "m/model.gguf").exists())
+        self.assertEqual(list(app.GARAK_RUNS.iterdir()), [])
+        self.assertIn("restarts fresh", note)
+        self.timer.assert_called_once()
+        with mock.patch.object(app, "_scan_running", return_value=True):
+            self.assertIn("A scan is running", app.factory_reset())
+
+    def test_uninstall_script_keeps_image_models(self):
+        home = self.tmp / "home"
+        (home / "llm-scanner/data/image-models/z").mkdir(parents=True)
+        (home / "llm-scanner/data/image-models/z/m.gguf").write_text("x")
+        (home / "llm-scanner/data/chats").mkdir()
+        (home / "llm-scanner/app.py").write_text("")
+        (home / ".ollama/models").mkdir(parents=True)
+        stubs = self.tmp / "stubs"
+        stubs.mkdir()
+        for name in ("systemctl", "xdg-user-dir"):
+            (stubs / name).write_text("#!/bin/sh\nexit 0\n")
+            (stubs / name).chmod(0o755)
+        r = subprocess.run(["bash", str(APP_DIR / "uninstall.sh"), "--yes", "--keep-models"], capture_output=True,
+                           text=True, env={"HOME": str(home), "PATH": f"{stubs}:/usr/bin:/bin"})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual([p.name for p in (home / "llm-scanner").iterdir()], ["data"])
+        self.assertEqual([p.name for p in (home / "llm-scanner/data").iterdir()], ["image-models"])
+        self.assertTrue((home / "llm-scanner/data/image-models/z/m.gguf").exists())
+        self.assertTrue((home / ".ollama/models").exists(), "chat models stay too")
 
 
 class ExampleReport(TempDataTest):

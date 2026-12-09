@@ -56,7 +56,8 @@ LOCAL_BIN="$HOME/.local/bin"
 OLLAMA_DIR="$HOME/.local/ollama"
 SD_DIR="$HOME/.local/sd-cpp"
 UV="$LOCAL_BIN/uv"
-PORT=7861
+PORT="$(sed -n 's/^ *"port": *\([0-9][0-9]*\).*/\1/p' "$HOME/llm-scanner/data/settings.json" 2>/dev/null | head -n 1)"
+PORT="${PORT:-7861}"  # the port saved on the Settings page, else 7861
 
 step() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
 info() { printf '    %s\n' "$*"; }

@@ -686,7 +686,7 @@ class ModelInfoAndHint(unittest.TestCase):
                 mock.patch.object(app, "gpu_live", return_value=("RTX", 1.0, 1.0, 12.0, 40.0, 50.0)):
             text, upd = app.model_hint("m")
         self.assertEqual(text, "4.0 GB model, runs fully on the GPU. This is a reasoning model: thinking is off "
-                               "during scans unless you turn it on in Settings.")
+                               "during scans unless you turn it on in Scan settings.")
         self.assertEqual(upd["value"], 300)
 
     def test_model_hint_without_gpu_runs_from_system_memory(self):

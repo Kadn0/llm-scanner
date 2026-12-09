@@ -50,7 +50,8 @@
     'Probes': 'What each of garak\'s probes tests, and how long it takes to run.',
     'Scan': 'Test a model for vulnerabilities with garak, as one scan or probe by probe.',
     'Reports': 'The results of past scans, and a judge model\'s review of them.',
-    'Red team tools': 'Run promptfoo\'s own interface for evals and red-team runs.',
+    'Red team tools': 'Install and run promptfoo and PyRIT for evals and red-team runs.',
+    'Settings': 'The port, starting with the computer, and resetting or removing LLM Scanner.',
   };
   const mainTabs = () => [...document.querySelectorAll('.main-tabs > .tab-wrapper > [role="tablist"] > button[role="tab"]')];
   const showPageName = () => {
@@ -140,6 +141,8 @@
      text: 'Pick a model and a scan type, then Start scan. Tick Scan by probe to run each probe as a scan of its own. Scans keep going in the background.'},
     {sel: '.reports-card', page: 'Reports', title: 'Read the results',
      text: 'Every scan is listed here with a security summary. Judge results has a second model check what garak flagged and drop its false alarms; set the judge once with the gear.'},
+    {sel: '.main-tabs > .tab-wrapper > [role="tablist"] > button[role="tab"][data-page="settings"]', page: 'Settings', title: 'Settings',
+     text: 'The port, starting with the computer, keeping it awake during scans, and resetting or removing LLM Scanner.'},
     {sel: 'button.nav-tour', page: 'Models', title: 'That is it',
      text: 'Run this tour again any time with this button.'},
   ];
@@ -250,7 +253,7 @@
   });
 
   // Section headings in the sidebar, above the page they start (only while the pages are a sidebar).
-  const NAV_SECTIONS = {'Probes': 'Security testing', 'Red team tools': 'Tools'};
+  const NAV_SECTIONS = {'Probes': 'Security testing', 'Red team tools': 'Tools', 'Settings': 'App'};
   const placeSections = () => {
     const list = document.querySelector('.main-tabs > .tab-wrapper > [role="tablist"]');
     if (!list) return;
@@ -599,6 +602,16 @@
   });
 
   const confirmText = (btn) => {
+    if (btn.matches('.settings-port-save')) {
+      const port = (document.querySelector('#settings-port input') || {}).value || '';
+      return [`Restart on port ${port}?`, `LLM Scanner restarts and this page moves to http://127.0.0.1:${port}. A scan in progress must be stopped first.`, 'Restart'];
+    }
+    if (btn.matches('.delete-all-models')) {
+      return ['Delete every local model?', 'Every chat model in Ollama and every image model on this computer is deleted from disk. Foundry models are not affected. This cannot be undone.', 'Delete all'];
+    }
+    if (btn.matches('.uninstall-btn')) {
+      return ['Uninstall LLM Scanner?', 'LLM Scanner, Ollama, the image engine and the red team tools are removed, with your settings, chats, images, probe groups and reports. Your downloaded chat and image models stay on disk.', 'Uninstall'];
+    }
     if (btn.matches('.chat-del')) {
       const title = btn.closest('.chat-item-row')?.querySelector('.chat-item')?.innerText || 'this chat';
       return ['Delete chat?', `"${title}" will be permanently deleted. This cannot be undone.`];
@@ -639,7 +652,7 @@
   };
 
   document.addEventListener('click', async (e) => {
-    const btn = e.target.closest('button.chat-del, button.row-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.group-del');
+    const btn = e.target.closest('button.chat-del, button.row-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.group-del, button.settings-port-save, button.delete-all-models, button.uninstall-btn');
     if (!btn) return;
     if (btn.dataset.confirmed === '1') { delete btn.dataset.confirmed; return; }  // let the confirmed click through
     e.preventDefault();
@@ -857,6 +870,82 @@
         if (!win.closed) win.close();
       }
     }, 500);
+  });
+  // Settings: after Save and restart, follow LLM Scanner to its new port once it answers there.
+  let portTimer = null;
+  new MutationObserver(() => {
+    const moved = document.querySelector('#port-moved');
+    if (!moved || portTimer) return;
+    const url = moved.dataset.url;
+    const began = Date.now();
+    portTimer = setInterval(async () => {
+      if (Date.now() - began > 120000) { clearInterval(portTimer); portTimer = null; return; }
+      if (Date.now() - began < 4000) return;  // (the restart takes a few seconds)
+      try { await fetch(url, {mode: 'no-cors', cache: 'no-store'}); clearInterval(portTimer); window.location.href = url; }
+      catch (err) { /* not up yet */ }
+    }, 1000);
+  }).observe(document.body, {subtree: true, childList: true});
+
+  // Factory reset: hold the button for five seconds while its bar fills (green, then yellow, then red); letting go
+  // earlier cancels. A full hold asks once more, Yes or No; Yes resets.
+  const HOLD_MS = 5000;
+  let hold = null;
+  const holdReset = (btn) => {
+    btn.classList.remove('holding', 'held');
+    btn.style.setProperty('--hold', '0');
+    btn.querySelectorAll('.hold-text').forEach((t) => { t.textContent = 'Hold to factory reset'; });
+  };
+  const askReset = (btn) => {
+    const wrap = btn.parentElement;
+    const ask = document.createElement('div');
+    ask.className = 'hold-ask';
+    ask.innerHTML = '<span>Are you sure? Everything but your downloaded models is deleted.</span>'
+      + '<button type="button" class="hold-yes">Yes, reset</button><button type="button" class="hold-no">No</button>';
+    btn.hidden = true;
+    wrap.appendChild(ask);
+    ask.querySelector('.hold-no').focus();
+    ask.querySelector('.hold-no').addEventListener('click', () => { ask.remove(); btn.hidden = false; holdReset(btn); btn.focus(); });
+    ask.querySelector('.hold-yes').addEventListener('click', () => {
+      ask.querySelector('span').textContent = 'Resetting...';
+      ask.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      document.querySelector('#factory-reset-btn')?.click();
+    });
+  };
+  const startHold = (btn) => {
+    if (hold) return;
+    btn.classList.add('holding');
+    btn.querySelectorAll('.hold-text').forEach((t) => { t.textContent = 'Keep holding...'; });
+    const began = performance.now();
+    const step = (now) => {
+      if (!hold) return;
+      const f = Math.min(1, (now - began) / HOLD_MS);
+      btn.style.setProperty('--hold', f.toFixed(4));
+      if (f >= 1) { hold = null; btn.classList.add('held'); askReset(btn); return; }
+      hold.raf = requestAnimationFrame(step);
+    };
+    hold = {btn, raf: requestAnimationFrame(step)};
+  };
+  const stopHold = () => {
+    if (!hold) return;
+    cancelAnimationFrame(hold.raf);
+    const {btn} = hold;
+    hold = null;
+    holdReset(btn);
+  };
+  document.addEventListener('pointerdown', (e) => {
+    const btn = e.target.closest('button.hold-reset');
+    if (!btn || e.button !== 0) return;
+    e.preventDefault();
+    startHold(btn);
+  });
+  ['pointerup', 'pointercancel', 'blur'].forEach((ev) => window.addEventListener(ev, stopHold));
+  document.addEventListener('pointerleave', (e) => { if (hold && e.target === hold.btn) stopHold(); }, true);
+  document.addEventListener('keydown', (e) => {  // (the keyboard way: hold Space or Enter)
+    const btn = e.target.closest && e.target.closest('button.hold-reset');
+    if (btn && (e.key === ' ' || e.key === 'Enter')) { e.preventDefault(); if (!e.repeat) startHold(btn); }
+  });
+  document.addEventListener('keyup', (e) => {
+    if (hold && (e.key === ' ' || e.key === 'Enter')) stopHold();
   });
   // Copy summary (Reports): the shown report as text, for an email, a chat or a ticket.
   document.addEventListener('click', async (e) => {

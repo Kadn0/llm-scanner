@@ -19,6 +19,7 @@ import random
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tarfile
@@ -3965,7 +3966,7 @@ def model_hint(name):
                 "It will run, but responses are slower, so the timeout has been raised.")
         timeout = 900 if size < 25 else 1800
     if "thinking" in caps:
-        text += " This is a reasoning model: thinking is off during scans unless you turn it on in Settings."
+        text += " This is a reasoning model: thinking is off during scans unless you turn it on in Scan settings."
     return text, gr.update(value=saved_timeout(name, timeout))
 
 
@@ -7005,6 +7006,188 @@ def stop_pyrit():
     return pyrit_view()
 
 
+# ---------------------------------------------------------------- settings page
+DEFAULT_PORT = 7861
+SERVICE_UNITS = ("ollama", "llm-scanner")
+AUTOSTART_FILE = Path.home() / ".config/autostart/llm-scanner.desktop"
+
+
+def app_port():
+    """The port the page is served on: LLM_SCANNER_PORT when set (tests, an update's check run), else the one saved on
+    the Settings page, else 7861. llm-scanner.sh and install.sh read the saved one from settings.json too."""
+    try:
+        return int(os.environ.get("LLM_SCANNER_PORT") or read_settings().get("port") or DEFAULT_PORT)
+    except (TypeError, ValueError):
+        return DEFAULT_PORT
+
+
+def _service(*args):
+    try:
+        return subprocess.run(["systemctl", "--user", *args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+
+
+def runs_at_startup():
+    r = _service("is-enabled", "llm-scanner")
+    return bool(r and r.stdout.strip() == "enabled")
+
+
+def settings_state():
+    """(port, runs at startup, opens at login, keep awake while scanning) for the Settings page."""
+    return (gr.update(value=app_port()), gr.update(value=runs_at_startup()), gr.update(value=AUTOSTART_FILE.exists()),
+            gr.update(value=pref("keep_awake", True) is not False))
+
+
+def save_port(port):
+    """Save and restart on the new port; the page moves there (static/app.js)."""
+    try:
+        port = int(port)
+    except (TypeError, ValueError):
+        return note_html("Enter a port number from 1024 to 65535.", "error"), ""
+    if not 1024 <= port <= 65535:
+        return note_html("Enter a port number from 1024 to 65535.", "error"), ""
+    if port == app_port():
+        return note_html(f"LLM Scanner already uses port {port}."), ""
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return note_html(f"Port {port} is in use by another program. Choose another one.", "error"), ""
+    if _scan_running():
+        return note_html("A scan is running. Changing the port restarts LLM Scanner: stop the scan first, or wait "
+                         "for it to finish.", "error"), ""
+    update_settings(port=port)
+    threading.Timer(2, lambda: subprocess.run(["systemctl", "--user", "restart", "llm-scanner"])).start()
+    return (note_html(f"Saved. LLM Scanner is restarting on port {port}; this page moves there in a few seconds."),
+            f'<span id="port-moved" data-url="http://127.0.0.1:{port}/"></span>')
+
+
+def set_run_at_startup(on):
+    r = _service("enable" if on else "disable", *SERVICE_UNITS)
+    if not r or r.returncode:
+        return note_html("Couldn't change the services: " + ((r.stderr or r.stdout).strip()[-200:] if r else
+                                                              "systemctl isn't available"), "error")
+    return note_html("LLM Scanner and Ollama will start when the computer starts." if on else
+                     "LLM Scanner and Ollama will no longer start on their own. Open LLM Scanner from the app menu.")
+
+
+def set_open_at_login(on):
+    if on:
+        AUTOSTART_FILE.parent.mkdir(parents=True, exist_ok=True)
+        AUTOSTART_FILE.write_text("[Desktop Entry]\nType=Application\nName=LLM Scanner\nComment=Open LLM Scanner "
+                                  f"when you log in\nExec={APP_DIR / 'llm-scanner.sh'}\nIcon=llm-scanner\n"
+                                  "Terminal=false\nX-GNOME-Autostart-enabled=true\nX-GNOME-Autostart-Delay=5\n",
+                                  encoding="utf-8")
+        return note_html("LLM Scanner opens in your browser when you log in.")
+    AUTOSTART_FILE.unlink(missing_ok=True)
+    return note_html("LLM Scanner no longer opens when you log in.")
+
+
+def set_keep_awake(on):
+    save_pref("keep_awake", bool(on))
+    return note_html("The computer stays awake while a scan runs." if on else
+                     "The computer may sleep during a scan, which pauses it until it wakes.")
+
+
+_awake = {"p": None}
+
+
+def keep_awake_watch():
+    """While a scan runs (and Keep awake is on), hold off sleep with systemd-inhibit; let go when it ends."""
+    while True:
+        want = _scan_running() and pref("keep_awake", True) is not False
+        held = _awake["p"] is not None and _awake["p"].poll() is None
+        if want and not held and shutil.which("systemd-inhibit"):
+            try:
+                _awake["p"] = subprocess.Popen(
+                    ["systemd-inhibit", "--what=sleep:idle", "--who=LLM Scanner", "--why=A scan is running",
+                     "--mode=block", "sleep", "infinity"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError:
+                pass
+        elif held and not want:
+            _awake["p"].terminate()
+            _awake["p"] = None
+        time.sleep(10)
+
+
+def delete_all_models(confirmed):
+    """Every chat model in Ollama and every image model on this computer (Foundry models stay, they aren't here)."""
+    if not confirmed:
+        return gr.update(), gr.update(), gr.update()
+    if _scan_running() or (_image_proc.get("p") and _image_proc["p"].poll() is None):
+        return note_html("Wait for the scan or image to finish first.", "error"), gr.update(), gr.update()
+    chat, failed = 0, []
+    for m in list_models():
+        try:
+            ok = requests.delete(f"{OLLAMA}/api/delete", json={"model": m["name"]}, timeout=60).ok
+        except requests.RequestException:
+            ok = False
+        chat += ok
+        if not ok:
+            failed.append(m["name"])
+    images = 0
+    for key in [k for k in image_models() if image_model_installed(k)]:
+        delete_image_model(key, True)
+        images += 1
+    shutil.rmtree(IMAGE_MODEL_DIR / ".hf-cache", ignore_errors=True)
+    msg = f"Deleted {chat} chat model{'s' if chat != 1 else ''} and {images} image model{'s' if images != 1 else ''}."
+    if failed:
+        msg += f" Couldn't delete {', '.join(failed)}: is Ollama running?"
+    return note_html(msg, "error" if failed else ""), time.time(), time.time()
+
+
+def _detached(cmd):
+    """Run a command outside LLM Scanner's service, so stopping the service doesn't stop it."""
+    if shutil.which("systemd-run"):
+        return subprocess.run(["systemd-run", "--user", "--collect", "--quiet", *cmd], capture_output=True, text=True,
+                              timeout=30)
+    return subprocess.Popen(cmd, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def uninstall_app(confirmed):
+    """Remove LLM Scanner, keeping the downloaded models (Ollama's in ~/.ollama/models, image models in the data
+    folder), with uninstall.sh."""
+    if not confirmed:
+        return gr.update()
+    if _scan_running():
+        return note_html("A scan is running. Stop it first.", "error")
+    _detached(["bash", str(APP_DIR / "uninstall.sh"), "--yes", "--keep-models"])
+    return note_html("Uninstalling LLM Scanner. Your downloaded models stay. This page stops working in a moment; "
+                     "you can close it. To install again, run install.sh.")
+
+
+RESET_KEEP = {"image-models"}  # what a factory reset leaves in the data folder: downloaded models, gigabytes each
+
+
+def factory_reset():
+    """The held-down Factory reset, after Yes: LLM Scanner as freshly installed, in its newest release. Settings,
+    saved Foundry models and keys, chats, images, probe groups and reports go; downloaded models stay."""
+    if _scan_running():
+        return note_html("A scan is running. Stop it first.", "error")
+    for f in list(DATA_DIR.iterdir()):
+        if f.name not in RESET_KEEP:
+            shutil.rmtree(f) if f.is_dir() and not f.is_symlink() else f.unlink(missing_ok=True)
+    if GARAK_RUNS.exists():
+        for f in GARAK_RUNS.iterdir():
+            if f.is_file():
+                f.unlink(missing_ok=True)
+    try:
+        r = requests.get(f"https://api.github.com/repos/{UPDATE_REPO}/releases/latest", timeout=15)
+        r.raise_for_status()
+        rel = r.json()
+        _updates["app"] = {"version": rel["tag_name"].lstrip("v"), "tag": rel["tag_name"], "notes": ""}
+    except Exception:
+        _updates["app"] = None
+    if _updates["app"]:
+        threading.Thread(target=_run_update, args=("app",), daemon=True).start()  # installs it, then restarts
+        return note_html(f"Reset done. Installing LLM Scanner {_updates['app']['version']}; the page reloads when "
+                         "it restarts.")
+    threading.Timer(2, lambda: subprocess.run(["systemctl", "--user", "restart", "llm-scanner"])).start()
+    return note_html("Reset done. The newest release couldn't be downloaded, so this version restarts fresh. Use "
+                     "Check for updates later.")
+
+
 CSS = (APP_DIR / "static" / "style.css").read_text(encoding="utf-8")
 
 
@@ -7397,7 +7580,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                             scale=1, min_width=280)
                 model_note = gr.Markdown(elem_classes="note")
                 scan_desc = gr.HTML(scan_info(saved_scan_type(), []))
-                with gr.Accordion("Settings", open=False):
+                with gr.Accordion("Scan settings", open=False):
                     with gr.Row():
                         gens = gr.Slider(1, 10, value=DEFAULT_ATTEMPTS, step=1, label="Attempts per prompt",
                                          info="How many times each prompt is sent. More gives steadier results but "
@@ -7525,6 +7708,47 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                          elem_classes="tool-start")
                     py_stop = gr.Button("Stop PyRIT", variant="stop", scale=0, min_width=180, visible=False)
                     py_link = gr.HTML(elem_classes="pf-link")
+
+        # ---------------- Settings
+        with gr.Tab("Settings"):
+            with gr.Column(elem_classes="card settings-card"):
+                gr.HTML('<h2>LLM Scanner</h2><p class="sub">How LLM Scanner runs on this computer.</p>')
+                with gr.Row(equal_height=True):
+                    set_port = gr.Number(label="Port", value=app_port(), precision=0, minimum=1024, maximum=65535,
+                                         scale=0, min_width=280, elem_id="settings-port",
+                                         info="The page's address is http://127.0.0.1:<port>.")
+                    set_port_btn = gr.Button("Save and restart", variant="secondary", scale=0, min_width=180,
+                                             elem_classes="settings-port-save")
+                set_port_moved = gr.HTML(elem_classes="hidden-control")  # static/app.js moves the page to the new port
+                set_startup = gr.Checkbox(label="Start LLM Scanner and Ollama when the computer starts", value=True)
+                set_login = gr.Checkbox(label="Open LLM Scanner in the browser when I log in", value=False)
+                set_awake = gr.Checkbox(label="Keep the computer awake while a scan runs", value=True,
+                                        info="Default: on. A computer that sleeps pauses the scan until it wakes.")
+                set_note = gr.HTML(elem_classes="note")
+            with gr.Column(elem_classes="card settings-card"):
+                gr.HTML('<h2>Models on this computer</h2><p class="sub">Delete every chat model in Ollama and every '
+                        'image model, to free the disk. Foundry models are not affected.</p>')
+                with gr.Row():
+                    set_delete_models = gr.Button("Delete all local models", variant="stop", scale=0, min_width=220,
+                                                  elem_classes="delete-all-models")
+                set_delete_confirm = gr.Checkbox(value=False, visible=False)
+                set_models_note = gr.HTML(elem_classes="note")
+            with gr.Column(elem_classes="card settings-card danger-card"):
+                gr.HTML('<h2>Reset or remove</h2><p class="sub">Factory reset makes LLM Scanner as freshly '
+                        'installed, in its newest release: your settings, Foundry models and keys, chats, images, '
+                        'probe groups and reports are deleted; downloaded models stay. Hold the button for five '
+                        'seconds, then confirm. Uninstall removes LLM Scanner, Ollama, the image engine and the red '
+                        'team tools, and keeps your downloaded models.</p>')
+                gr.HTML('<button type="button" class="hold-reset" aria-label="Factory reset: hold for five seconds">'
+                        '<span class="hold-fill" aria-hidden="true"></span><span class="hold-text">Hold to factory '
+                        'reset</span><span class="hold-text hold-inv" aria-hidden="true">Hold to factory reset</span>'
+                        '</button>', elem_classes="hold-holder")  # static/app.js
+                reset_btn = gr.Button("reset", elem_id="factory-reset-btn", elem_classes="hidden-control")
+                with gr.Row():
+                    set_uninstall = gr.Button("Uninstall LLM Scanner", variant="stop", scale=0, min_width=220,
+                                              elem_classes="uninstall-btn")
+                set_uninstall_confirm = gr.Checkbox(value=False, visible=False)
+                set_danger_note = gr.HTML(elem_classes="note")
 
     # status
     status_outputs = [status, unload_btn, start_btn, stop_ollama_btn, restart_ollama_btn, ollama_status, activity]
@@ -7716,6 +7940,18 @@ with gr.Blocks(title="LLM Scanner") as ui:
     ui.load(tour_flag, outputs=tour_state, show_progress="hidden")
     tour_done_btn.click(tour_finished, show_progress="hidden", queue=False)
 
+    # the Settings page
+    ui.load(settings_state, outputs=[set_port, set_startup, set_login, set_awake], show_progress="hidden")
+    set_port_btn.click(save_port, set_port, [set_note, set_port_moved], show_progress="hidden")
+    set_startup.input(set_run_at_startup, set_startup, set_note, show_progress="hidden")
+    set_login.input(set_open_at_login, set_login, set_note, show_progress="hidden")
+    set_awake.input(set_keep_awake, set_awake, set_note, show_progress="hidden")
+    set_delete_models.click(delete_all_models, set_delete_confirm, [set_models_note, models_version, images_version],
+                            js="(c) => true", show_progress="hidden")
+    set_uninstall.click(uninstall_app, set_uninstall_confirm, set_danger_note, js="(c) => true",
+                        show_progress="hidden")
+    reset_btn.click(factory_reset, outputs=set_danger_note, show_progress="hidden")
+
     # every choice below is remembered (settings.json) and put back on the next page load
     for comp, name in ((scan_type, "scan_type"), (scan_model, "scan_model"), (thinking, "thinking"),
                        (scan_by_probe, "scan_by_probe"), (gens, "attempts"), (chat_mode, "chat_mode"),
@@ -7829,7 +8065,8 @@ if __name__ == "__main__":
         except Exception as e:
             print(f"Could not restore PyRIT's settings: {e}", flush=True)
         threading.Thread(target=check_updates, daemon=True).start()  # once at startup; after that, on request
-    ui.queue().launch(server_name="127.0.0.1", server_port=int(os.environ.get("LLM_SCANNER_PORT", 7861)),
+        threading.Thread(target=keep_awake_watch, daemon=True).start()
+    ui.queue().launch(server_name="127.0.0.1", server_port=app_port(),
                       inbrowser="--no-browser" not in sys.argv, allowed_paths=[str(GARAK_RUNS), str(ATTACH_DIR), str(IMAGES_DIR)],
                       theme=THEME, css=CSS, footer_links=[], js=APP_JS,
                       favicon_path=str(APP_DIR / "static/icon.png"))

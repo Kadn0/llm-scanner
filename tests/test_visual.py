@@ -30,7 +30,7 @@ try:
 except ImportError:  # optional: only needed for these checks
     sync_playwright = None
 
-TABS = ["Models", "Probes", "Scan", "Reports", "Red team tools"]
+TABS = ["Models", "Probes", "Scan", "Reports", "Red team tools", "Settings"]
 VIEWPORTS = {"desktop": (1920, 1080), "laptop": (1366, 768), "small": (1024, 768), "narrow": (820, 1000)}
 SCHEMES = ["dark", "light"]
 SHOTS = os.environ.get("LLM_SCANNER_SHOTS")
@@ -485,7 +485,7 @@ class Interactions(AppInBrowser):
     def test_scan_advanced_settings_are_readable(self):
         page = self.fresh()
         self.open_tab(page, "Scan")
-        page.locator("button", has_text="Settings").first.click()
+        page.locator("button", has_text="Scan settings").first.click()
         page.wait_for_timeout(500)
         self.shot(page, "scan-advanced")
         self.assertReadable(page, "text")
