@@ -853,6 +853,18 @@
       const title = btn.closest('.chat-item-row')?.querySelector('.chat-item')?.innerText || 'this chat';
       return ['Delete chat?', `"${title}" will be permanently deleted. This cannot be undone.`];
     }
+    if (btn.matches('.models-bulk-del')) {
+      const rows = [...document.querySelectorAll('.models-table .mt-row:not(.mt-filtered)')]
+        .filter((r) => (r.querySelector('.mt-pick') || {}).checked);
+      if (!rows.length) return null;  // (nothing ticked: the app says to tick some)
+      const names = rows.map((r) => r.querySelector('.mt-model-name')?.innerText || '');
+      const foundry = rows.filter((r) => r.classList.contains('mt-external')).length;
+      const list = names.length > 6 ? `${names.slice(0, 6).join(', ')} and ${names.length - 6} more` : names.join(', ');
+      return [rows.length === 1 ? 'Delete 1 model?' : `Delete ${rows.length} models?`,
+        `${list}. Models on this computer are deleted from disk and cannot be recovered.`
+        + (foundry ? ' Foundry models are removed from LLM Scanner with their saved keys; nothing changes on the service.' : ''),
+        rows.length === 1 ? 'Delete' : `Delete ${rows.length}`];
+    }
     if (btn.matches('.row-del') && btn.closest('.mt-external')) {
       const name = btn.closest('.mt-row')?.querySelector('.mt-model-name')?.innerText || 'this Foundry model';
       return ['Remove Foundry model?', `${name} will be removed from LLM Scanner, with its saved API key. Nothing changes on the service itself.`, 'Remove'];
@@ -889,7 +901,7 @@
   };
 
   document.addEventListener('click', async (e) => {
-    const btn = e.target.closest('button.chat-del, button.row-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.group-del, button.settings-port-save, button.delete-all-models, button.uninstall-btn, button.preview-install');
+    const btn = e.target.closest('button.chat-del, button.row-del, button.models-bulk-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.group-del, button.settings-port-save, button.delete-all-models, button.uninstall-btn, button.preview-install');
     if (!btn) return;
     if (btn.dataset.confirmed === '1') { delete btn.dataset.confirmed; return; }  // let the confirmed click through
     if (btn.matches('.settings-port-save')) {  // a port that can't be used: no question, the app says why
@@ -1068,24 +1080,220 @@
   });
   new MutationObserver(titleChats).observe(document.body, {subtree: true, childList: true, characterData: true});
   titleChats();
-  // The Models list's search box hides the rows that don't match, in the browser (the list itself re-renders when
-  // models change, so the filter is applied again then).
+  // The Models list, after ServiceNow's lists: the search box and a Filter menu (source, size) hide rows, the line
+  // under them names each condition (a click on its x drops it, on All drops them all), the column names sort (the
+  // arrow shows which way; Added sorts by the time, to the second), and ticked rows can be deleted together. Rows
+  // are sorted with CSS order, never moved, since Gradio redraws the list when models change. The choices are kept
+  // in this browser; ticks are not.
+  const LIST_KEY = 'llm-scanner-models-list';
+  const SOURCE_NAMES = {foundry: 'Foundry', ollama: 'Ollama', hf: 'Hugging Face', image: 'Image models'};
+  const SIZES = {small: ['Under 4 GB', 0, 4e9], mid: ['4 to 16 GB', 4e9, 16e9], large: ['Over 16 GB', 16e9, Infinity]};
+  const FIRST_DESC = ['size', 'added'];  // (newest and largest first on the first click)
+  const listState = (() => {
+    try {
+      const s = JSON.parse(localStorage.getItem(LIST_KEY)) || {};
+      return {sort: s.sort || null, sources: s.sources || [], size: s.size || ''};
+    } catch (e) { return {sort: null, sources: [], size: ''}; }
+  })();
+  const saveList = () => localStorage.setItem(LIST_KEY, JSON.stringify(listState));
+  const rowMeta = (row) => (row.querySelector('.mt-meta') || {}).dataset;
+  const modelRows = (table) => [...table.querySelectorAll('.mt-row:not(.mt-head)')].filter((r) => rowMeta(r));
+  const conditions = () => [
+    ...(listState.sources.length ? [['sources', 'Source is ' + listState.sources.map((s) => SOURCE_NAMES[s]).join(' or ')]] : []),
+    ...(listState.size ? [['size', 'Size ' + SIZES[listState.size][0].toLowerCase()]] : []),
+  ];
+  const dropConditions = (which) => {
+    if (!which || which === 'sources') listState.sources = [];
+    if (!which || which === 'size') listState.size = '';
+    saveList();
+    filterModels();
+  };
+  const paintCrumbs = (shown, total, searching) => {
+    const line = document.querySelector('.mt-crumbs');
+    if (!line) return;
+    const conds = conditions();
+    line.hidden = !conds.length && !searching;
+    const key = JSON.stringify([conds, shown, total]);
+    if (line.dataset.key === key) return;
+    line.dataset.key = key;
+    line.textContent = '';
+    const all = document.createElement('button');
+    all.type = 'button';
+    all.className = 'mt-crumb-all';
+    all.textContent = 'All';
+    all.title = 'Show every model';
+    all.addEventListener('click', () => dropConditions());
+    line.appendChild(all);
+    conds.forEach(([k, text]) => {
+      const sep = document.createElement('span');
+      sep.className = 'mt-crumb-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      const c = document.createElement('span');
+      c.className = 'mt-crumb';
+      c.textContent = text;
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'mt-crumb-x';
+      x.setAttribute('aria-label', `Remove "${text}"`);
+      x.addEventListener('click', () => dropConditions(k));
+      c.appendChild(x);
+      line.append(sep, c);
+    });
+    const count = document.createElement('span');
+    count.className = 'mt-crumb-count';
+    count.textContent = `${shown} of ${total} ${total === 1 ? 'model' : 'models'}`;
+    line.appendChild(count);
+  };
+  const paintFilterMenu = (rows) => {
+    const menu = document.querySelector('.mt-filter-menu'), btn = document.querySelector('.mt-filter-btn');
+    if (!menu || !btn) return;
+    const active = conditions().length;
+    btn.dataset.count = active ? String(active) : '';
+    btn.classList.toggle('active', active > 0);
+    const have = Object.keys(SOURCE_NAMES).filter((s) => rows.some((r) => rowMeta(r).source === s));
+    const key = JSON.stringify([have, listState.sources, listState.size]);
+    if (menu.dataset.key === key) return;
+    menu.dataset.key = key;
+    menu.textContent = '';
+    const group = (title, items) => {
+      const g = document.createElement('fieldset');
+      g.className = 'mt-filter-group';
+      const l = document.createElement('legend');
+      l.textContent = title;
+      g.append(l, ...items);
+      menu.appendChild(g);
+    };
+    const option = (type, checked, text, onChange, src) => {
+      const lab = document.createElement('label');
+      lab.className = 'mt-filter-opt';
+      const input = document.createElement('input');
+      input.type = type;
+      input.name = type === 'radio' ? 'mt-size' : 'mt-source';
+      input.checked = checked;
+      input.addEventListener('change', onChange);
+      lab.appendChild(input);
+      if (src) lab.appendChild(mark(src));
+      lab.append(text);
+      return lab;
+    };
+    group('Source', have.map((s) => option('checkbox', listState.sources.includes(s), SOURCE_NAMES[s], (e) => {
+      listState.sources = e.target.checked ? [...listState.sources, s] : listState.sources.filter((x) => x !== s);
+      saveList();
+      filterModels();
+    }, s)));
+    group('Size', [['', 'Any size'], ...Object.entries(SIZES).map(([k, v]) => [k, v[0]])].map(([k, text]) =>
+      option('radio', listState.size === k, text, () => { listState.size = k; saveList(); filterModels(); })));
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'mt-filter-clear';
+    clear.textContent = 'Clear filter';
+    clear.addEventListener('click', () => dropConditions());
+    menu.appendChild(clear);
+  };
+  const syncPicks = () => {
+    const table = document.querySelector('.models-table');
+    if (!table) return;
+    const rows = modelRows(table);
+    const shown = rows.filter((r) => !r.classList.contains('mt-filtered'))
+      .map((r) => r.querySelector('.mt-pick')).filter((b) => b && !b.disabled);
+    const ticked = shown.filter((b) => b.checked).length;
+    const all = table.querySelector('.mt-pick-all');
+    if (all) {
+      all.checked = ticked > 0 && ticked === shown.length;
+      all.indeterminate = ticked > 0 && ticked < shown.length;
+      all.disabled = !shown.length;
+    }
+    const del = document.querySelector('.models-bulk-del');
+    if (del) {
+      del.disabled = !ticked;
+      const text = ticked ? `Delete ${ticked} selected` : 'Delete selected';
+      if (del.textContent.trim() !== text) del.textContent = text;
+    }
+    rows.forEach((r) => r.classList.toggle('mt-ticked', !!(r.querySelector('.mt-pick') || {}).checked));
+  };
   const filterModels = () => {
     const field = document.querySelector('#models-filter textarea, #models-filter input');
     const table = document.querySelector('.models-table');
     if (!field || !table) return;
     const words = field.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const size = SIZES[listState.size];
+    const rows = modelRows(table);
     let shown = 0;
-    table.querySelectorAll('.mt-row:not(.mt-head)').forEach((row) => {
-      const text = row.textContent.toLowerCase();
-      const match = words.every((w) => text.includes(w));
+    rows.forEach((row) => {
+      const m = rowMeta(row);
+      const match = words.every((w) => row.textContent.toLowerCase().includes(w))
+        && (!listState.sources.length || listState.sources.includes(m.source))
+        && (!size || (m.kind !== 'foundry' && +m.size >= size[1] && +m.size < size[2]));
       row.classList.toggle('mt-filtered', !match);
+      const box = row.querySelector('.mt-pick');
+      if (!match && box && box.checked) box.checked = false;  // (only what is shown can be deleted)
       if (match) shown += 1;
     });
+    // sorting: CSS order on the rows; the heading stays first and the "no match" line last
+    const sort = listState.sort;
+    const value = (m) => (sort.key === 'size' || sort.key === 'added') ? +m[sort.key] : (m[sort.key] || '');
+    const ranked = sort ? [...rows].sort((a, b) => {
+      const x = value(rowMeta(a)), y = value(rowMeta(b));
+      const c = typeof x === 'number' ? x - y : x.localeCompare(y, undefined, {numeric: true});
+      return (sort.dir === 'desc' ? -c : c) || rowMeta(a).name.localeCompare(rowMeta(b).name);
+    }) : rows;
+    ranked.forEach((row, i) => { row.style.order = sort ? String(i + 1) : ''; });
+    const holder = table.querySelector('.mt-no-match-holder');
+    if (holder) holder.style.order = '100000';
+    table.querySelectorAll('.mt-sort').forEach((b) => {
+      const on = sort && sort.key === b.dataset.key;
+      b.dataset.dir = on ? sort.dir : '';
+      b.closest('.mt-cell').setAttribute('aria-sort', on ? (sort.dir === 'asc' ? 'ascending' : 'descending') : 'none');
+    });
     const none = table.querySelector('.mt-no-match');
-    if (none) none.hidden = !(words.length && !shown);
+    if (none) none.hidden = shown > 0 || !rows.length;
+    paintCrumbs(shown, rows.length, words.length > 0);
+    paintFilterMenu(rows);
+    syncPicks();
+  };
+  const closeFilterMenu = (focusButton) => {
+    const menu = document.querySelector('.mt-filter-menu'), btn = document.querySelector('.mt-filter-btn');
+    if (!menu || menu.hidden) return;
+    menu.hidden = true;
+    if (btn) {
+      btn.setAttribute('aria-expanded', 'false');
+      if (focusButton) btn.focus();
+    }
   };
   document.addEventListener('input', (e) => { if (e.target.closest('#models-filter')) filterModels(); });
+  document.addEventListener('change', (e) => {
+    if (e.target.matches('.models-table .mt-pick')) syncPicks();
+    if (e.target.matches('.models-table .mt-pick-all')) {
+      const on = e.target.checked;
+      modelRows(document.querySelector('.models-table')).filter((r) => !r.classList.contains('mt-filtered'))
+        .forEach((r) => { const b = r.querySelector('.mt-pick'); if (b && !b.disabled) b.checked = on; });
+      syncPicks();
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest) return;
+    const sortBtn = e.target.closest('.models-table .mt-sort');
+    if (sortBtn) {
+      const k = sortBtn.dataset.key, s = listState.sort;
+      const first = FIRST_DESC.includes(k) ? 'desc' : 'asc';
+      // first click: the column's natural way; second: the other way; third: the list's own order again
+      if (!s || s.key !== k) listState.sort = {key: k, dir: first};
+      else if (s.dir === first) listState.sort = {key: k, dir: first === 'asc' ? 'desc' : 'asc'};
+      else listState.sort = null;
+      saveList();
+      filterModels();
+      return;
+    }
+    const fbtn = e.target.closest('.mt-filter-btn');
+    const menu = document.querySelector('.mt-filter-menu');
+    if (fbtn && menu) {
+      menu.hidden = !menu.hidden;
+      fbtn.setAttribute('aria-expanded', String(!menu.hidden));
+      return;
+    }
+    if (!e.target.closest('.mt-filter-menu')) closeFilterMenu(false);
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeFilterMenu(true); });
   let filterTimer = null;
   new MutationObserver(() => { clearTimeout(filterTimer); filterTimer = setTimeout(filterModels, 50); })
     .observe(document.body, {subtree: true, childList: true});

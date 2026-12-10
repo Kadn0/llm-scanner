@@ -306,10 +306,9 @@ def gpu_live():
 
 def ram_live():
     try:
-        info = dict(line.split(":", 1) for line in open("/proc/meminfo"))
-        kb = lambda k: int(info[k].strip().split()[0])
-        total = kb("MemTotal") / 1048576
-        return total - kb("MemAvailable") / 1048576, total
+        info = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+        total, free = (int(info[k].split()[0]) / 1048576 for k in ("MemTotal", "MemAvailable"))
+        return total - free, total
     except (OSError, ValueError, KeyError, ZeroDivisionError):
         return None
 
@@ -1920,19 +1919,59 @@ def toggle_multi_add(is_open):
     return not is_open, gr.update(visible=not is_open)
 
 
-EXTERNAL_ICON = ('<span class="src-icon ext" title="Foundry" aria-label="Foundry"><svg viewBox="0 0 24 24" '
-                 'aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
-                 'stroke-linejoin="round"><path d="M7 18a4.5 4.5 0 0 1-.6-8.96A6 6 0 0 1 18 9.5a4 4 0 0 1-.5 8.5z"/>'
-                 '</svg></span>')
+EXTERNAL_ICON = '<span class="src-mark foundry" title="Foundry" aria-label="Foundry"></span>'  # (the logo: style.css)
 
 
 def external_row_html(name, t):
     """A row of the Chat models list for an external model: its name, model and host; no size or quantization."""
     added = time.strftime("%Y-%m-%d", time.localtime(t["added"])) if t.get("added") else ""
-    first = (f'<span class="mt-model">{EXTERNAL_ICON}<span class="mt-model-name">{html.escape(name)}</span>'
-             f'<span class="mt-ext">{html.escape(t["model"])} at {html.escape(_host(t["url"]))}</span></span>')
-    cells = [first, "Foundry", "", "Chat, scans and the judge", html.escape(added)]
-    return "".join(f'<div class="mt-cell">{c}</div>' for c in cells)
+    first = f'<span class="mt-model">{EXTERNAL_ICON}<span class="mt-model-name">{html.escape(name)}</span></span>'
+    where = f'{t["model"]} at {_host(t["url"])}'  # (the deployment and its resource, in Details)
+    cells = [first, "Foundry", "", html.escape(where), html.escape(added)]
+    meta = model_row_meta(REMOTE_PREFIX + name, "foundry", "foundry", name, 0, t.get("added") or 0,
+                          f"{t['model']} {_host(t['url'])}")
+    return meta + "".join(f'<div class="mt-cell">{c}</div>' for c in cells)
+
+
+def delete_models(picked):
+    """The Models list's Delete selected: every ticked row (static/app.js sends their ids) is deleted as its own
+    delete button would, Foundry models removed from LLM Scanner only. Outputs: the note and both lists' versions."""
+    try:
+        ids = [str(i) for i in json.loads(picked or "[]") if isinstance(i, str)]
+    except ValueError:
+        ids = []
+    if not ids:
+        return note_html("Tick the models to delete first.", "error"), gr.update(), gr.update()
+    done, failed, models_changed, images_changed = [], [], False, False
+    targets = remote_targets()
+    for row_id in ids:
+        kind, _, name = row_id.partition(":")
+        if kind == "remote" and name in targets:
+            del targets[name]
+            done.append(name)
+            models_changed = True
+        elif kind == "image" and name in image_models():
+            label = image_models()[name]["name"]
+            delete_image_model(name, True)
+            done.append(label)
+            images_changed = True
+        elif kind == "ollama" and name:
+            try:
+                r = requests.delete(f"{OLLAMA}/api/delete", json={"model": name}, timeout=60)
+            except requests.RequestException:
+                failed.append(f"{name}: Ollama is not running")
+                continue
+            if r.ok:
+                done.append(name)
+                models_changed = True
+            else:
+                failed.append(f"{name}: {response_error(r, 'deleting it')}")
+    if len(targets) < len(remote_targets()):
+        _write_remote_targets(targets)
+    text = (f"Deleted {len(done)}: {', '.join(done)}." if done else "Nothing was deleted.") + \
+        ("" if not failed else " Not deleted: " + "; ".join(failed) + ".")
+    return (note_html(text, "error" if failed else "ok"), time.time() if models_changed else gr.update(),
+            time.time() if images_changed else gr.update())
 
 
 def delete_external(name, confirmed):
@@ -1944,8 +1983,6 @@ def delete_external(name, confirmed):
         del targets[name]
         _write_remote_targets(targets)
     return note_html(f"Removed {name}. Nothing was changed on the service itself."), time.time()
-
-
 
 
 # Source logos (Simple Icons, CC0), shown in the models table instead of the words "Hugging Face" / "Ollama".
@@ -1970,6 +2007,41 @@ def model_page(name):
 
 
 MODEL_COLUMNS = ("Model", "Kind", "Size", "Details", "Added")  # the Models list, chat, Foundry and image models alike
+MODEL_SORT_KEYS = ("name", "kind", "size", "details", "added")  # (what static/app.js sorts each column by)
+
+
+def _iso_time(text):
+    """Seconds since the epoch for Ollama's modified_at (ISO 8601, nanoseconds and an offset), or 0."""
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)?$", str(text or "").strip())
+    if not m:
+        return 0.0
+    try:
+        when = datetime.fromisoformat(m[1] + (m[3] or "").replace("Z", "+00:00"))
+    except ValueError:
+        return 0.0
+    return when.timestamp() + float("0." + (m[2] or "0"))
+
+
+def model_row_meta(row_id, source, kind, name, size=0, added=0.0, details="", pickable=True):
+    """The start of a Models list row: what static/app.js sorts, filters and selects by (the time a model was added
+    to the second, though the list shows the day), and the row's tick box."""
+    data = {"id": row_id, "source": source, "kind": kind, "name": name.lower(), "size": int(size or 0),
+            "added": f"{float(added or 0):.6f}", "details": details.lower()}
+    attrs = " ".join(f'data-{k}="{html.escape(str(v))}"' for k, v in data.items())
+    box = (f'<input type="checkbox" class="mt-pick" aria-label="Select {html.escape(name)}"'
+           f'{"" if pickable else " disabled title=&quot;Not installed&quot;"}>')
+    return f'<span class="mt-meta" hidden {attrs}></span><div class="mt-pick-cell">{box}</div>'
+
+
+def models_head_html():
+    """The Models list's heading row: a box that ticks every row shown, and column names that sort (static/app.js)."""
+    names = "".join(f'<div class="mt-cell"><button type="button" class="mt-sort" data-key="{k}">{label}'
+                    '<span class="mt-arrow" aria-hidden="true"></span></button></div>'
+                    for k, label in zip(MODEL_SORT_KEYS, MODEL_COLUMNS))
+    return ('<div class="mt-row mt-head"><div class="mt-pick-cell"><input type="checkbox" class="mt-pick-all" '
+            f'aria-label="Select every model shown"></div>{names}</div>')
+
+
 IMAGE_ICON = ('<span class="src-icon img" title="Image model" aria-label="Image model"><svg viewBox="0 0 24 24" '
               'aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" '
               'stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/>'
@@ -1984,7 +2056,9 @@ def model_row_html(m):
                                              m.get("modified_at", "")[:10])]
     cells[0] = (f'<span class="mt-model">{source_icon(source)}<a class="mt-model-name" href="{html.escape(model_page(m["name"]))}"'
                 f' target="_blank" rel="noopener noreferrer" title="Open this model\'s page">{cells[0]}</a></span>')
-    return "".join(f'<div class="mt-cell">{c}</div>' for c in cells)
+    meta = model_row_meta("ollama:" + m["name"], "hf" if source == SRC_HF else "ollama", "chat", m["name"],
+                          m.get("size", 0), _iso_time(m.get("modified_at")), details)
+    return meta + "".join(f'<div class="mt-cell">{c}</div>' for c in cells)
 
 
 def delete_model(name, confirmed):
@@ -3814,7 +3888,11 @@ def image_models_version_html(key):
     details = m["desc"] if image_model_installed(key) else f"Not installed. {m['desc']}"
     cells = [f'<span class="mt-model">{IMAGE_ICON}<span class="mt-model-name">{html.escape(m["name"])}</span></span>',
              "Image", f"{size / 1e9:.1f} GB" if size else "-", html.escape(details), ""]
-    return "".join(f'<div class="mt-cell">{c}</div>' for c in cells)
+    installed = image_model_installed(key)
+    folder = IMAGE_MODEL_DIR / key
+    added = folder.stat().st_mtime if installed and folder.exists() else 0
+    meta = model_row_meta("image:" + key, "image", "image", m["name"], size, added, details, pickable=installed)
+    return meta + "".join(f'<div class="mt-cell">{c}</div>' for c in cells)
 
 
 def models_disk_html():
@@ -8525,10 +8603,26 @@ with gr.Blocks(title="LLM Scanner") as ui:
                         'the Foundry models you added, and image models. Any chat model can be scanned and chatted with, '
                         'and a Foundry model can be the judge.</p>')
                 models_version = gr.State(0.0)
-                models_filter = gr.Textbox(show_label=False, container=False, placeholder="Search models",
-                                           elem_id="models-filter", elem_classes="models-filter")
+                # ServiceNow-style list tools: search, a filter by source and size (static/app.js builds its menu and
+                # the line of conditions under it), and Delete selected for the ticked rows
+                with gr.Row(equal_height=True, elem_classes="models-tools"):
+                    models_filter = gr.Textbox(show_label=False, container=False, placeholder="Search models",
+                                               elem_id="models-filter", elem_classes="models-filter", scale=3)
+                    gr.HTML('<button type="button" class="mt-filter-btn" aria-haspopup="true" aria-expanded="false">'
+                            'Filter</button><div class="mt-filter-menu" hidden></div>',
+                            elem_classes="mt-filter-holder")
+                    models_del_btn = gr.Button("Delete selected", variant="secondary", size="sm", scale=0,
+                                               min_width=150, elem_classes="models-bulk-del")
+                gr.HTML('<div class="mt-crumbs" hidden></div>', elem_classes="mt-crumbs-holder")
+                models_picked = gr.Textbox(elem_classes="hidden-control", container=False)
                 manage_status = gr.HTML(elem_classes="note")
                 img_models_note = gr.HTML(elem_classes="note")
+                # (static/app.js asks first, then this reads which rows are ticked and shown)
+                models_del_btn.click(delete_models, models_picked, [manage_status, models_version, images_version],
+                                     js="(p) => [JSON.stringify([...document.querySelectorAll("
+                                        "'.models-table .mt-row:not(.mt-filtered) .mt-pick:checked')].map("
+                                        "(b) => b.closest('.mt-cells').querySelector('.mt-meta').dataset.id))]",
+                                     show_progress="hidden")
 
                 @gr.render(inputs=[models_version, images_version],
                            triggers=[models_version.change, images_version.change, ui.load], show_progress="hidden")
@@ -8536,8 +8630,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     models = list_models()
                     externals = sorted(remote_targets().items(), key=lambda kv: kv[0].lower())
                     with gr.Column(elem_classes="models-table"):
-                        gr.HTML('<div class="mt-row mt-head">' + "".join(
-                            f'<div class="mt-cell">{c}</div>' for c in MODEL_COLUMNS) + "</div>", key="models-head")
+                        gr.HTML(models_head_html(), key="models-head", elem_classes="mt-head-holder")
                         for m in models:
                             with gr.Row(equal_height=True, elem_classes="mt-row", key=f"model-{m['digest']}"):
                                 gr.HTML(model_row_html(m), elem_classes="mt-cells", key=f"cells-{m['digest']}")

@@ -18,6 +18,7 @@ import threading
 import time
 import unittest
 import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -2571,6 +2572,53 @@ class ModelsList(TempDataTest):
         self.assertIn(">Foundry<", ext)
         self.assertIn(">Image<", image)
         self.assertIn("Not installed", image)
+
+    def test_rows_carry_what_the_list_sorts_filters_and_selects_by(self):
+        chat = app.model_row_html({"name": "Qwen3:8b", "size": 5.2e9, "modified_at": "2026-12-01T12:09:30+00:00",
+                                   "details": {"parameter_size": "8.2B"}})
+        self.assertIn('data-id="ollama:Qwen3:8b"', chat)
+        self.assertIn('data-name="qwen3:8b"', chat, "lowercased for the search")
+        self.assertIn('data-size="5200000000"', chat)
+        added = datetime(2026, 12, 1, 12, 9, 30, tzinfo=timezone.utc).timestamp()
+        self.assertIn(f'data-added="{added:.6f}"', chat, "sorted to the second")
+        self.assertIn(">2026-12-01<", chat, "shown to the day")
+        self.assertNotIn("12:09", chat.split('<div class="mt-pick-cell">')[1])
+        ext = app.external_row_html("gpt-4o", {"model": "gpt-4o", "url": "https://r.openai.azure.com/openai/v1",
+                                               "added": 1765300000.5})
+        self.assertIn(f'data-id="{app.REMOTE_PREFIX}gpt-4o"', ext)
+        self.assertIn('data-source="foundry"', ext)
+        self.assertIn('data-added="1765300000.500000"', ext)
+        image = app.image_models_version_html(next(iter(app.image_models())))
+        self.assertIn('class="mt-pick" aria-label=', image)
+        self.assertIn("disabled", image.split('class="mt-pick"')[1].split(">")[0], "nothing to delete yet")
+
+    def test_the_heading_sorts_every_column_and_ticks_every_row(self):
+        head = app.models_head_html()
+        self.assertIn('class="mt-pick-all"', head)
+        for key, label in zip(app.MODEL_SORT_KEYS, app.MODEL_COLUMNS):
+            self.assertIn(f'data-key="{key}">{label}<', head)
+
+    def test_delete_selected_removes_each_ticked_model(self):
+        app.update_settings(remote_targets={"a": {"model": "a", "url": "https://x.example/v1"},
+                                            "b": {"model": "b", "url": "https://x.example/v1"},
+                                            "c": {"model": "c", "url": "https://x.example/v1"}})
+        ok = mock.Mock(ok=True)
+        with mock.patch.object(app.requests, "delete", return_value=ok) as delete:
+            note, models, images = app.delete_models(json.dumps(
+                [app.REMOTE_PREFIX + "a", app.REMOTE_PREFIX + "c", "ollama:tiny:latest"]))
+        self.assertEqual(set(app.remote_targets()), {"b"})
+        delete.assert_called_once()
+        self.assertEqual(delete.call_args.kwargs["json"], {"model": "tiny:latest"})
+        self.assertIn("Deleted 3: a, c, tiny:latest.", note)
+        self.assertIsInstance(models, float)
+        self.assertEqual(images, app.gr.update())
+
+    def test_delete_selected_reports_what_could_not_be_deleted(self):
+        with mock.patch.object(app.requests, "delete", side_effect=app.requests.ConnectionError):
+            note, models, _ = app.delete_models(json.dumps(["ollama:tiny:latest"]))
+        self.assertIn("Nothing was deleted. Not deleted: tiny:latest: Ollama is not running.", note)
+        self.assertEqual(models, app.gr.update())
+        self.assertIn("Tick the models to delete first.", app.delete_models("[]")[0])
 
     def test_disk_total_adds_chat_and_image_models_and_counts_shared_files_once(self):
         keys = list(app.image_models())[:2]
