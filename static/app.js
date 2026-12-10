@@ -58,7 +58,7 @@
     const tab = mainTabs().find((b) => b.getAttribute('aria-selected') === 'true');
     if (!tab) return;
     const name = tab.textContent.trim();
-    document.querySelectorAll('.page-title, .crumb-page').forEach((el) => { if (el.textContent !== name) el.textContent = name; });
+    document.querySelectorAll('.page-title').forEach((el) => { if (el.textContent !== name) el.textContent = name; });
     const sub = document.querySelector('.page-sub');
     if (sub && PAGE_SUBS[name] && sub.textContent !== PAGE_SUBS[name]) sub.textContent = PAGE_SUBS[name];
     const title = `${name} · LLM Scanner`;  // the browser tab says which page this is
@@ -587,6 +587,92 @@
   };
   new MutationObserver(formatPickerOptions).observe(document.body, {subtree: true, childList: true});
   formatPickerOptions();
+
+  // The Scan and Chat model menus: each model's source as its logo (in the list and in the closed box), and a
+  // filter by source above the menu. The source is in the name: a Hugging Face download starts with hf.co/, an
+  // Ollama model has a tag after a colon, and an added (Foundry) model's name has no colon (app.py remote_choices).
+  const SOURCES = [['foundry', 'Foundry'], ['ollama', 'Ollama'], ['hf', 'Hugging Face']];
+  const FILTER_KEY = 'llm-scanner-model-filter';
+  const sourceOf = (name) => {
+    const n = (name || '').trim();
+    if (!n) return '';
+    return n.startsWith('hf.co/') ? 'hf' : n.includes(':') ? 'ollama' : 'foundry';
+  };
+  const mark = (src) => {
+    const m = document.createElement('span');
+    m.className = `src-mark ${src}`;
+    m.setAttribute('aria-hidden', 'true');
+    return m;
+  };
+  const savedFilters = () => { try { return JSON.parse(localStorage.getItem(FILTER_KEY)) || {}; } catch (e) { return {}; } };
+  const setFilter = (block, src) => {
+    block.dataset.filter = src;
+    block.querySelectorAll('.src-filter button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.src === src)));
+    localStorage.setItem(FILTER_KEY, JSON.stringify({...savedFilters(), [block.id]: src}));
+  };
+  const markModelMenus = () => {
+    ['scan-model-dd', 'chat-model-dd'].forEach((id) => {
+      const block = document.getElementById(id);
+      if (!block) return;
+      block.classList.add('model-dd');
+      const items = [...block.querySelectorAll('.options .item')];
+      items.forEach((li) => {
+        const name = (li.getAttribute('aria-label') || '').split(/ {2,}/)[0];
+        const src = sourceOf(name);
+        if (li.dataset.src === src && li.querySelector('.src-mark')) return;
+        li.dataset.src = src;
+        li.querySelectorAll('.src-mark').forEach((m) => m.remove());
+        if (!src) return;
+        const left = li.querySelector('.opt-left');
+        if (left) left.prepend(mark(src));
+        else li.insertBefore(mark(src), (li.querySelector('.inner-item') || {}).nextSibling || li.firstChild);
+      });
+      const wrap = block.querySelector('.secondary-wrap'), input = wrap && wrap.querySelector('input');
+      if (input) {
+        const src = sourceOf(input.value.split(/ {2,}/)[0]);
+        const shown = wrap.querySelector(':scope > .src-mark');
+        if (!shown || !shown.classList.contains(src)) {
+          if (shown) shown.remove();
+          if (src && document.activeElement !== input) wrap.prepend(mark(src));
+        }
+        if (document.activeElement === input && shown) shown.remove();  // (typing filters: plain text then)
+      }
+      // the open menu starts with a filter by source, when it lists more than one (the list and the filter exist
+      // only while the menu is open; the choice is kept in this browser)
+      const list = block.querySelector('.options');
+      const have = [...new Set(items.map((li) => li.dataset.src).filter(Boolean))];
+      if (!list || list.querySelector('.src-filter') || have.length < 2) {
+        if (list && have.length < 2) delete block.dataset.filter;
+        return;
+      }
+      const bar = document.createElement('div');
+      bar.className = 'src-filter';
+      bar.setAttribute('role', 'group');
+      bar.setAttribute('aria-label', 'Show models from');
+      const shown = ['all', ...SOURCES.map(([s]) => s).filter((s) => have.includes(s))];
+      shown.forEach((s) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.dataset.src = s;
+        if (s === 'all') b.textContent = 'All';
+        else {
+          const label = SOURCES.find(([k]) => k === s)[1];
+          b.append(mark(s), label);
+        }
+        b.addEventListener('mousedown', (e) => e.preventDefault());  // (the box keeps focus: the menu stays open)
+        b.addEventListener('click', () => setFilter(block, s));
+        bar.appendChild(b);
+      });
+      list.appendChild(bar);
+      const saved = savedFilters()[block.id];
+      setFilter(block, shown.includes(saved) ? saved : 'all');
+    });
+  };
+  new MutationObserver(markModelMenus).observe(document.body, {subtree: true, childList: true});
+  document.addEventListener('focusin', markModelMenus);
+  document.addEventListener('focusout', () => setTimeout(markModelMenus, 0));
+  setInterval(markModelMenus, 1000);  // (a value set by the server changes the box without a DOM change)
+  markModelMenus();
   // Reports: the box ticks a report (for Select all / Delete); clicking its name shows that report without ticking
   // it. The report being shown is highlighted, and stays highlighted when the list is redrawn.
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
@@ -1174,6 +1260,26 @@
   document.addEventListener('keyup', (e) => {
     if (hold && (e.key === ' ' || e.key === 'Enter')) stopHold();
   });
+  // The judge panel's info icon: a click keeps the judge's prompt open until a click elsewhere or Escape.
+  document.addEventListener('click', (e) => {
+    const dot = e.target.closest && e.target.closest('.judge-prompt .info-dot');
+    document.querySelectorAll('.judge-prompt.pinned').forEach((el) => {
+      if (!dot || !el.contains(dot)) { el.classList.remove('pinned'); el.querySelector('.info-dot').setAttribute('aria-expanded', 'false'); }
+    });
+    if (!dot || (e.target.closest('.judge-prompt-box'))) return;
+    const wrap = dot.closest('.judge-prompt'), on = !wrap.classList.contains('pinned');
+    wrap.classList.toggle('pinned', on);
+    dot.setAttribute('aria-expanded', String(on));
+    if (!on) dot.blur();  // (focus would keep it shown)
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    document.querySelectorAll('.judge-prompt.pinned, .judge-prompt:focus-within').forEach((el) => {
+      el.classList.remove('pinned'); el.querySelector('.info-dot').setAttribute('aria-expanded', 'false');
+      if (el.contains(document.activeElement)) document.activeElement.blur();
+    });
+  });
+
   // A note saying what was added (Add a model) clears itself after 15 seconds: it dissolves, then its space closes
   // at an easy pace so what is below glides up. The pointer over it holds it; an error stays until the next try.
   const FADE_AFTER = 15000;

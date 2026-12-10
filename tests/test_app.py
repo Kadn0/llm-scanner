@@ -3259,6 +3259,16 @@ class ExternalServices(TempDataTest):
         self.assertIn("gpt-5.4-mini at res.services.ai.azure.com", app.remote_targets(),
                       "the same model on another resource is another model")
 
+    def test_an_added_models_name_never_has_a_colon(self):
+        """The model menus tell an Ollama model (name:tag) from an added one by the colon (static/app.js)."""
+        self.foundry(deployed=("llama3:8b", "gpt-5.4-mini"))
+        *_, note, _ = app.add_external("", "https://res.services.ai.azure.com/openai/v1", "llama3:8b", "k")
+        self.assertIn("Added llama3-8b", note)
+        self.assertEqual(app.remote_target("llama3-8b")["model"], "llama3:8b", "the model name itself is kept")
+        *_, note, _ = app.add_external("my:model", "https://res.services.ai.azure.com/openai/v1", "gpt-5.4-mini", "k")
+        self.assertIn("without a colon", note)
+        self.assertEqual(app.remote_choices(), [("llama3-8b", "remote:llama3-8b")], "the name alone, no address")
+
     def test_duplicates_saved_by_an_older_version_are_removed(self):
         app._write_remote_targets({
             "gpt-5.4-mini": {"url": "https://res.openai.azure.com/openai/v1", "model": "gpt-5.4-mini", "api_key": "",
@@ -3542,7 +3552,7 @@ class ExternalServices(TempDataTest):
         self.assertIn("Added My API. Connected", note)
         self.assertNotIn("sk-secret-1234567890", json.dumps([str(o) for o in out]),
                          "the key never goes back to the page")
-        self.assertIn(("My API   (Foundry: gpt-x at api.example.com)", "remote:My API"), app.scan_model_choices()[0])
+        self.assertIn(("My API", "remote:My API"), app.scan_model_choices()[0])
         saved = json.loads(app.SETTINGS_FILE.read_text())["remote_targets"]["My API"]
         self.assertEqual((saved["url"], saved["api_key"]), ("https://api.example.com/v1", "sk-secret-1234567890"))
         self.assertEqual(app.SETTINGS_FILE.stat().st_mode & 0o777, 0o600)
@@ -3583,7 +3593,7 @@ class ExternalServices(TempDataTest):
         saved = app.remote_target("Mine")
         self.assertEqual((saved["url"], saved["model"], saved["api_key"]), ("https://api.example.com/v1", "gpt-x",
                                                                             "sk-secret-1234567890"))
-        self.assertIn(("Mine   (Foundry: gpt-x at api.example.com)", "remote:Mine"), app.scan_model_choices()[0])
+        self.assertIn(("Mine", "remote:Mine"), app.scan_model_choices()[0])
         self.assertIn("Give the model a name", app.add_external("", "https://x/v1", "", "")[4])
 
     def test_external_models_are_listed_after_the_installed_ones_and_removed_alone(self):
@@ -3605,7 +3615,7 @@ class ExternalServices(TempDataTest):
         with mock.patch.object(app, "list_models", return_value=[{"name": "m"}]), \
                 mock.patch.object(app, "load_problem", return_value=""):
             choices, first = app.scan_model_choices()
-        self.assertEqual(choices, [("m", "m"), ("Svc   (Foundry: gpt-x at api.example.com)", "remote:Svc")])
+        self.assertEqual(choices, [("m", "m"), ("Svc", "remote:Svc")])
         self.assertEqual(first, "m")
         with mock.patch.object(app, "list_models", return_value=[]):
             self.assertEqual(app.scan_model_choices()[1], "remote:Svc", "without Ollama models, a service is chosen")
@@ -3963,6 +3973,16 @@ class JudgeReview(TempDataTest):
                          else {"error": {"message": "bad key"}}, status=status)
         r.is_redirect = r.is_permanent_redirect = False
         return r
+
+    def test_the_judge_panel_shows_the_judges_prompt(self):
+        tip = app.judge_prompt_html()
+        skill, version = app.judge.load_skill()
+        self.assertIn(f"rubric version {version}", tip)
+        self.assertIn('aria-label="Show the judge\'s prompt"', tip)
+        first = skill.split("\n\n")[1]  # (a paragraph wrapped over lines in judge_skill.md)
+        self.assertIn("\n", first)
+        self.assertIn(html.escape(" ".join(x.strip() for x in first.splitlines())), tip, "joined into one paragraph")
+        self.assertIn(f"up to {app.judge.BATCH} responses", tip)
 
     def test_judge_is_entered_once_on_the_reports_card(self):
         self.assertIn("No judge set yet", app.judge_setting_note())

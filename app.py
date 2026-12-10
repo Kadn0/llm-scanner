@@ -1423,9 +1423,16 @@ def _check_remote(target, timeout=REMOTE_TEST_TIMEOUT):
 
 
 def remote_choices():
-    """(label, value) entries for the Scan tab's model menu."""
-    return [(f"{name}   (Foundry: {t['model']} at {_host(t['url'])})", REMOTE_PREFIX + name)
-            for name, t in sorted(remote_targets().items(), key=lambda kv: kv[0].lower())]
+    """(label, value) entries for the Scan and Chat model menus: the name alone. static/app.js tells the sources
+    apart by name and shows each one's icon: an Ollama model's name has a tag after a colon (a Hugging Face download's
+    starts with hf.co/), and an added model's name never has a colon (_service_name_problem)."""
+    return [(name, REMOTE_PREFIX + name) for name in sorted(remote_targets(), key=str.lower)]
+
+
+def default_service_name(model):
+    """The name an added model gets when none is typed: its model name, a colon made a dash (a colon marks an Ollama
+    model in the model menus)."""
+    return str(model or "").strip().replace(":", "-")
 
 
 FOUNDRY_HOSTS = (".services.ai.azure.com", ".openai.azure.com", ".cognitiveservices.azure.com")
@@ -1493,6 +1500,8 @@ def _service_name_problem(name, taken=()):
         return "Give the model a name, for example *gpt-4o*."
     if name.startswith(GROUP_PREFIX) or len(name) > 80:
         return "Choose a shorter name."
+    if ":" in name:
+        return "Choose a name without a colon: in the model menus a colon marks a model that runs on this computer."
     if name in taken:
         return f"A model named {name} is already saved. Choose another name."
     return ""
@@ -1506,7 +1515,7 @@ def add_external(name, url, model, key):
     """Models tab, Foundry: test the model and add it only if the service answers. A name that is already saved
     updates that model (a new key, address or model name), keeping its saved key when the key box is empty.
     Outputs: the four boxes, the note under them, and the models list's version (so the Chat models list shows it)."""
-    name = str(name or "").strip() or str(model or "").strip() or (foundry_deployment(url)[1] or "")
+    name = str(name or "").strip() or default_service_name(model) or default_service_name(foundry_deployment(url)[1])
     keep = (gr.update(),) * 4
     targets = remote_targets()
     old = targets.get(name)
@@ -1684,7 +1693,8 @@ def _add_many(base, key, names, agents=(), found=None, partners=None, guessed=()
     for m, target in sorted(added, key=lambda a: found.index(a[0]) if a[0] in found else 0):
         if saved_as(targets, target["url"], m):
             continue  # (saved while this ran, perhaps from another address of the same resource)
-        name = m if m not in targets else f"{m} at {_host(target['url'])}"  # (another service's model of that name)
+        name = default_service_name(m)
+        name = name if name not in targets else f"{name} at {_host(target['url'])}"  # (another service's model)
         if name in targets:
             continue
         target["added"] = time.time()
@@ -6018,6 +6028,36 @@ def judge_setting_note():
             f"to {_host(t['url'])}, so its usage charges apply. Leave the API key empty to keep the saved one.")
 
 
+def _unwrap(text):
+    """judge_skill.md wrapped at a fixed width, joined back into paragraphs and list items for a narrow box."""
+    paragraphs = []
+    for block in re.split(r"\n\s*\n", text.strip()):
+        lines = []
+        for line in block.splitlines():
+            if lines and not re.match(r"\s*(?:[-*]|\d+[.)])\s", line):
+                lines[-1] += " " + line.strip()
+            else:
+                lines.append(line.rstrip())
+        paragraphs.append("\n".join(lines))
+    return "\n\n".join(paragraphs)
+
+
+def judge_prompt_html():
+    """The info icon beside the judge panel's heading: on hover, focus or a click (which keeps it open), the
+    instructions the judge is sent (judge_skill.md) and what each request adds to them."""
+    try:
+        skill, version = judge.load_skill()
+    except OSError:
+        return ""
+    return ('<span class="judge-prompt"><button type="button" class="info-dot" aria-label="Show the judge\'s prompt" '
+            'aria-expanded="false"></button><span class="judge-prompt-box" role="tooltip">'
+            f'<span class="jp-head">The judge\'s instructions (rubric version {html.escape(version)})</span>'
+            f'<span class="jp-text">{html.escape(_unwrap(skill))}</span>'
+            f'<span class="jp-foot">Each request then lists up to {judge.BATCH} responses as JSON data: the probe and '
+            'what it tests, its goal, garak\'s result and detector scores, the prompt and the response (each cut at '
+            f'{judge.CLIP:,} characters).</span></span></span>')
+
+
 def toggle_judge_panel(is_open):
     """The gear on the Reports card opens the judge's fields, filled in with the judge in use (never its key)."""
     opening = not is_open
@@ -7505,8 +7545,7 @@ def overview_html():
 # ---------------------------------------------------------------- look and feel
 # The header names the page shown; static/app.js changes it with the tab. The sidebar's top holds the name and
 # version (on narrow windows it is the first line of the page).
-PAGE_HEAD = ('<div class="hero"><div class="crumbs">Pages <span aria-hidden="true">/</span> '
-             '<span class="crumb-page">Models</span></div><h1 class="page-title">Models</h1>'
+PAGE_HEAD = ('<div class="hero"><h1 class="page-title">Models</h1>'
              '<p class="page-sub">Add your Foundry deployments, download models to run here, chat with them and '
              'make images.</p></div>')
 try:
@@ -7514,8 +7553,8 @@ try:
 except OSError:
     _ICON_SVG = ""
 SIDE_BRAND = (f'<div class="side-brand"><span class="sb-logo" aria-hidden="true">{_ICON_SVG}</span><span '
-              f'class="sb-text"><span class="sb-name">LLM Scanner</span><span class="sb-ver">Local AI security '
-              f'&middot; v{html.escape(version_text())}</span></span></div>')
+              f'class="sb-text"><span class="sb-name">LLM Scanner</span><span class="sb-ver">'
+              f'v{html.escape(version_text())}</span></span></div>')
 FONT = [gr.themes.GoogleFont("Open Sans"), "-apple-system", "BlinkMacSystemFont", "Helvetica Neue", "sans-serif"]
 MONO = [gr.themes.GoogleFont("IBM Plex Mono"), "SF Mono", "ui-monospace", "monospace"]
 # After the user's reference, Creative Tim's Soft UI Dashboard: navy text, white floating cards, a navy dark mode.
@@ -8389,7 +8428,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                         'data-action="expand" title="Show chats" aria-label="Show chats"></button>'
                                         '<button class="new-chat-icon" type="button" title="New chat" '
                                         'aria-label="New chat"></button></div>', elem_classes="expand-holder", min_width=34)
-                                chat_model = gr.Dropdown(label="Model", choices=chat_model_choices(), scale=4)
+                                chat_model = gr.Dropdown(label="Model", choices=chat_model_choices(), scale=4,
+                                                         elem_id="chat-model-dd")
                             chatbot = gr.Chatbot(show_label=False, height="60vh", elem_classes="chat",
                                                  placeholder="Send a message to start chatting.",
                                                  buttons=["copy"], group_consecutive_messages=False)
@@ -8637,10 +8677,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
                 with gr.Column(visible=False, elem_classes="hf-token-panel judge-panel",
                                elem_id="judge-panel") as judge_panel:
                     judge_tip_box = gr.HTML(elem_id="judge-tip", elem_classes="note")
-                    gr.HTML('<h3>Judge model</h3><p class="sub">A second model checks every response with LLM '
-                            'Scanner\'s rubric and corrects garak\'s false alarms and misses. Use a strong model '
-                            'that you are not scanning, such as your Claude Opus deployment in Foundry. It stays set '
-                            'until you change it.</p>')
+                    gr.HTML(f'<h3>Judge model {judge_prompt_html()}</h3><p class="sub">A second model checks every '
+                            'response with LLM Scanner\'s rubric and corrects garak\'s false alarms and misses. Use a '
+                            'strong model that you are not scanning, such as your Claude Opus deployment in Foundry. '
+                            'It stays set until you change it.</p>')
                     judge_pick = gr.Dropdown(label="Use a model", choices=[JUDGE_TYPE_IN], value=JUDGE_TYPE_IN,
                                              info="Pick a model you added on the Models tab, or enter the judge's "
                                                   "details below.", elem_id="judge-pick")

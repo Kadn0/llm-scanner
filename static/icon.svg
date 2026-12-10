@@ -6,9 +6,13 @@
     </linearGradient>
   </defs>
   <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#tile)"/>
-  <path d="M128 40 L194 64 V120 C194 164 166 198 128 216 C90 198 62 164 62 120 V64 Z" fill="#ffffff"/>
-  <path d="M96 98 H160 A12 12 0 0 1 172 110 V142 A12 12 0 0 1 160 154 H118 L100 168 V154 H96 A12 12 0 0 1 84 142 V110 A12 12 0 0 1 96 98 Z" fill="#40679c"/>
-  <circle cx="108" cy="126" r="7" fill="#ffffff"/>
-  <circle cx="128" cy="126" r="7" fill="#ffffff"/>
-  <circle cx="148" cy="126" r="7" fill="#ffffff"/>
+  <path d="M128 36 L196 61 V118 C196 164 167 199 128 218 C89 199 60 164 60 118 V61 Z" fill="#ffffff"/>
+  <g fill="none" stroke="#40679c" stroke-width="11" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M92 104 V88 H108"/>
+    <path d="M148 88 H164 V104"/>
+    <path d="M92 140 V156 H108"/>
+    <path d="M148 156 H164 V140"/>
+  </g>
+  <circle cx="128" cy="122" r="17" fill="#40679c"/>
+  <path d="M78 122 H178" stroke="#40679c" stroke-width="6" stroke-linecap="round" opacity=".55"/>
 </svg>
