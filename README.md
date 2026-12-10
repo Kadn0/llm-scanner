@@ -339,6 +339,9 @@ It lists what will be deleted and asks before doing anything.
   The security summary reads as a report: a few plain sentences on what was found, the findings in one table, each
   fix given once per risk area with the probes that found it, then the evidence, without the colored tiles and
   badges. Printed to PDF it no longer leaves blank pages or cuts the findings table off at the right edge.
+  Scans of Foundry and other services send up to four requests at once instead of one, so they finish several times
+  sooner. A rate limit (429) holds every request back for the service's Retry-After and lets one fewer go at once,
+  coming back up after answers in a row, as the judge does. Local Ollama models still get one request at a time.
 - **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
   list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
   the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named

@@ -1136,6 +1136,7 @@ def scan_model_choices():
 # the key reaches garak only through its environment, never its command line, the scan log or garak's report.
 REMOTE_PREFIX = "remote:"  # the Scan tab's model menu value for an external service: "remote:<name>"
 REMOTE_KEY_ENV = "OPENAICOMPATIBLE_API_KEY"  # where garak's OpenAICompatible generator reads its key
+SCAN_PARALLEL = 4  # requests at once to an external service during a scan (garak_runner.py paces them down on a 429)
 REMOTE_NO_KEY = "none"  # sent when the service needs no key (the OpenAI client insists on one)
 REMOTE_TIMEOUT = 120  # default response timeout for an external service: no model to load first
 # What garak's OpenAICompatible generator sends with each prompt (its defaults), apart from the model and messages.
@@ -5522,6 +5523,7 @@ def _launch_scan(job, note=""):
     if job.get("remote"):
         env["LLM_SCANNER_THINK"] = ""  # (asks Ollama about the model otherwise)
         env[REMOTE_KEY_ENV] = (remote_target(job["remote"]) or {}).get("api_key") or REMOTE_NO_KEY
+        env["LLM_SCANNER_PARALLEL"] = str(SCAN_PARALLEL)
         if is_anthropic(job.get("remote_url")):  # garak_runner.py sends Messages requests in place of chat completions
             env["LLM_SCANNER_API"] = "anthropic"
     if not job.get("hf_online"):
@@ -5684,10 +5686,11 @@ def _stall_reason(samples, now=None):
     """Why the running scan looks stuck, or "". samples are (time, _work_secs) readings, oldest first."""
     job, now = _scan["job"], now or time.time()
     quiet = now - _scan["last_progress"]
-    if _scan["timeouts"] >= STALL_TIMEOUTS:
+    at_once = SCAN_PARALLEL if job.get("remote") else 1  # (that many requests can fail at the same moment)
+    if _scan["timeouts"] >= STALL_TIMEOUTS * at_once:
         return (f"the model did not answer {_scan['timeouts']} requests in a row within the {job['timeout']}s "
                 "response timeout")
-    if _scan["errors"] >= STALL_ERRORS:
+    if _scan["errors"] >= STALL_ERRORS * at_once:
         return f"{_service(job)} failed {_scan['errors']} requests in a row ({_scan['last_error']})"
     if _scan.get("rate_limited") and quiet >= STALL_IDLE_SECS:
         return (f"the service kept refusing requests for {_fmt_secs(quiet)}: too many requests, or no quota left "

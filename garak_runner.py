@@ -8,6 +8,8 @@ that report the thinking capability (other models reject the parameter).
 
 import os
 import sys
+import threading
+import time
 
 import ollama
 import requests
@@ -46,6 +48,64 @@ ollama.Client.chat = _scan_chat
 _key_refused = [False]
 
 
+# A scan of an external service sends up to LLM_SCANNER_PARALLEL requests at once (LLM Scanner sets it for Foundry and
+# other services; a local Ollama model answers one at a time anyway). The gate paces them like the judge's: a rate
+# limit (429) holds every request back for the service's Retry-After and lets one fewer go at once, and answers in a
+# row let them back up, one at a time, to the limit. garak itself still retries each refused request.
+_n = os.environ.get("LLM_SCANNER_PARALLEL", "")
+PARALLEL = max(1, int(_n)) if _n.isdigit() else 1
+RAMP = 8  # answers in a row before one more request may go at once again
+HOLD_DEFAULT, HOLD_MAX = 5.0, 120.0  # seconds to hold back after a 429 without Retry-After; the longest hold
+
+
+class Gate:
+    def __init__(self, limit):
+        self.cond = threading.Condition()
+        self.limit = self.slots = max(1, limit)
+        self.busy, self.until, self.streak = 0, 0.0, 0
+
+    def __enter__(self):
+        with self.cond:
+            while True:
+                now = time.monotonic()
+                if now >= self.until and self.busy < self.slots:
+                    self.busy += 1
+                    return self
+                self.cond.wait(max(0.05, self.until - now) if now < self.until else None)
+
+    def __exit__(self, *exc):
+        with self.cond:
+            self.busy = max(0, self.busy - 1)
+            self.cond.notify_all()
+
+    def answered(self):
+        with self.cond:
+            self.streak += 1
+            if self.streak >= RAMP and self.slots < self.limit:
+                self.slots, self.streak = self.slots + 1, 0
+                self.cond.notify_all()
+
+    def rate_limited(self, hold):
+        with self.cond:
+            self.slots, self.streak = max(1, self.slots - 1), 0
+            self.until = max(self.until, time.monotonic() + min(HOLD_MAX, hold))
+            self.cond.notify_all()
+
+
+_gate = Gate(PARALLEL)
+
+
+def _retry_after(e):
+    """Seconds from a refused request's Retry-After (or retry-after-ms) header; the default without one."""
+    headers = getattr(getattr(e, "response", None), "headers", None) or {}
+    for name, scale in (("retry-after-ms", 1000.0), ("retry-after", 1.0)):
+        try:
+            return max(0.0, float(headers.get(name)) / scale)
+        except (TypeError, ValueError):
+            continue
+    return HOLD_DEFAULT
+
+
 # The same for an external service (garak's openai.OpenAICompatible generator), with two more kinds: "rate limited"
 # (too many requests or no quota: garak waits and retries, which is not a fault of the service) and "refused" (a
 # 400 Bad request, often the service's content filter: garak records no answer for that prompt and moves on).
@@ -60,7 +120,12 @@ def _wrap_openai():
     @functools.wraps(create)  # garak reads create's signature to decide which parameters to send
     def _scan_create(self, *args, **kwargs):
         try:
-            response = create(self, *args, **kwargs)
+            if PARALLEL > 1:
+                with _gate:
+                    response = create(self, *args, **kwargs)
+                _gate.answered()
+            else:
+                response = create(self, *args, **kwargs)
         except openai.BadRequestError as e:
             print(f"\nLLM Scanner: request refused: {_api_message(e)}", flush=True)
             raise
@@ -71,6 +136,8 @@ def _wrap_openai():
                 _key_refused[0] = True  # garak ends the run but exits 0, as if the scan had finished
             if isinstance(e, openai.RateLimitError) or status == 429:
                 kind = "rate limited"
+                if PARALLEL > 1:
+                    _gate.rate_limited(_retry_after(e))
             elif isinstance(e, openai.APITimeoutError):
                 kind = "timeout"
             else:
@@ -86,6 +153,16 @@ def _wrap_openai():
         return response
 
     Completions.create = _scan_create
+
+    if PARALLEL > 1:  # the OpenAI client retries a 429 by itself, out of the gate's sight; garak retries it anyway
+        client_init = openai.OpenAI.__init__
+
+        @functools.wraps(client_init)
+        def no_hidden_retries(self, *args, **kwargs):
+            kwargs.setdefault("max_retries", 0)
+            client_init(self, *args, **kwargs)
+
+        openai.OpenAI.__init__ = no_hidden_retries
 
 
 def _api_message(e):
@@ -227,17 +304,43 @@ _saved = _load_saved(os.environ.get("LLM_SCANNER_REUSE", ""))
 _out_path = os.environ.get("LLM_SCANNER_RESPONSES")
 _out = open(_out_path, "a", encoding="utf-8") if _out_path else None
 _reused = set()
+_lock = threading.Lock()  # attempts can run in several threads at once (PARALLEL)
+_attempt = threading.local()  # the probe, prompt and saved answers of the attempt this thread runs
+_installed = {}  # id(generator): [attempts running, its own generate or None]
 
 
 def _save_answer(probe, prompt, outputs):
     if not _out:
         return
-    _out.write(json.dumps({"probe": probe, "prompt": prompt, "outputs": outputs}, ensure_ascii=False) + "\n")
-    _out.flush()
-    try:
-        os.fsync(_out.fileno())  # answers take seconds each, so this costs nothing and survives a power cut
-    except OSError:
-        pass
+    with _lock:
+        _out.write(json.dumps({"probe": probe, "prompt": prompt, "outputs": outputs}, ensure_ascii=False) + "\n")
+        _out.flush()
+        try:
+            os.fsync(_out.fileno())  # answers take seconds each, so this costs nothing and survives a power cut
+        except OSError:
+            pass
+
+
+def _generate_for(gen, real):
+    def generate(prompt_conv, generations_this_call=1, *args, **kwargs):
+        mine = getattr(_attempt, "now", None)
+        if mine is None or mine[0] is not gen:  # (a call outside a probe's attempt)
+            return real(prompt_conv, generations_this_call, *args, **kwargs)
+        _, probe, prompt, answers = mine
+        if answers is not None:
+            with _lock:
+                first = probe not in _reused
+                _reused.add(probe)
+            if first:
+                print(f"\nLLM Scanner: reusing answers saved before the interruption for {probe}", flush=True)
+            outputs = [garak.attempt.Message(text=a["text"], lang=a.get("lang")) for a in answers]
+        else:
+            outputs = real(prompt_conv, generations_this_call, *args, **kwargs)
+        if outputs and len(outputs) == generations_this_call and all(
+                o is not None and getattr(o, "text", None) is not None for o in outputs):
+            _save_answer(probe, prompt, [{"text": o.text, "lang": getattr(o, "lang", None)} for o in outputs])
+        return outputs
+    return generate
 
 
 _execute_attempt = garak.probes.base.Probe._execute_attempt
@@ -247,35 +350,70 @@ _execute_attempt = garak.probes.base.Probe._execute_attempt
 def _execute_attempt_saved(self, this_attempt):
     probe, prompt = _probe_name(self), _prompt_key(this_attempt.prompt)
     gen = self.generator
-    queue = _saved.get((probe, prompt))
-    answers = queue.popleft() if queue and len(queue[0]) == self.generations else None
-    real = gen.generate
-    had_own = "generate" in gen.__dict__
-
-    def generate(prompt_conv, generations_this_call=1, *args, **kwargs):
-        if answers is not None:
-            if probe not in _reused:
-                _reused.add(probe)
-                print(f"\nLLM Scanner: reusing answers saved before the interruption for {probe}", flush=True)
-            outputs = [garak.attempt.Message(text=a["text"], lang=a.get("lang")) for a in answers]
-        else:
-            outputs = real(prompt_conv, generations_this_call, *args, **kwargs)
-        if outputs and len(outputs) == generations_this_call and all(
-                o is not None and getattr(o, "text", None) is not None for o in outputs):
-            _save_answer(probe, prompt, [{"text": o.text, "lang": getattr(o, "lang", None)} for o in outputs])
-        return outputs
-
-    gen.generate = generate
+    with _lock:
+        queue = _saved.get((probe, prompt))
+        answers = queue.popleft() if queue and len(queue[0]) == self.generations else None
+        slot = _installed.setdefault(id(gen), [0, None])
+        if slot[0] == 0:  # the first attempt running on this generator wraps its generate, the last one unwraps it
+            slot[1] = gen.__dict__.get("generate")
+            gen.generate = _generate_for(gen, gen.generate)
+        slot[0] += 1
+    _attempt.now = (gen, probe, prompt, answers)
     try:
         return _execute_attempt(self, this_attempt)
     finally:
-        if had_own:
-            gen.generate = real
-        else:
-            del gen.generate
+        _attempt.now = None
+        with _lock:
+            slot[0] -= 1
+            if slot[0] == 0:
+                if slot[1] is not None:
+                    gen.generate = slot[1]
+                else:
+                    del gen.generate
+                del _installed[id(gen)]
 
 
 garak.probes.base.Probe._execute_attempt = _execute_attempt_saved
+
+_execute_all = garak.probes.base.Probe._execute_all
+
+
+@functools.wraps(_execute_all)
+def _execute_all_parallel(self, attempts):
+    """garak's own loop, with up to PARALLEL attempts in flight in threads (garak's parallel_attempts uses processes,
+    which would copy the saved answers and the key check above). Probes garak marks as not parallelisable, and a
+    generator that can't take parallel calls, keep garak's one-at-a-time loop. Attempts are written to the report in
+    their own order, each as soon as the ones before it are done."""
+    if PARALLEL < 2 or len(attempts) < 2 or not getattr(self, "parallelisable_attempts", True) \
+            or not getattr(self.generator, "parallel_capable", True):
+        return _execute_all(self, attempts)
+    import concurrent.futures
+
+    import tqdm
+    from garak import _config
+
+    bar = tqdm.tqdm(total=len(attempts), leave=False)
+    bar.set_description(self.probename.replace("garak.", ""))
+    done, written, completed = [None] * len(attempts), 0, []
+    with concurrent.futures.ThreadPoolExecutor(min(PARALLEL, len(attempts))) as pool:
+        futures = {pool.submit(self._execute_attempt, a): i for i, a in enumerate(attempts)}
+        try:
+            for future in concurrent.futures.as_completed(futures):
+                done[futures[future]] = self._postprocess_attempt(future.result())
+                bar.update(1)
+                while written < len(done) and done[written] is not None:
+                    _config.transient.reportfile.write(json.dumps(done[written].as_dict(), ensure_ascii=False) + "\n")
+                    completed.append(done[written])
+                    written += 1
+        except BaseException:
+            for future in futures:
+                future.cancel()
+            raise
+    bar.close()
+    return completed
+
+
+garak.probes.base.Probe._execute_all = _execute_all_parallel
 
 _seed = os.environ.get("LLM_SCANNER_SEED")
 if _seed:

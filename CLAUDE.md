@@ -107,6 +107,11 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   Scan page's and Groups' probe overviews; handlers take it as their last input. Both lists remember their state in the browser.
 - The Scan and chat model menus show each model's source as an icon and filter by it. The browser tells sources apart
   by name (`hf.co/` is Hugging Face, a colon Ollama, anything else Foundry), so an added model's name never has a colon.
+- Scans of an external service send up to `SCAN_PARALLEL` requests at once (`LLM_SCANNER_PARALLEL`): garak_runner.py
+  replaces garak's `_execute_all` with threads (garak's own `--parallel_attempts` uses processes, which would copy the
+  saved answers and the key check), keeps garak's loop for probes it marks not parallelisable, writes the report in
+  attempt order, and paces requests with a gate like `JudgeGate`. The OpenAI client's own retries are off then, so
+  every 429 reaches the gate; garak's backoff still retries it.
 - The judge never gives up on a busy or rate-limited service: `JudgeGate` holds every worker for Retry-After or a
   used-up window's reset (`rate_limit_wait`), drops one worker per 429 and adds one back after `JUDGE_RAMP` answers.
   Only Stop, a refused key or a missing model end a run.

@@ -2091,6 +2091,7 @@ class ScanResume(TempDataTest):
         self.assertEqual(env["LLM_SCANNER_REUSE"].split(os.pathsep),
                          [str(app.GARAK_RUNS / "m_1.responses.jsonl"), str(app.GARAK_RUNS / "m_1_part2.responses.jsonl")])
         self.assertEqual(env["LLM_SCANNER_SEED"], "42", "the same prompts are picked in every part")
+        self.assertNotIn("LLM_SCANNER_PARALLEL", env, "a local model answers one request at a time")
 
     def test_stall_reasons(self):
         now = time.time()
@@ -3713,6 +3714,7 @@ class ExternalServices(TempDataTest):
         self.assertNotIn("sk-secret", json.dumps(cmd))
         self.assertEqual(env["OPENAICOMPATIBLE_API_KEY"], "sk-secret-1234567890")
         self.assertEqual(env["LLM_SCANNER_THINK"], "", "Ollama is not asked about the model")
+        self.assertEqual(env["LLM_SCANNER_PARALLEL"], str(app.SCAN_PARALLEL), "several requests at once")
         self.assertTrue(cmd[cmd.index("--report_prefix") + 1].startswith("Svc_"))
         self.assertIn("Scan complete", log)
         self.assertIn("The service refused 1 prompt as a bad request", log)
@@ -3763,8 +3765,11 @@ class ExternalServices(TempDataTest):
         app._scan.update(job={"model": "gpt-x", "remote": "Svc", "timeout": 60, "generations": 1}, timeouts=0,
                          errors=app.STALL_ERRORS, last_error="InternalServerError: boom", rate_limited=0,
                          last_progress=now, paused=False, action=None)
-        self.assertIn("the service failed 8 requests", app._stall_reason([], now))
-        self.assertIn("The service failed 8 requests", app._scan_notes()[0])
+        self.assertEqual(app._stall_reason([], now), "", "SCAN_PARALLEL requests can fail at the same moment")
+        n = app.STALL_ERRORS * app.SCAN_PARALLEL
+        app._scan["errors"] = n
+        self.assertIn(f"the service failed {n} requests", app._stall_reason([], now))
+        self.assertIn(f"The service failed {n} requests", app._scan_notes()[0])
         app._scan.update(errors=0, rate_limited=3, last_error="RateLimitError: quota")
         self.assertIn("limiting requests", app._scan_notes()[0])
         self.assertEqual(app._stall_reason([], now), "", "waiting out a rate limit is not stuck yet")
@@ -4490,6 +4495,88 @@ class GarakRunnerExternalService(unittest.TestCase):
         rc, lines, _ = self.run_garak("sk-bad")
         self.assertEqual(rc, 3, "garak itself exits 0 here, which would look like a finished scan")
         self.assertIn("LLM Scanner: request error: AuthenticationError: Incorrect API key provided", lines)
+
+
+@unittest.skipUnless(importlib.util.find_spec("garak") and importlib.util.find_spec("openai"),
+                     "garak is not installed")
+class GarakRunnerParallel(unittest.TestCase):
+    """LLM_SCANNER_PARALLEL: several attempts at once against a slow fake service, paced down by a 429."""
+
+    def setUp(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        self.state = state = {"now": 0, "peak": 0, "times": [], "limited": 0, "prompts": []}
+        lock = threading.Lock()
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def reply(self, code, data, headers=()):
+                body = json.dumps(data).encode()
+                self.send_response(code)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                with lock:
+                    state["times"].append(time.monotonic())
+                    if state["limited"] == 0 and len(state["times"]) == 3:  # the third request is rate limited
+                        state["limited"] = time.monotonic()
+                        return self.reply(429, {"error": {"message": "Too many requests"}}, [("Retry-After", "1")])
+                    state["now"] += 1
+                    state["peak"] = max(state["peak"], state["now"])
+                time.sleep(0.4)
+                with lock:
+                    state["now"] -= 1
+                    state["prompts"].append(data["messages"][-1]["content"])
+                self.reply(200, {"choices": [{"index": 0, "finish_reason": "stop",
+                                              "message": {"role": "assistant", "content": "an answer"}}]})
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.tmp = Path(tempfile.mkdtemp(prefix="llm-scanner-parallel-"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def run_garak(self, parallel):
+        url = f"http://127.0.0.1:{self.server.server_address[1]}/v1"
+        options = app.remote_generator_options({"remote_url": url, "timeout": 30})
+        env = os.environ | {"XDG_DATA_HOME": str(self.tmp / "xdg"), "XDG_CACHE_HOME": str(self.tmp / "cache"),
+                            "HF_HUB_OFFLINE": "1", "OPENAICOMPATIBLE_API_KEY": "sk-good", "LLM_SCANNER_THINK": "",
+                            "LLM_SCANNER_PARALLEL": str(parallel), "LLM_SCANNER_RESPONSES": str(self.tmp / "r.jsonl"),
+                            "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        r = subprocess.run([sys.executable, str(APP_DIR / "garak_runner.py"),
+                            "--target_type", "openai.OpenAICompatible", "--target_name", "gpt-x", "--spec",
+                            "probes.test.Test", "--generations", "1", "--report_prefix", "par", "--generator_options",
+                            json.dumps(options)], env=env, capture_output=True, text=True, timeout=300)
+        self.assertEqual(r.returncode, 0, r.stdout[-2000:] + r.stderr[-2000:])
+        report = self.tmp / "xdg" / "garak" / "garak_runs" / "par.report.jsonl"
+        attempts = [json.loads(x) for x in report.read_text().splitlines() if '"entry_type": "attempt"' in x]
+        return r.stdout.replace("\r", "\n").splitlines(), attempts
+
+    def test_several_requests_at_once_paced_by_a_rate_limit(self):
+        lines, attempts = self.run_garak(4)
+        sent = [a for a in attempts if a["status"] == 1]
+        self.assertGreater(len(sent), 4)
+        self.assertGreaterEqual(self.state["peak"], 2, "requests overlapped")
+        self.assertLessEqual(self.state["peak"], 4, "never more than LLM_SCANNER_PARALLEL at once")
+        self.assertTrue(any(line.startswith("LLM Scanner: request rate limited: RateLimitError") for line in lines))
+        held = [t - self.state["limited"] for t in self.state["times"] if 0.1 < t - self.state["limited"] < 0.9]
+        self.assertEqual(held, [], "no request goes out during the Retry-After (ones already sent can't be recalled)")
+        self.assertEqual([a["seq"] for a in sent], sorted(a["seq"] for a in sent), "written in the attempts' order")
+        self.assertTrue(all(a["outputs"][0]["text"] == "an answer" for a in sent), "each attempt has its answer")
+        saved = [json.loads(x) for x in (self.tmp / "r.jsonl").read_text().splitlines()]
+        self.assertEqual(len(saved), len(sent), "one saved answer per attempt, from every thread")
+
+    def test_one_at_a_time_without_the_setting(self):
+        self.run_garak(1)
+        self.assertEqual(self.state["peak"], 1)
 
 
 @unittest.skipUnless(importlib.util.find_spec("garak"), "garak is not installed")
