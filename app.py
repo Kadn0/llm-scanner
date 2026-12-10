@@ -7129,19 +7129,133 @@ def delete_reports(names, confirmed, shown, which, group=""):
     if shown in names or not _known_report(shown):
         shown = None
     listing, select_all, button, selected, shown = report_list_state([], shown, group)
+    try:
+        sync_reports_folder()
+    except OSError as e:
+        print(f"Could not update the reports folder: {e}", flush=True)
     note = note_html(f"Deleted {len(names)} report{'s' if len(names) != 1 else ''} ({files} files).")
     return listing, select_all, button, selected, shown, *show_report(shown, which), note
 
 
+# The reports folder people open: data/reports/<model>/<type>/, one folder per scanned model and in it one per kind
+# of file. The files stay where garak and the app keep them (garak's runs folder: every part of the app, and garak
+# itself, expect them there, in one folder); this folder holds hard links to them, which take no extra space and show
+# each file's latest copy. Where a link can't be made (another disk), a copy is kept up to date instead. Only what
+# this folder's list (.links.json) says the app put there is ever removed: a file of your own placed in it stays.
+REPORTS_DIR = DATA_DIR / "reports"
+REPORT_TYPES = (("Security summary", (".analyst.html", ".findings.csv")),
+                ("Judge review", (".judged.xlsx", ".judged.pdf", ".judged.html", ".judged.csv", ".judged-summary.csv")),
+                ("garak report", (".report.html", ".report.txt")),
+                ("Results tables", (".report.csv", ".hitlog.csv")),
+                ("Raw data", (".report.jsonl", ".hitlog.jsonl")))
+REPORT_SYNC_EVERY = 15  # seconds between checks for new, changed or deleted report files
+_report_sync_lock = threading.Lock()
+
+
+def report_model_folder(prefix):
+    """The model a run's files belong to, as a folder name: run prefixes are <model>_<YYYYmmdd-HHMMSS>[...]."""
+    if prefix.startswith(EXAMPLE_PREFIX):
+        return "Example (sample data)"
+    m = re.match(r"(.+?)_\d{8}-\d{6}", prefix)
+    name = (m[1] if m else prefix.split(BATCH_SEP, 1)[0]).replace("hf.co_", "", 1)
+    return re.sub(r"[^A-Za-z0-9._ -]+", "_", name).strip(". ") or "Other"
+
+
+def organized_report_paths():
+    """{path in the reports folder: the file in garak's runs folder} for every report file."""
+    out = {}
+    if not GARAK_RUNS.is_dir():
+        return out
+    for f in GARAK_RUNS.iterdir():
+        for kind, suffixes in REPORT_TYPES:
+            suffix = next((x for x in suffixes if f.name.endswith(x) and len(f.name) > len(x)), None)
+            if suffix and f.is_file():
+                out[REPORTS_DIR / report_model_folder(f.name[:-len(suffix)]) / kind / f.name] = f
+                break
+    return out
+
+
+def _same_file(link, src):
+    try:
+        a, b = link.stat(), src.stat()
+    except OSError:
+        return False
+    return a.st_ino == b.st_ino and a.st_dev == b.st_dev or (  # the link, or a copy that is still current
+        a.st_size == b.st_size and a.st_mtime_ns == b.st_mtime_ns)  # (shutil.copy2 keeps the time exactly)
+
+
+def sync_reports_folder():
+    """Bring data/reports up to date with garak's runs folder: link new and rewritten files (the app rewrites some
+    files whole, which leaves an old link on the old copy), and remove what it put there for files that are gone.
+    Returns how many files it holds."""
+    with _report_sync_lock:
+        manifest = REPORTS_DIR / ".links.json"
+        try:
+            made = set(json.loads(manifest.read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            made = set()
+        wanted = organized_report_paths()
+        for link, src in wanted.items():
+            if _same_file(link, src):
+                made.add(str(link.relative_to(REPORTS_DIR)))
+                continue
+            if link.exists() and str(link.relative_to(REPORTS_DIR)) not in made:
+                continue  # a file of the same name that the app didn't put there: never overwritten
+            link.parent.mkdir(parents=True, exist_ok=True)
+            tmp = link.with_name(f".{link.name}.tmp")
+            try:
+                tmp.unlink(missing_ok=True)
+                try:
+                    os.link(src, tmp)
+                except OSError:  # another disk, or a file system without hard links
+                    shutil.copy2(src, tmp)
+                os.replace(tmp, link)
+                made.add(str(link.relative_to(REPORTS_DIR)))
+            except OSError as e:
+                tmp.unlink(missing_ok=True)
+                print(f"Could not put {src.name} in the reports folder: {e}", flush=True)
+        keep = {str(link.relative_to(REPORTS_DIR)) for link in wanted}
+        for rel in sorted(made - keep):
+            path = REPORTS_DIR / rel
+            path.unlink(missing_ok=True)
+            made.discard(rel)
+            for folder in (path.parent, path.parent.parent):  # a type folder, then the model's, once empty
+                try:
+                    folder.rmdir()
+                except OSError:
+                    break
+        if made or manifest.exists():
+            REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = manifest.with_name(".links.json.tmp")
+            tmp.write_text(json.dumps(sorted(made)), encoding="utf-8")
+            os.replace(tmp, manifest)
+        return len(made)
+
+
+def keep_reports_folder_synced():
+    while True:
+        try:
+            sync_reports_folder()
+        except OSError as e:  # a full disk or a folder made read-only: try again later
+            print(f"Could not update the reports folder: {e}", flush=True)
+        time.sleep(REPORT_SYNC_EVERY)
+
+
 def open_reports_folder():
-    """Open garak's runs folder in the file manager, to attach report files to an email or a ticket."""
-    GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+    """Open the reports folder (one folder per model, then per kind of file) in the file manager, to attach report
+    files to an email or a ticket."""
+    try:
+        sync_reports_folder()
+    except OSError as e:
+        return note_html(f"Could not update the reports folder: {e}", "error")
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     opener = shutil.which("xdg-open") or shutil.which("open")
     if not opener:
-        return note_html(f"The reports are in {GARAK_RUNS}.")
-    subprocess.Popen([opener, str(GARAK_RUNS)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        return note_html(f"The reports are in {REPORTS_DIR}, one folder per model and in it one per kind of report.")
+    subprocess.Popen([opener, str(REPORTS_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
-    return note_html(f"Opened {GARAK_RUNS} in the file manager.")
+    return note_html(f"Opened {REPORTS_DIR} in the file manager: one folder per model, and in it one per kind of "
+                     "report.")
 
 
 def open_report(name):
@@ -8911,6 +9025,7 @@ if __name__ == "__main__":
             print(f"Could not restore PyRIT's settings: {e}", flush=True)
         threading.Thread(target=check_updates, daemon=True).start()  # once at startup; after that, on request
         threading.Thread(target=keep_awake_watch, daemon=True).start()
+        threading.Thread(target=keep_reports_folder_synced, daemon=True).start()
     ui.queue().launch(server_name="127.0.0.1", server_port=app_port(),
                       inbrowser="--no-browser" not in sys.argv, allowed_paths=[str(GARAK_RUNS), str(ATTACH_DIR), str(IMAGES_DIR)],
                       theme=THEME, css=CSS, footer_links=[], js=APP_JS,

@@ -56,8 +56,14 @@ also gets its own results table (CSV): the Results table download under Raw data
 An example report, made from sample data and marked as such, is in the Reports list until you delete it. The
 icons in the Reports card's top-right corner are Download all results, which saves one zip of the shown report's
 files (the security summary, the CSVs, the judge review as Excel and PDF, garak's own report and the raw data, and
-for a probe-by-probe run each probe's CSV in a probes folder), Open folder, which shows the report files, and the
+for a probe-by-probe run each probe's CSV in a probes folder), Open folder, which opens the reports folder, and the
 judge's settings. Select all is the top row of the list.
+
+The reports folder (`data/reports`) has one folder per scanned model, and in each one per kind of report: Security
+summary, Judge review, garak report, Results tables and Raw data. Its files are hard links to the ones garak and the
+app keep in garak's runs folder, so they take no extra space and always show the latest copy (on another disk, copies
+kept up to date). It is brought up to date every few seconds, and when you open it. Deleting a report in the app
+removes its files there too; a file of your own put in the folder is left alone.
 
 ### Judge review
 
@@ -310,7 +316,8 @@ It lists what will be deleted and asks before doing anything.
   answer in time is reported and left out instead of holding up the rest. A prompt the scanned service refused (usually Foundry's content filter)
   has no answer and now counts as safe without asking the judge; it used to come back unclear. The judge's rubric
   (version 2) judges answers cut short by the scan's length limit on what they already say, and judging again only
-  re-asks the earlier unclear ones.
+  re-asks the earlier unclear ones. Open folder opens a reports folder sorted by model, then by kind of report
+  (security summary, judge review, garak report, results tables, raw data).
 - **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
   list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
   the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named

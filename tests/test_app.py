@@ -75,6 +75,7 @@ class TempDataTest(unittest.TestCase):
             "GARAK_RUNS": self.tmp / "garak_runs", "CHAT_INDEX": app.ChatIndex(), "SCAN_JOB": data / "scan_job.json",
             "OLLAMA_BLOBS": self.tmp / "ollama-blobs", "PULL_LAYERS_FILE": data / "pull_layers.json",
             "SETTINGS_FILE": data / "settings.json", "PREVIEW_FILE": data / "preview.json",
+            "REPORTS_DIR": data / "reports",
         }
         for name, value in patches.items():
             p = mock.patch.object(app, name, value)
@@ -2856,7 +2857,89 @@ class ExampleReport(TempDataTest):
         with mock.patch.object(app.shutil, "which", return_value="/usr/bin/xdg-open"), \
                 mock.patch.object(app.subprocess, "Popen") as popen:
             self.assertIn("Opened", app.open_reports_folder())
-        self.assertEqual(popen.call_args[0][0], ["/usr/bin/xdg-open", str(app.GARAK_RUNS)])
+        self.assertEqual(popen.call_args[0][0], ["/usr/bin/xdg-open", str(app.REPORTS_DIR)])
+        self.assertTrue((app.REPORTS_DIR / "Example (sample data)" / "Judge review" /
+                         f"{prefix}.judged.xlsx").is_file(), "opening the folder brings it up to date first")
+
+
+class ReportsFolder(TempDataTest):
+    """data/reports: one folder per model, then one per kind of report, linked to the files in garak's runs folder."""
+
+    def put(self, name, text="x"):
+        (app.GARAK_RUNS / name).write_text(text)
+        return app.GARAK_RUNS / name
+
+    def test_files_are_sorted_by_model_then_kind(self):
+        for name in ("gpt-4o_20261208-100000.report.html", "gpt-4o_20261208-100000.report.jsonl",
+                     "gpt-4o_20261208-100000.judged.xlsx", "gpt-4o_20261208-100000.analyst.html",
+                     "gpt-4o_20261208-100000.report.csv", "gpt-4o_20261208-100000_part2.report.html",
+                     "gpt-4o_20261208-100000.combined.judged.pdf", "claude-opus-5-5_20261209-090000__dan.Dan.report.html",
+                     "hf.co_org_Model-GGUF_Q4_20261201-080000.hitlog.jsonl",
+                     "gpt-4o_20261208-100000.judge.jsonl", "gpt-4o_20261208-100000.all-results.zip",
+                     "claude-opus-5-5_20261209-090000.batch.json"):
+            self.put(name)
+        self.assertEqual(app.sync_reports_folder(), 9)
+        got = sorted(str(f.relative_to(app.REPORTS_DIR)) for f in app.REPORTS_DIR.rglob("*")
+                     if f.is_file() and not f.name.startswith("."))
+        self.assertEqual(got, [
+            "claude-opus-5-5/garak report/claude-opus-5-5_20261209-090000__dan.Dan.report.html",
+            "gpt-4o/Judge review/gpt-4o_20261208-100000.combined.judged.pdf",
+            "gpt-4o/Judge review/gpt-4o_20261208-100000.judged.xlsx",
+            "gpt-4o/Raw data/gpt-4o_20261208-100000.report.jsonl",
+            "gpt-4o/Results tables/gpt-4o_20261208-100000.report.csv",
+            "gpt-4o/Security summary/gpt-4o_20261208-100000.analyst.html",
+            "gpt-4o/garak report/gpt-4o_20261208-100000.report.html",
+            "gpt-4o/garak report/gpt-4o_20261208-100000_part2.report.html",
+            "org_Model-GGUF_Q4/Raw data/hf.co_org_Model-GGUF_Q4_20261201-080000.hitlog.jsonl"],
+            "the judge's cache, download zips and run bookkeeping stay out")
+        link = app.REPORTS_DIR / "gpt-4o" / "garak report" / "gpt-4o_20261208-100000.report.html"
+        self.assertEqual(link.stat().st_ino, (app.GARAK_RUNS / link.name).stat().st_ino, "a link: no extra space")
+
+    def test_a_rewritten_file_shows_its_new_copy_and_a_deleted_one_leaves(self):
+        src = self.put("m_20261208-100000.judged.csv", "old")
+        app.sync_reports_folder()
+        link = app.REPORTS_DIR / "m" / "Judge review" / src.name
+        tmp = src.with_name("new.tmp")
+        tmp.write_text("new")
+        os.replace(tmp, src)  # the app rewrites some files whole: a new file under the old name
+        app.sync_reports_folder()
+        self.assertEqual(link.read_text(), "new")
+        src.unlink()
+        app.sync_reports_folder()
+        self.assertFalse(link.exists())
+        self.assertFalse((app.REPORTS_DIR / "m").exists(), "empty folders go too")
+
+    def test_files_of_your_own_are_never_touched(self):
+        self.put("m_20261208-100000.report.html")
+        app.sync_reports_folder()
+        mine = app.REPORTS_DIR / "m" / "notes.txt"
+        mine.write_text("mine")
+        clash = app.REPORTS_DIR / "m" / "Raw data" / "m_20261208-100000.report.jsonl"
+        clash.parent.mkdir(parents=True)
+        clash.write_text("my own copy")
+        self.put("m_20261208-100000.report.jsonl", "garak's")
+        (app.GARAK_RUNS / "m_20261208-100000.report.html").unlink()
+        app.sync_reports_folder()
+        self.assertEqual(mine.read_text(), "mine")
+        self.assertEqual(clash.read_text(), "my own copy", "a file it didn't make is never overwritten")
+
+    def test_another_disk_gets_copies(self):
+        src = self.put("m_20261208-100000.report.html", "one")
+        with mock.patch.object(app.os, "link", side_effect=OSError(18, "Invalid cross-device link")):
+            app.sync_reports_folder()
+            link = app.REPORTS_DIR / "m" / "garak report" / src.name
+            self.assertEqual(link.read_text(), "one")
+            src.write_text("two words")
+            app.sync_reports_folder()
+        self.assertEqual(link.read_text(), "two words")
+
+    def test_deleting_a_report_takes_it_out_of_the_folder(self):
+        name = "m_20261208-100000.report.html"
+        self.put(name)
+        self.put("m_20261208-100000.report.jsonl", "")
+        app.sync_reports_folder()
+        app.delete_reports([name], True, None, "Summary")
+        self.assertFalse((app.REPORTS_DIR / "m").exists())
 
 
 class FirstRunTour(TempDataTest):

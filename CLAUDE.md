@@ -90,7 +90,9 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   and offers a long list in Multi add; on Foundry the catalog and Claude's default names are only guesses.
 - A report's files download as one zip (Download all results, `results_zip`, rebuilt only when a file changed);
   a probe-by-probe run adds a CSV per probe, and its results table download is a zip of them (`probe_csvs_zip`).
-  Download all results and Open folder are icons beside the Reports card's gear. The list's top row is Select all
+  Download all results and Open folder are icons beside the Reports card's gear. Open folder opens `data/reports`,
+  `<model>/<kind>/` hard links to garak's runs folder (`sync_reports_folder`; the real files never move, since garak
+  and the app expect one flat folder), and only what its `.links.json` lists is ever removed. The list's top row is Select all
   (app.js, driving the hidden `rep_all`), and an open probe-by-probe run lists its probes under its row, from the
   hidden `rep_batch` block's data (`batch_overview`); a probe's row sends the report name through `rep_view_label`.
 - The judge never gives up on a busy or rate-limited service: `JudgeGate` holds every worker for Retry-After or a
