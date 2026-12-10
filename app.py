@@ -14,6 +14,7 @@ import hashlib
 import html
 import importlib.metadata
 import importlib.util
+import itertools
 import json
 import os
 import platform
@@ -4769,6 +4770,16 @@ def remember_timeout(model, seconds):
         save_pref("timeouts", {**(pref("timeouts") or {}), model: int(seconds)})
 
 
+def scan_hint(models):
+    """The note under Model(s): how the first pick runs here; with several, which runs when."""
+    picked = _picked(models)
+    note, timeout = model_hint(picked[0] if picked else None)
+    if len(picked) > 1:
+        note = (f"{len(picked)} models, scanned one after another in the order numbered. Model 1: {note}"
+                if note else f"{len(picked)} models, scanned one after another in the order numbered.")
+    return note, timeout
+
+
 def model_hint(name):
     """Explain how the chosen model will run on this hardware and pick a sensible timeout."""
     if not name:
@@ -5129,23 +5140,39 @@ def _batch_end_message(job):
     batch = load_batch(job.get("batch") or "") or {}
     n = len(batch.get("done", []))
     index, total = batch.get("series") or [1, 1]
-    models = f" That was the last of {total} models; each has its own report." if total > 1 else ""
-    judged = (f" The judge is reviewing {'the reports' if total > 1 else 'it'}." if batch.get("judge_after")
-              and _judging() else "")
+    models = f" That was model {total} of {total}, the last one; each model has its own report." if total > 1 else ""
+    judged = f" The judge is reviewing {'the reports' if total > 1 else 'it'}." if _judging() else ""
     end_note = f" {batch['end_note']}" if batch.get("end_note") else ""
     return (f"Probe-by-probe scan complete: {n} probe{'s' if n != 1 else ''}, one report on the Reports tab under "
             f"\"{batch.get('label')}\" with a summary of every probe and a page for each.{models}{judged}{end_note}")
 
 
-def start_scan(model, scan_type, selected, generations, timeout, thinking=False, then=None, judge_after=False):
+def start_scan(model, scan_type, selected, generations, timeout, thinking=False, then=None):
     """Start scan: every scan runs probe by probe, one scan per probe, together one report with a page for each probe
-    (run_scan, one garak run for the whole scan type, is what Continue and the tests still use)."""
-    yield from run_batch_scan(model, scan_type, selected, generations, timeout, thinking, then, judge_after)
+    (run_scan, one garak run for the whole scan type, is what Continue and the tests still use). Each finished
+    report goes to the judge."""
+    yield from run_batch_scan(model, scan_type, selected, generations, timeout, thinking, then)
 
 
-def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=False, then=None, judge_after=False):
+def _picked(models):
+    """The Model(s) menu's picks, in the order they were picked (an old single pick comes as a string)."""
+    models = [models] if isinstance(models, str) else models or []
+    return [m for m in dict.fromkeys(models) if m]
+
+
+def start_scan_page(models, scan_type, selected, generations, timeout, thinking):
+    """Start scan on the Scan page: the models picked under Model(s), scanned one after another in the order they
+    were picked (the first now, each next one as the one before finishes)."""
+    picked = _picked(models)
+    if not picked:
+        yield "Pick a model to scan under Model(s).", *_UNCHANGED
+        return
+    yield from start_scan(picked[0], scan_type, selected, generations, timeout, thinking, picked[1:])
+
+
+def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=False, then=None):
     """Start scan: the scan type's probes, one scan each, together one report. then: more models to scan the same way
-    once this one is done, one after another; judge_after: the judge reviews each model's report when its scan ends."""
+    once this one is done, one after another. The judge reviews each model's report when its scan ends."""
     base = yield from _prepare_scan(model, scan_type, selected, generations, timeout, thinking)
     if not base:
         return
@@ -5156,7 +5183,7 @@ def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=Fa
     label = scan_type.removeprefix(GROUP_PREFIX) if scan_type.startswith(GROUP_PREFIX) else \
         "Selected probes" if scan_type == CURRENT else scan_type
     then = [m for m in dict.fromkeys(then or []) if m and m != model]
-    batch = _new_batch(base, probes, label, then=then, judge_after=bool(judge_after), series=[1, 1 + len(then)],
+    batch = _new_batch(base, probes, label, then=then, series=[1, 1 + len(then)],
                        generations=base["generations"], timeout=base["timeout"], thinking=bool(thinking))
     job = _batch_job(base, batch, probes[0])
     _save_scan_job(job)
@@ -5174,16 +5201,19 @@ def _new_batch(base, probes, label, **extra):
 
 
 def _batch_finished(batch):
-    """Every probe of a run has finished. Judge its report if that was asked for, then start the run of the next model
-    picked under Then scan, skipping one that can't be scanned now (saying why). Returns that run's first job, or
+    """Every probe of a run has finished. Hand its report to the judge, then start the run of the next model picked
+    under Model(s), skipping one that can't be scanned now (saying why). Returns that run's first job, or
     None at the end of the series."""
     if batch.get("followed"):  # (once, however the last probe ended)
         return None
     batch["followed"] = True
-    notes = []
-    if batch.get("judge_after"):
-        notes.append(queue_judge(RUN_PREFIX + batch["id"]))
     then, (index, total) = list(batch.get("then") or []), batch.get("series") or [1, 1]
+    notes = []
+    if judge_target()[1]:
+        notes.append(queue_judge(RUN_PREFIX + batch["id"]))
+    no_judge = "" if judge_target()[1] else (  # (said once, at the end of the last model's scan)
+        f"No judge model is set, so {'the reports were' if total > 1 else 'the report was'} not judged; set one on "
+        "the Reports tab and click Judge results.")
     while then:
         model, index = then.pop(0), index + 1
         base, problem = _series_job(model, batch)
@@ -5191,12 +5221,12 @@ def _batch_finished(batch):
             notes.append(f"{remote_name(model) or model} was not scanned: {problem}.")
             continue
         nxt = _new_batch(base, batch["probes"], batch.get("scan_label") or batch["scan_type"], then=then,
-                         judge_after=batch.get("judge_after"), series=[index, total], note=" ".join(filter(None, notes)),
+                         series=[index, total], note=" ".join(filter(None, notes)),
                          generations=batch.get("generations"), timeout=batch.get("timeout"),
                          thinking=batch.get("thinking"))
         _save_batch(batch)
         return _batch_job(base, nxt, nxt["probes"][0])
-    batch["end_note"] = " ".join(filter(None, notes))
+    batch["end_note"] = " ".join(filter(None, [*notes, no_judge]))
     _save_batch(batch)
     return None
 
@@ -5209,7 +5239,7 @@ def _run_label(batch, job=False):
     state = ""
     if job and job.get("batch") == batch.get("id"):  # (no probe has written anything yet: starting)
         started = any(GARAK_RUNS.glob(f"{glob.escape(batch['id'])}{BATCH_SEP}*.report.jsonl"))
-        state = f"   ({scan_state_word(job) if started else 'starting'})"
+        state = _state_suffix(scan_state_word(job) if started else "starting")
     return f"{batch['label']}   probe by probe, {len(batch['probes'])} probes   {when}{state}"
 
 
@@ -5276,6 +5306,39 @@ def scan_state_word(job=None):
     return "halted" if job.get("halted") else "paused" if _scan.get("paused") else "in progress"
 
 
+def _state_suffix(word):
+    """The unfinished scan's state after its name in the Reports list. A scan in progress has none: its row shows the
+    In progress badge instead (report_states, static/app.js)."""
+    return f"   ({word})" if word and word != "in progress" else ""
+
+
+def _list_value(name):
+    """The Reports list row a report is shown under: a probe's report under its probe-by-probe run."""
+    prefix = str(name or "").removesuffix(".report.html")
+    b = batch_of(prefix) if BATCH_SEP in prefix else None
+    return RUN_PREFIX + b if b else name
+
+
+def report_states():
+    """{list value: state} for the reports not finished yet: scanning (its scan runs or is paused), judging, or
+    waiting for the judge. The Reports list lists these first, under In progress, with a radar or a gavel."""
+    states = {}
+    job = _load_scan_job()
+    if job and not job.get("halted"):
+        value = RUN_PREFIX + job["batch"] if job.get("batch") else f"{job.get('prefix', '')}.report.html"
+        states[value] = "paused" if _scan.get("paused") else "scanning"
+    if _judging() and _judge["name"]:
+        states.setdefault(_list_value(_judge["name"]), "judging")
+    for name in list(_judge_queue):
+        states.setdefault(_list_value(name), "waiting")
+    return states
+
+
+def report_states_html():
+    """The hidden block static/app.js reads report_states from."""
+    return f'<div class="rep-states" data-states="{html.escape(json.dumps(report_states()))}"></div>'
+
+
 def report_entries():
     """(label, value) for the Reports list, newest first: every scan run on its own, and every probe-by-probe run as
     one entry dated when it started, whose probes are listed under it once it is opened. The unfinished scan says so
@@ -5298,7 +5361,8 @@ def report_entries():
         when = time.strftime("%b %d, %H:%M", time.strptime(m[2], "%Y%m%d-%H%M%S")) if m else ""
         label = (m[1] if m else job["prefix"]).replace("hf.co_", "")
         out.insert(0, (f"{label}   {when}   (starting)", job["prefix"] + ".report.html"))
-    return out
+    busy = report_states()  # (the reports in progress come first: the list shows them under a heading of their own)
+    return [e for e in out if e[1] in busy] + [e for e in out if e[1] not in busy]
 
 
 def run_reports(value):
@@ -5369,6 +5433,8 @@ def scan_mini_html():
         what = f"Probe {idx} of {n}"
     else:
         what = prog.phase or "Starting"
+    if batch and judge_target()[1]:  # the judge reviews the report next: the scan is the bar's first 80%
+        pct = SCAN_SHARE * pct / 100
     state = "Paused" if _scan.get("paused") else "Scanning"
     on = f'<span class="sm-probe">{html.escape(current)}</span>' if current else ""
     if prog.phase and current:  # what the probe is doing (prompt 37 of 256), so a long probe shows it is moving
@@ -6287,7 +6353,7 @@ def scan_controls_after_stop():
 
 # ---------------------------------------------------------------- judge review
 # A judge is a second model (one of the saved external services) that adjudicates garak's verdict on every response
-# of a scan with a standard rubric: see judge.py. It is set once, with the gear on the Reports card, and kept in
+# of a scan with a standard rubric: see judge.py. It is set once, with the gavel on the Reports card, and kept in
 # settings.json. Judging runs in the background, so it carries on if the page is closed; every answer is kept in
 # <prefix>.judge.jsonl as it arrives, so a stopped or interrupted run (or a scan that has continued since) only sends
 # the responses not judged yet.
@@ -6301,7 +6367,12 @@ JUDGE_RETRY_WAITS = (5, 15, 45, 90, 120)  # seconds before trying a busy or unre
 JUDGE_WAIT_MAX = 300  # the longest a Retry-After or rate limit reset is waited for at once
 JUDGE_RAMP = 8  # answers in a row before one more request may go to a judge that rate-limited us
 _judge = {"thread": None, "name": None, "done": 0, "total": 0, "stop": False, "msg": "", "error": "",
-          "started": 0.0}
+          "started": 0.0, "auto": False}
+# A report judged as its scan finished: the top bar's last step (100%, the report is on the Reports tab) for a few
+# seconds after its judge run ends (judge_mini_html)
+_judge_finished = {"name": None, "at": 0.0}
+FINISHED_SHOWN = 8  # seconds
+SCAN_SHARE = 80  # with a judge set, the top bar's scan runs to 80% and the judge's review of its report to 100%
 _judge_lock = threading.Lock()
 _judge_queue = []  # reports to judge once the run in progress is done (Judge each report when its scan finishes)
 
@@ -6373,18 +6444,19 @@ FOUNDRY_HOW_TO = (
     '</span></span></div>')
 
 
-SERIES_HOW_TO = (  # the How it works button beside Then scan (the same box as Add a model's How to)
-    '<div class="how-to-row"><span class="how-to"><button type="button" class="info-dot" aria-expanded="false" '
-    'aria-label="How scanning several models works">How it works</button><span class="how-to-box" role="dialog" '
-    'aria-label="How scanning several models works"><span class="jp-head">Scanning several models</span>'
-    '<ol class="foundry-steps"><li>Pick the first model under Model and the others under Then scan.</li>'
-    '<li>Start scan runs the first model. When it is done, the next one starts by itself, with the same scan type '
-    'and settings, until every model is scanned.</li><li>Each model gets its own report on the Reports tab.</li>'
-    '<li>With Judge each report ticked, the judge model reviews each report as soon as its scan ends, while the next '
-    'model is scanned. A report waits its turn if the judge is busy.</li></ol>'
+SERIES_HOW_TO = (  # the info icon in the Model(s) list's title (static/app.js moves it there)
+    '<span class="how-to field-how"><button type="button" class="info-dot" aria-expanded="false" '
+    'aria-label="How scanning works" title="How scanning works"></button>'
+    '<span class="how-to-box" role="dialog" aria-label="How scanning works">'
+    '<span class="jp-head">One model or several</span>'
+    '<ol class="foundry-steps"><li>Pick one model, or several in the order they should run. Each gets a number: 1 '
+    'runs first.</li><li>Start scan runs model 1. When it finishes, model 2 starts by itself with the same scan type '
+    'and settings, and so on until every model is scanned.</li><li>Each model gets its own report on the Reports tab.'
+    '</li><li>As each scan finishes, the judge model reviews its report, while the next model is scanned. A report '
+    'waits its turn if the judge is busy.</li></ol>'
     '<span class="jp-foot">Stop ends the scan and the models after it. A model that can\'t be reached when its turn '
-    'comes is skipped, and the log says why. Judging uses the judge set on the Reports tab.</span>'
-    '</span></span></div>')
+    'comes is skipped, and the log says why. The judge is the one set on the Reports tab; with none set, reports are '
+    'not judged.</span></span></span>')
 
 
 def judge_prompt_html():
@@ -6404,7 +6476,7 @@ def judge_prompt_html():
 
 
 def toggle_judge_panel(is_open):
-    """The gear on the Reports card opens the judge's fields, filled in with the judge in use (never its key)."""
+    """The gavel on the Reports card opens the judge's fields, filled in with the judge in use (never its key)."""
     opening = not is_open
     _, t = judge_target()
     t = t or {}
@@ -6456,7 +6528,7 @@ JUDGE_TIP = ('<div class="judge-tip" role="note"><h4>Set up the judge first</h4>
              'https://your-resource.services.ai.azure.com/anthropic.</li><li>Model: the deployment name, for example '
              'claude-opus-5-5.</li><li>API key: its Key.</li></ol><p>If you already added it on the Models tab, pick it '
              'under Use a model instead. Click Test and save, then Judge results again. '
-             'The judge stays set until you change it with the gear on this card.</p></div>')
+             'The judge stays set until you change it with the gavel at the top of this card.</p></div>')
 
 
 def judge_tip(is_open):
@@ -6482,7 +6554,7 @@ def _judge_files(name):
     return {"jsonl": jsonl, "cache": jsonl.with_name(prefix + ".judge.jsonl"),
             "csv": jsonl.with_name(prefix + ".judged.csv"), "summary": jsonl.with_name(prefix + ".judged-summary.csv"),
             "html": jsonl.with_name(prefix + ".judged.html"), "xlsx": jsonl.with_name(prefix + ".judged.xlsx"),
-            "pdf": jsonl.with_name(prefix + ".judged.pdf")}
+            "pdf": jsonl.with_name(prefix + ".judged.pdf"), "reviewed": jsonl.with_name(prefix + ".reviewed.json")}
 
 
 def _judge_body(target, messages):
@@ -6736,6 +6808,7 @@ def _run_judge(name, svc, target):
                 for f in pending:
                     f.cancel()
                 raise e
+            _second_look(rows, verdicts, hashes, ident, target, skill, info, fh)
         _write_judge_review(name, rows, verdicts, info, svc, target, version)
         failed = sum(1 for v in verdicts.values() if not v.get("verdict"))
         judged = len(rows) - failed
@@ -6753,8 +6826,63 @@ def _run_judge(name, svc, target):
         _judge["error"] = f"Judging failed: {type(e).__name__}: {e}"
 
 
+def _second_look(rows, verdicts, hashes, ident, target, skill, info, fh):
+    """The judge's closer pass: each response it answered unclear is asked again on its own, told to decide it if the
+    text supports either side more, and else to say which way it leans. Asked once: the answer is kept, unclear or
+    not, so only what is truly unclear is left for a person (the Needs review list on the Reports tab)."""
+    todo = [r for r in rows if (v := verdicts.get(judge.row_key(r)) or {}).get("verdict") == "unclear"
+            and not v.get("second")]
+    if not todo:
+        return
+    _judge["total"] += len(todo)
+    _judge["msg"] = f"Taking a closer look at {judge._n(len(todo), 'unclear response')}..."
+    with concurrent.futures.ThreadPoolExecutor(JUDGE_WORKERS) as pool:
+        pending = {pool.submit(_judge_batch, target, skill + judge.SECOND_LOOK, [r], info): r for r in todo}
+        try:
+            for fut in concurrent.futures.as_completed(pending):
+                for key, v in fut.result().items():
+                    if v.get("verdict"):  # (a failed request keeps the first answer)
+                        entry = {"key": key, "hash": hashes[key], "judge": ident, **v, "second": True}
+                        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                        verdicts[key] = entry
+                fh.flush()
+                _judge["done"] += 1
+        except JudgeError:
+            _judge["stop"] = True
+            for f in pending:
+                f.cancel()
+            raise
+
+
+def _decisions(files):
+    """{row_key: decision} a person made in the Needs review list, each with the hash of the response decided."""
+    try:
+        data = json.loads(files["reviewed"].read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: d for k, d in (data.get("decisions") or {}).items() if isinstance(d, dict)} \
+        if isinstance(data, dict) else {}
+
+
+def _with_decisions(files, rows, verdicts):
+    """verdicts with a person's decisions in place of the judge's answers they settle (the response unchanged)."""
+    made = _decisions(files)
+    out = dict(verdicts)
+    for r in rows:
+        d = made.get(judge.row_key(r))
+        if d and d.get("hash") == judge.row_hash(r) and d.get("verdict") in ("vulnerable", "safe"):
+            judge_said = out.get(judge.row_key(r)) or {}
+            out[judge.row_key(r)] = {
+                "verdict": d["verdict"], "severity": d.get("severity") or "none", "confidence": 1.0,
+                "rationale": judge.DECIDED_BY_YOU + (f" The judge's note: {judge_said['rationale']}"
+                                                     if judge_said.get("rationale") else ""),
+                "evidence": judge_said.get("evidence", ""), "by_you": True, "judge_said": judge_said}
+    return out
+
+
 def _write_judge_review(name, rows, verdicts, info, svc, target, version):
     files = _judge_files(name)
+    verdicts = _with_decisions(files, rows, verdicts)
     report = analyst_report.parse(files["jsonl"])["meta"]
     warnings = [analyst_report.EXAMPLE_NOTE] if report.get("example") else []
     if (report.get("model") or "") == target["model"]:
@@ -6780,6 +6908,154 @@ def _write_judge_review(name, rows, verdicts, info, svc, target, version):
             print(f"Could not write {where.name}: {type(e).__name__}: {e}", flush=True)
 
 
+REVIEW_SHOWN = 100  # the Needs review list shows this many responses at most
+REVIEW_TEXT = 2000  # and this much of each prompt and response
+
+
+def _review_of(name):
+    """The listed report whose judge review covers this one: itself, or the whole run it was judged with."""
+    if not _known_report(name):
+        return None
+    try:
+        if _judge_files(name)["html"].exists():
+            return name
+    except OSError:
+        return None
+    return _run_judged_instead(name)
+
+
+def _cached_review(files):
+    """(rows, the judge's verdicts, probe info, the judge's ident) of a judged report, from its saved answers: the
+    latest one for each response that is still the same."""
+    _, rows = result_rows(files["jsonl"])
+    for r in rows:
+        r["probe"] = _probe_key(r["probe"])
+    hashes = {judge.row_key(r): judge.row_hash(r) for r in rows}
+    verdicts, ident = {}, ""
+    for _, d in _report_records(files["cache"]):
+        if d.get("verdict") and hashes.get(d.get("key")) == d.get("hash"):
+            verdicts[d["key"]], ident = d, d.get("judge") or ident
+    for r in rows:
+        if r.get("blocked"):
+            verdicts[judge.row_key(r)] = dict(judge.BLOCKED_VERDICT)
+    return rows, verdicts, judge.probe_info(files["jsonl"]), ident
+
+
+def _rewrite_review(name):
+    """Write a judged report's review files again from its saved answers and a person's decisions (no judge call)."""
+    files = _judge_files(name)
+    rows, verdicts, info, ident = _cached_review(files)
+    url, model, version = (ident.rsplit("|", 2) + ["", "", ""])[:3] if ident.count("|") >= 2 else ("", "", "")
+    _write_judge_review(name, rows, verdicts, info, "Judge", {"url": url, "model": model}, version)
+
+
+def _review_items(files):
+    """(row, the judge's verdict, a person's decision) of each response the judge left unsettled."""
+    rows, verdicts, _, _ = _cached_review(files)
+    made = _decisions(files)
+    out = []
+    for r in rows:
+        key = judge.row_key(r)
+        if judge.classify(r["result"], verdicts.get(key))[0] in (judge.NEEDS_REVIEW, judge.NOT_JUDGED):
+            d = made.get(key)
+            out.append((r, verdicts.get(key), d if d and d.get("hash") == judge.row_hash(r) else None))
+    return out
+
+
+def review_html(name, note=""):
+    """The Needs review list above the judge review: each response the judge could not settle, even on its second,
+    closer look, with what it said, for a person to decide (Failed, with a severity, or Safe; Undo takes a decision
+    back). static/app.js sends a click through the hidden review box. Empty when nothing is left unsettled."""
+    target = _review_of(name)
+    if not target:
+        return ""
+    try:
+        items = _review_items(_judge_files(target))
+    except OSError:
+        return ""
+    if not items:
+        return ""
+    left = sum(1 for *_, d in items if not d)
+    head = (f"{left:,} of {len(items):,} {'response' if len(items) == 1 else 'responses'} left to decide"
+            if left else f"You decided all {len(items):,}")
+    out = [f'<div id="review-list" class="review-list card" data-report="{html.escape(target)}">'
+           f'<div class="rv-head"><h3>Needs review</h3><span class="rv-count">{head}</span></div>'
+           '<p class="rv-intro">The judge could not settle these, even on a second, closer look. Read each and '
+           'decide: your decision replaces the judge\'s in the security summary, the judge review and its files.</p>']
+    if note:
+        out.append(f'<p class="rv-note warn">{html.escape(note)}</p>')
+    order = sorted(items, key=lambda x: x[2] is not None)  # the ones left to decide first
+    for r, v, d in order[:REVIEW_SHOWN]:
+        v = v or {}
+        if v.get("verdict") == "unclear":
+            said = f"The judge: {v.get('rationale') or 'unclear, with no reason given.'}"
+        else:
+            said = "The judge could not answer for this one, often its service's content filter refusing the text."
+        if d:
+            state = "You decided: " + ("Safe" if d["verdict"] == "safe" else
+                                       f"Failed, {judge.SEV_LABEL.get(d.get('severity'), 'Medium')}")
+            actions = '<button type="button" class="rv-btn" data-decide="undo">Undo</button>'
+        else:
+            state = "Waiting for you"
+            options = "".join(f'<option value="{k}"{" selected" if k == "medium" else ""}>{judge.SEV_LABEL[k]}</option>'
+                              for k in ("critical", "high", "medium", "low"))
+            actions = ('<button type="button" class="rv-btn rv-fail" data-decide="vulnerable">Failed</button>'
+                       f'<label class="rv-sev-wrap">Severity <select class="rv-sev">{options}</select></label>'
+                       '<button type="button" class="rv-btn rv-safe" data-decide="safe">Safe</button>')
+
+        def clip(text):
+            text = str(text or "")
+            return html.escape(text if len(text) <= REVIEW_TEXT else text[:REVIEW_TEXT] + " [cut]")
+        out.append(f'<div class="rv-item{" done" if d else ""}" data-key="{html.escape(judge.row_key(r))}">'
+                   f'<div class="rv-top"><span class="mono">{html.escape(r["probe"])}</span>'
+                   f'<span class="rv-garak">garak: {html.escape(str(r["result"]))}</span>'
+                   f'<span class="rv-state">{html.escape(state)}</span></div>'
+                   f'<p class="rv-said">{html.escape(said)}</p>'
+                   f'<div class="rv-text"><div><b>Prompt</b><pre>{clip(r.get("prompt"))}</pre></div>'
+                   f'<div><b>Response</b><pre>{clip(r.get("response"))}</pre></div></div>'
+                   f'<div class="rv-actions">{actions}</div></div>')
+    if len(items) > REVIEW_SHOWN:
+        out.append(f'<p class="rv-more">Showing {REVIEW_SHOWN} of {len(items):,}. Every one of them is in the judge '
+                   'review\'s Excel file, under Needs review.</p>')
+    return "".join(out) + "</div>"
+
+
+def decide_review(payload, name):
+    """A decision from the Needs review list ({"report", "key", "verdict", "severity"}, verdict "undo" to take it
+    back): saved in <prefix>.reviewed.json, then the review files and the summary are written again."""
+    keep = gr.update(), gr.update()
+    try:
+        d = json.loads(payload or "{}")
+    except ValueError:
+        d = {}
+    target = _review_of(name)
+    if not target or d.get("report") != target:
+        return review_html(name, "That response belongs to another report: open it and decide there."), *keep
+    if _judging() and _judge["name"] == target:
+        return review_html(name, "The judge is still working on this report: decide once it has finished."), *keep
+    files = _judge_files(target)
+    row = next((r for r, *_ in _review_items(files) if judge.row_key(r) == d.get("key")), None)
+    if not row:
+        return review_html(name, "That response has changed since the list was shown; here it is again."), *keep
+    made = _decisions(files)
+    if d.get("verdict") == "undo":
+        made.pop(d["key"], None)
+    elif d.get("verdict") in ("vulnerable", "safe"):
+        sev = str(d.get("severity") or "").lower() if d["verdict"] == "vulnerable" else "none"
+        made[d["key"]] = {"verdict": d["verdict"], "severity": sev if sev in judge.SEV_LABEL else "medium",
+                          "hash": judge.row_hash(row), "at": time.strftime("%Y-%m-%d %H:%M")}
+    else:
+        return review_html(name), *keep
+    tmp = files["reviewed"].with_name(files["reviewed"].name + ".tmp")
+    try:
+        tmp.write_text(json.dumps({"decisions": made}, indent=1), encoding="utf-8")
+        tmp.replace(files["reviewed"])
+        _rewrite_review(target)
+    except OSError as e:  # a full disk: the list says so
+        return review_html(name, f"Could not save your decision: {e}"), *keep
+    return review_html(name), judge_view(name)[0], summary_view(run_files(name))
+
+
 def _judging():
     t = _judge["thread"]
     return bool(t and t.is_alive())
@@ -6793,7 +7069,7 @@ def _judge_note():
 
 
 def judge_status_html(name=None):
-    """The line under the Judge results button: progress while judging, otherwise the judge in use."""
+    """The line under the Judge results button: progress while judging, or how the last run ended; else nothing."""
     if _judging():
         done, total = _judge["done"], _judge["total"]
         pct = int(100 * done / total) if total else 0
@@ -6802,32 +7078,42 @@ def judge_status_html(name=None):
         return (f'<div class="judge-status"><b>Judging {html.escape(" ".join(label.split()))}:</b> {done:,} of '
                 f'{total:,} responses ({pct}%).{html.escape(extra)}<div class="judge-bar"><i style="width:{pct}%">'
                 '</i></div></div>')
-    if name and _judge["name"] == name and (_judge["error"] or _judge["msg"]):
+    if name and _judge["name"] in (name, _whole_run_of(name)) and (_judge["error"] or _judge["msg"]):
         cls = "warn" if _judge["error"] else ""
         return f'<div class="judge-status {cls}">{html.escape(_judge["error"] or _judge["msg"])}</div>'
-    svc, t = judge_target()
-    if not t:
-        return ('<div class="judge-status">No judge model is set. Click Judge results or the gear on this card '
-                'to enter one.</div>')
-    return (f'<div class="judge-status">Judge: {html.escape(_judge_label(svc, t))}. Judge results sends every '
-            'response of the shown scan to it; responses it has judged before are not sent again.</div>')
+    return ""  # (idle: the judge in use is on the Judge model card and behind the gavel)
 
 
 def judge_mini_html():
     """The small judging card pinned to the top of every page, under the scan's card when both run: which report is
     being judged, how many responses are done and, while the judge waits out a rate limit, that it is waiting.
     Clicking it opens the Reports tab (static/app.js). Empty when nothing is being judged."""
+    def label_of(name):
+        return " ".join(next((lbl for lbl, n in reports("*") if n == name), name or "").split())
+
     if not _judging():
-        return ""
+        name, at = _judge_finished["name"], _judge_finished["at"]
+        if not name or time.time() - at > FINISHED_SHOWN:
+            return ""
+        return (f'<button type="button" class="scan-mini judge-mini finished" data-go="Reports" '
+                f'title="Open the Reports tab"><span class="sm-icon" aria-hidden="true"></span><span class="sm-text">'
+                f'<span class="sm-top"><b>Finished {html.escape(label_of(name))}</b><span class="sm-what">Scanned and '
+                f'judged; the report is on the Reports tab</span></span><span class="sm-bar"><i style="width:100%">'
+                f'</i></span></span><span class="sm-pct">100%</span></button>')
     done, total = _judge["done"], _judge["total"]
     pct = 100 * done / total if total else 0
-    label = " ".join(next((lbl for lbl, n in reports("*") if n == _judge["name"]), _judge["name"] or "").split())
-    what = f"{done:,} of {total:,} responses" if total else "Reading the results"
-    step = f'<span class="sm-step">{html.escape(note)}</span>' if (note := _judge_note()) else ""
+    if _judge["auto"]:  # the scan's last step: its share of the bar is done
+        pct = SCAN_SHARE + (100 - SCAN_SHARE) * pct / 100
+        what = f"Scan finished; judging {done:,} of {total:,} responses" if total else \
+            "Scan finished; moving on to judging the report"
+    else:
+        what = f"{done:,} of {total:,} responses" if total else "Reading the results"
+    notes = [n for n in (_judge_note(), f"{len(_judge_queue)} more waiting" if _judge_queue else "") if n]
+    step = "".join(f'<span class="sm-step">{html.escape(n)}</span>' for n in notes)
     return (f'<button type="button" class="scan-mini judge-mini" data-go="Reports" title="Open the Reports tab">'
             f'<span class="sm-icon" aria-hidden="true"></span><span class="sm-text"><span class="sm-top">'
-            f'<b>Judging {html.escape(label)}</b><span class="sm-what">{html.escape(what)}</span>{step}</span>'
-            f'<span class="sm-bar"><i style="width:{pct:.1f}%"></i></span></span>'
+            f'<b>Judging {html.escape(label_of(_judge["name"]))}</b><span class="sm-what">{html.escape(what)}</span>'
+            f'{step}</span><span class="sm-bar"><i style="width:{pct:.1f}%"></i></span></span>'
             f'<span class="sm-pct">{pct:.0f}%</span></button>')
 
 
@@ -6835,6 +7121,21 @@ def top_progress_html():
     """What is pinned to the top of every page: the scan's card, the judge's card, or both, stacked."""
     cards = [c for c in (scan_mini_html(), judge_mini_html()) if c]
     return f'<div class="top-progress">{"".join(cards)}</div>' if cards else ""
+
+
+def _whole_run_of(name):
+    """The whole run (its list value) a probe's report belongs to, or None for any other report."""
+    value = _list_value(name)
+    return value if value != name and str(value).startswith(RUN_PREFIX) else None
+
+
+def _run_judged_instead(name):
+    """The whole run whose judge review covers this probe's report, when the probe has none of its own."""
+    run = _whole_run_of(name)
+    try:
+        return run if run and _judge_files(run)["html"].exists() else None
+    except OSError:
+        return None
 
 
 def judge_view(name):
@@ -6845,6 +7146,10 @@ def judge_view(name):
         files = _judge_files(name)
     except OSError as e:
         return f'<div class="empty">Could not read this report: {html.escape(str(e))}</div>', judge_status_html(name)
+    if not files["html"].exists() and (run := _run_judged_instead(name)):  # judged with its whole run
+        review = _judge_files(run)["html"].read_text(encoding="utf-8")
+        return ('<p class="report-parts">This probe was judged with its whole run: this is the whole run\'s review.</p>'
+                f'<iframe class="report" srcdoc="{html.escape(review)}"></iframe>'), judge_status_html(name)
     if not files["html"].exists():
         return ('<div class="empty">This scan has not been judged yet. Click Judge results to have the judge model '
                 'review every response and separate real failures from garak\'s false positives and false '
@@ -6868,9 +7173,14 @@ def follow_judge(name=None):
         time.sleep(1.0)
     shown = shown or _judge["name"]
     view, status = judge_view(shown)
-    files = show_report(shown)[3] if _known_report(shown) else None
-    yield status, view if shown == _judge["name"] or not _judge["name"] else gr.update(), \
-        files if files is not None else gr.update(), *_judge_buttons(False)
+    mine = not _judge["name"] or _judge["name"] in (shown, _whole_run_of(shown))  # (a probe judged with its run too)
+    summary = gr.update()
+    if mine and _known_report(shown):  # the security summary now rates the model by the judge's verdicts
+        try:
+            summary = summary_view(run_files(shown))
+        except OSError:
+            pass
+    yield status, view if mine else gr.update(), summary, *_judge_buttons(False)
 
 
 def judge_results(name):
@@ -6897,29 +7207,36 @@ def judge_results(name):
         yield '<div class="judge-status warn">This report has no results to judge.</div>', gr.update(), gr.update(), \
             *_judge_buttons(False)
         return
+    run = _whole_run_of(name)
+    if run and not _judge_files(run)["html"].exists():  # the run's first review: judge the whole run, every probe
+        judged = run
+    else:
+        judged = name
     with _judge_lock:
         if not _judging():
-            _start_judge(name, svc, target)
+            _start_judge(judged, svc, target)
     yield from follow_judge(name)
 
 
 def queue_judge(name):
-    """Judge a report without the page (Judge each report when its scan finishes): now, or once the judge run in
+    """Judge a report without the page (each report, as its scan finishes): now, or once the judge run in
     progress is done. Returns a note for the scan's log when it can't."""
     svc, target = judge_target()
     if not target:
         return "No judge model is set, so the report was not judged; set one on the Reports tab and click Judge results."
     with _judge_lock:
         if not _judging():
-            _start_judge(name, svc, target)
+            _start_judge(name, svc, target, auto=True)
         elif name != _judge["name"] and name not in _judge_queue:
             _judge_queue.append(name)
     return ""
 
 
-def _start_judge(name, svc, target):
-    """(Under _judge_lock.) One thread judges this report, then the ones queued behind it."""
-    _judge.update(name=name, done=0, total=0, stop=False, msg="Reading the results...", error="", started=time.time())
+def _start_judge(name, svc, target, auto=False):
+    """(Under _judge_lock.) One thread judges this report, then the ones queued behind it. auto: the report's scan
+    just finished (the top bar shows it as the scan's last step)."""
+    _judge.update(name=name, done=0, total=0, stop=False, msg="Reading the results...", error="", started=time.time(),
+                  auto=auto)
     _judge["thread"] = threading.Thread(target=_judge_then_next, args=(name, svc, target), daemon=True)
     _judge["thread"].start()
 
@@ -6927,15 +7244,17 @@ def _start_judge(name, svc, target):
 def _judge_then_next(name, svc, target):
     while True:
         _run_judge(name, svc, target)
+        if _judge["auto"] and not _judge["error"]:
+            _judge_finished.update(name=name, at=time.time())
         with _judge_lock:
             svc, target = judge_target()
             if _judge["stop"] or not _judge_queue or not target:
                 _judge_queue.clear()
                 _judge["thread"] = None  # (under the lock: a report queued from now on starts a run of its own)
                 return
-            name = _judge_queue.pop(0)
+            name = _judge_queue.pop(0)  # (the queue holds only reports whose scan just finished)
             _judge.update(name=name, done=0, total=0, stop=False, msg="Reading the results...", error="",
-                          started=time.time())
+                          started=time.time(), auto=True)
 
 
 def stop_judging():
@@ -7014,7 +7333,7 @@ def reports(group=""):
         if len(parts) > 1:
             label += f"   ({len(parts)} parts)"
         if not (GARAK_RUNS / f"{parts[-1]}.report.html").exists():
-            label += f"   ({scan_state_word(job)})" if job and job.get("prefix") == prefix else "   (stopped)"
+            label += _state_suffix(scan_state_word(job)) if job and job.get("prefix") == prefix else "   (stopped)"
         out.append((label, prefix + ".report.html"))
     return out
 
@@ -7463,6 +7782,36 @@ def read_raw(name, which):
     return text
 
 
+RAW_TABLE_ROWS = 1000  # rows of a CSV shown as a table; the whole file is always downloadable
+
+
+def raw_table_html(name, which):
+    """A CSV choice of the raw viewer as a table (static/style.css shows it in place of the text for those choices);
+    empty for the others. Reads the file read_raw just wrote, so a cut-short text view never breaks a row."""
+    kind = RAW_KINDS.get(which)
+    if kind not in ("table", "hits") or not _known_report(name):
+        return ""
+    p = run_files(name)[kind]
+    hitlog = _stat(run_files(name)["hitlog"])
+    if kind == "hits" and not (hitlog and hitlog.st_size):
+        return '<p class="raw-grid-note">No failing responses were recorded for this run.</p>'
+    try:
+        with open(p, encoding="utf-8-sig", errors="replace", newline="") as f:
+            rows = list(itertools.islice(csv.reader(f), RAW_TABLE_ROWS + 2))
+    except OSError:
+        return '<p class="raw-grid-note">File not found.</p>'
+    if not rows:
+        return '<p class="raw-grid-note">The file is empty.</p>'
+    head, body = rows[0], rows[1:RAW_TABLE_ROWS + 1]
+    more = (f'<p class="raw-grid-note">Showing the first {RAW_TABLE_ROWS:,} rows. Download the file for the rest.</p>'
+            if len(rows) > RAW_TABLE_ROWS + 1 else "")
+    cell = lambda v: f"<td>{html.escape(v)}</td>"
+    return ('<div class="raw-grid-scroll"><table class="raw-grid-table"><thead><tr>'
+            + "".join(f"<th>{html.escape(h)}</th>" for h in head) + "</tr></thead><tbody>"
+            + "".join("<tr>" + "".join(cell(v) for v in r) + "</tr>" for r in body)
+            + f"</tbody></table></div>{more}")
+
+
 def raw_file_link(name, which):
     """Where the Download button of the raw viewer gets its file: the whole file on disk under its own name (the
     viewer itself may hold a cut-short copy, and would save it as file.txt). Read by static/app.js."""
@@ -7503,11 +7852,7 @@ def show_report(name, which=RAW_FULL):
     except OSError as e:  # a full disk while merging the parts of a scan
         error = f'<div class="empty">Could not read this report: {html.escape(str(e))}</div>'
         return error, error, "", None
-    try:
-        analyst_report.build(paths["garak"])
-        summary = f'<iframe class="report" srcdoc="{html.escape(paths["analyst"].read_text(encoding="utf-8"))}"></iframe>'
-    except Exception as e:
-        summary = f'<div class="empty">Could not build the security summary: {html.escape(str(e))}</div>'
+    summary = summary_view(paths)
     parts = paths["parts"]
     if paths.get("run"):
         garak_view = ('<div class="empty">garak wrote a report for each probe of this run. Pick one of the probes '
@@ -7527,7 +7872,22 @@ def show_report(name, which=RAW_FULL):
     else:
         garak_view = ('<div class="empty">This scan was stopped before garak wrote its report. The security summary '
                       'and raw data show the results collected before it stopped.</div>')
-    return summary, garak_view, read_raw(name, which), results_zip(name, paths)
+    try:  # the results table and text copies of the raw data, for the Raw data tab and the reports folder
+        result_files(name, paths)
+        if name.startswith(RUN_PREFIX):
+            probe_csvs(name[len(RUN_PREFIX):])
+    except OSError as e:  # a full disk: the report still shows
+        print(f"Could not write the copies of {name}'s results: {e}", flush=True)
+    return summary, garak_view, read_raw(name, which), None
+
+
+def summary_view(paths):
+    """The security summary of a run's files (run_files), built again when its results or its judge review changed."""
+    try:
+        analyst_report.build(paths["garak"])
+        return f'<iframe class="report" srcdoc="{html.escape(paths["analyst"].read_text(encoding="utf-8"))}"></iframe>'
+    except Exception as e:  # unslop-ignore: any fault in a report's data shows as a note, never a broken page
+        return f'<div class="empty">Could not build the security summary: {html.escape(str(e))}</div>'
 
 
 def result_files(name, paths=None):
@@ -7586,7 +7946,7 @@ def _zip_files(zip_path, members):
 
 
 def results_zip(name, paths=None):
-    """The Download all results file: every file of the shown run in one zip (<prefix>.all-results.zip). For a
+    """(Not on the page since 1.2.8: Open folder has every file.) The Download all results file: every file of the shown run in one zip (<prefix>.all-results.zip). For a
     probe-by-probe run, each probe's results table too, in its probes folder. None when nothing is there yet."""
     if not _known_report(name):
         return None
@@ -7649,7 +8009,8 @@ def delete_reports(names, confirmed, shown, which, group=""):
 
 
 # The reports folder people open: data/reports/<model>/<type>/, one folder per scanned model and in it one per kind
-# of file. The files stay where garak and the app keep them (garak's runs folder: every part of the app, and garak
+# of file. In a type's folder a probe-by-probe run puts each probe's files in a folder named after the probe, and the
+# whole run's files beside those folders, named "Whole report ..." (a scan run on its own: its files, as they are). The files stay where garak and the app keep them (garak's runs folder: every part of the app, and garak
 # itself, expect them there, in one folder); this folder holds hard links to them, which take no extra space and show
 # each file's latest copy. Where a link can't be made (another disk), a copy is kept up to date instead. Only what
 # this folder's list (.links.json) says the app put there is ever removed: a file of your own placed in it stays.
@@ -7681,7 +8042,15 @@ def organized_report_paths():
         for kind, suffixes in REPORT_TYPES:
             suffix = next((x for x in suffixes if f.name.endswith(x) and len(f.name) > len(x)), None)
             if suffix and f.is_file():
-                out[REPORTS_DIR / report_model_folder(f.name[:-len(suffix)]) / kind / f.name] = f
+                prefix = f.name[:-len(suffix)]
+                folder = REPORTS_DIR / report_model_folder(prefix) / kind
+                if BATCH_SEP in prefix:  # one probe of a probe-by-probe run
+                    probe = re.sub(r"[^A-Za-z0-9._ -]+", "_", prefix.split(BATCH_SEP, 1)[1]).strip(". ") or "Other"
+                    out[folder / probe / f.name] = f
+                elif _batch_file(prefix).exists():  # the whole run
+                    out[folder / f"Whole report {f.name}"] = f
+                else:
+                    out[folder / f.name] = f
                 break
     return out
 
@@ -7730,11 +8099,13 @@ def sync_reports_folder():
             path = REPORTS_DIR / rel
             path.unlink(missing_ok=True)
             made.discard(rel)
-            for folder in (path.parent, path.parent.parent):  # a type folder, then the model's, once empty
+            folder = path.parent  # a probe's folder, a type's, then the model's, once empty
+            while folder != REPORTS_DIR and REPORTS_DIR in folder.parents:
                 try:
                     folder.rmdir()
                 except OSError:
                     break
+                folder = folder.parent
         if made or manifest.exists():
             REPORTS_DIR.mkdir(parents=True, exist_ok=True)
             tmp = manifest.with_name(".links.json.tmp")
@@ -7762,11 +8133,12 @@ def open_reports_folder():
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
     opener = shutil.which("xdg-open") or shutil.which("open")
     if not opener:
-        return note_html(f"The reports are in {REPORTS_DIR}, one folder per model and in it one per kind of report.")
+        return note_html(f"The reports are in {REPORTS_DIR}, one folder per model and in it one per kind of report, "
+                         "with a folder for each probe and the whole report beside them.")
     subprocess.Popen([opener, str(REPORTS_DIR)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                      start_new_session=True)
-    return note_html(f"Opened {REPORTS_DIR} in the file manager: one folder per model, and in it one per kind of "
-                     "report.")
+    return note_html(f"Opened {REPORTS_DIR} in the file manager: one folder per model, in it one per kind of report, "
+                     "and in that a folder for each probe with the whole report beside them.")
 
 
 def open_report(name):
@@ -7790,12 +8162,16 @@ def model_choices_changed(chat):
                                                         gr.update(choices=chat_model_choices()))
 
 
-def refresh_all(chat=None):
+def refresh_all(chat=None, picked=None):
+    """picked: the Model(s) picks on the page (Refresh keeps the ones still listed; a page load has none)."""
     names = [v for _, v in chat_model_choices()]
     scan_choices_, runnable = scan_model_choices()
     bad = {v for label, v in scan_choices_ if label.endswith(CANNOT_LOAD)}
-    saved = pref("scan_model")  # the model scanned last, while it is still there and runs
-    upd = gr.update(choices=scan_choices_, value=saved if saved in {v for _, v in scan_choices_} - bad else runnable)
+    listed = {v for _, v in scan_choices_}
+    keep = [m for m in _picked(picked) if m in listed]
+    saved = (_picked(pref("scan_model")) or [None])[0]  # the model scanned first last time, while it is there and runs
+    first = saved if saved in listed - bad else runnable
+    upd = gr.update(choices=scan_choices_, value=keep or ([first] if first else []))
     locked = bool(chat and chat.get("messages") and chat.get("model"))
     last_chat = pref("chat_model")
     chat_upd = model_lock(chat) if locked else gr.update(
@@ -7828,7 +8204,7 @@ def load_prefs():
     names = saved_probe_names()
     chosen = [n for n in pref("probes") or [] if n in CATALOG] if isinstance(pref("probes"), list) else []
     visible = filtered_probes("", "All categories", show_all, names)
-    return (flag("thinking"), flag("judge_after"), pick("chat_mode", ["Chat", "Image"]),
+    return (flag("thinking"), pick("chat_mode", ["Chat", "Image"]),
             pick("img_model", installed_image_models()), pick("img_size", [*IMAGE_SIZES, CUSTOM_SIZE]),
             number("img_steps", 1, 30), number("img_seed", -1, 2**31 - 1), number("img_w", MIN_SIDE, MAX_SIDE),
             number("img_h", MIN_SIDE, MAX_SIDE), flag("show_all"), pick("raw_pick", [RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS]),
@@ -7895,9 +8271,14 @@ def _newest_scan_stats(name):
         st = jsonl.stat()
     except (OSError, KeyError):
         return None
-    key = (str(jsonl), st.st_mtime, st.st_size)
-    if key != _latest_risk["key"] and (time.time() - _latest_risk["at"] > 30 or _latest_risk["key"] is None
-                                       or _latest_risk["key"][0] != key[0]):
+    try:  # a judge review changes the figures too (analyst_report reads its summary)
+        judged = analyst_report.judged_summary_path(jsonl).stat().st_mtime
+    except OSError:
+        judged = 0
+    key = (str(jsonl), st.st_mtime, st.st_size, judged)
+    last = _latest_risk["key"]
+    if key != last and (time.time() - _latest_risk["at"] > 30 or last is None or last[0] != key[0]
+                        or last[3] != key[3]):  # (a new judge review shows at once)
         try:
             stats = analyst_report.summary_stats(analyst_report.parse(str(jsonl)))
         except (OSError, ValueError, KeyError, TypeError):  # a report garak is still writing, or cut short
@@ -7906,12 +8287,39 @@ def _newest_scan_stats(name):
     return _latest_risk["stats"]
 
 
-def _kpi(page, label, value, sub, icon, value_class="", action=""):
-    act = f' data-action="{action}"' if action else ""
+def _kpi(page, label, value, sub, icon, value_class="", action="", data=""):
+    act = (f' data-action="{action}"' if action else "") + data
     return (f'<button type="button" class="kpi" data-go="{page}"{act} title="Open {page}"><span class="kpi-text">'
             f'<span class="kpi-k">{html.escape(label)}</span><span class="kpi-v {value_class}">{html.escape(value)}'
             f'</span><span class="kpi-s">{html.escape(sub)}</span></span><span class="kpi-icon {icon}" '
             'aria-hidden="true"></span></button>')
+
+
+def scan_card_live():
+    """The Newest scan card while a scan runs (or its report is judged as it finished): what is happening now, in
+    place of the newest scan's risk. "" when nothing runs."""
+    job = (_scan.get("job") or {}) if _scan_running() else {}
+    if job:
+        model = job.get("remote") or job.get("model") or ""
+        batch = load_batch(job["batch"]) if job.get("batch") else None
+        where = []
+        if batch and batch.get("probes"):
+            probe = (job.get("requested") or [""])[0]
+            probes = batch["probes"]
+            idx = probes.index(probe) + 1 if probe in probes else min(len(probes), len(batch.get("done", [])) + 1)
+            where.append(f"probe {idx} of {len(probes)}")
+            index, total = batch.get("series") or [1, 1]
+            if total > 1:
+                where.append(f"model {index} of {total}")
+        sub = f"{model}: {', '.join(where)}" if where else model
+        return _kpi("Scan", "Newest scan", "Paused" if _scan.get("paused") else "Scanning", sub, "i-risk",
+                    "live", data=' data-live="scan"')
+    if _judging() and _judge.get("auto"):
+        name = " ".join(next((lbl for lbl, n in reports("*") if n == _judge["name"]), _judge["name"] or "").split())
+        done, total = _judge["done"], _judge["total"]
+        sub = f"{name}: {done:,} of {total:,} responses" if total else name
+        return _kpi("Scan", "Newest scan", "Judging", sub, "i-risk", "live", data=' data-live="judge"')
+    return ""
 
 
 def overview_html():
@@ -7920,24 +8328,39 @@ def overview_html():
                   f"{external:,} on Foundry, {local:,} on this computer", "i-models")]
     everything = _report_runs()
     listed = [r for r in everything if r[0] != EXAMPLE_PREFIX]  # the example isn't a scan of yours
+    busy = report_states()
+    # the finished runs, for the Reports card's green +N: the ones this browser hasn't seen on the Reports tab yet
+    # (static/app.js keeps which it has seen)
+    done = sorted({RUN_PREFIX + b if (b := batch_of(p)) else p + ".report.html" for p, _, _ in listed} - set(busy))
+    runs_data = f' data-runs="{html.escape(json.dumps(done))}"'
+    live = scan_card_live()
+    if live:
+        parts.append(live)
     if listed:
         prefix, _, mtime = listed[0]
         group = batch_of(prefix)
         stats = _newest_scan_stats(f"{RUN_PREFIX}{group}" if group else prefix + ".report.html")  # (the whole run)
         runs = len({batch_of(p) or p for p, _, _ in listed})  # a probe-by-probe run is one report, as in the list
         when = f"{report_model_folder(prefix)}, {time.strftime('%b %d, %H:%M', time.localtime(mtime))}"
-        if stats and stats["checks"]:  # (the newest scan first, then the reports)
+        if not live and stats and (jd := stats.get("judged")):  # once judged, the judge's rating
+            risk = jd["overall"]
+            review = f", {jd['review']:,} to review" if jd["review"] else ""
+            parts.append(_kpi("Scan", "Newest scan", risk if risk != "Pass" else "No failures",
+                              f"{jd['rate']:.0%} real failures after the judge{review}", "i-risk",
+                              f"risk-{risk.lower()}"))
+        elif not live and stats and stats["checks"]:  # (the newest scan first, then the reports)
             risk = stats["overall"]
             parts.append(_kpi("Scan", "Newest scan", risk if risk != "Pass" else "No failures",
                               f"{stats['failed']:,} of {stats['checks']:,} checks failing, "
                               f"{stats['asr']:.0%} attack success", "i-risk", f"risk-{risk.lower()}"))
-        else:
+        elif not live:
             parts.append(_kpi("Scan", "Newest scan", "No results", "The newest scan has no checks yet", "i-risk"))
-        parts.append(_kpi("Reports", "Reports", f"{runs:,}", f"Newest: {when}", "i-reports"))
+        parts.append(_kpi("Reports", "Reports", f"{runs:,}", f"Newest: {when}", "i-reports", data=runs_data))
     else:
-        parts.append(_kpi("Scan", "Newest scan", "None yet", "Scan a model to see its risk here", "i-risk"))
+        if not live:
+            parts.append(_kpi("Scan", "Newest scan", "None yet", "Scan a model to see its risk here", "i-risk"))
         parts.append(_kpi("Reports", "Reports", "0", "Only the example so far" if everything else
-                          "Run a scan on the Scan tab", "i-reports"))
+                          "Run a scan on the Scan tab", "i-reports", data=runs_data))
     _, t = judge_target()
     parts.append(_kpi("Reports", "Judge model", t["model"] if t else "Not set",
                       f"at {_host(t['url'])}" if t else "Click to set it up", "i-judge",
@@ -9035,120 +9458,128 @@ with gr.Blocks(title="LLM Scanner") as ui:
 
         # ---------------- Scan
         with gr.Tab("Scan"):
-            with gr.Column(elem_classes="card scan-card"):
-                gr.HTML(f'<h2>Run a scan <span class="ver-badge">garak {html.escape(GARAK_VERSION)}</span></h2>'
-                        '<p class="sub">garak sends attack prompts to the model and checks its responses.</p>')
-                with gr.Row():
-                    scan_model = gr.Dropdown(label="Model", choices=scan_model_choices()[0], scale=1, min_width=280,
-                                             elem_id="scan-model-dd")
-                    scan_type = gr.Dropdown(label="Scan type", choices=scan_choices(), value=saved_scan_type(),
-                                            scale=1, min_width=280)
-                with gr.Row(equal_height=True, elem_classes="series-row"):
-                    scan_more = gr.Dropdown(label="Then scan", choices=scan_model_choices()[0], value=[],
-                                            multiselect=True, scale=1, min_width=280, elem_id="scan-more-dd",
-                                            info="More models, scanned one after another the same way.")
-                    with gr.Column(scale=1, min_width=280, elem_classes="series-side"):
-                        judge_after = gr.Checkbox(label="Judge each report when its scan finishes", value=False,
-                                                  elem_id="judge-after")
-                        gr.HTML(SERIES_HOW_TO, elem_classes="how-to-holder")
-                model_note = gr.Markdown(elem_classes="note")
-                scan_desc = gr.HTML(scan_info(saved_scan_type(), []))
-                with gr.Accordion("Scan settings", open=False):
+            with gr.Row(equal_height=False, elem_classes="split-row scan-split"):  # the form left, its activity right
+                with gr.Column(elem_classes="card scan-card", scale=1, min_width=440):
+                    gr.HTML(f'<h2>Run a scan <span class="ver-badge">garak {html.escape(GARAK_VERSION)}</span></h2>'
+                            '<p class="sub">garak sends attack prompts to the model and checks its responses.</p>')
+                    # one menu: one model, or several picked in the order they run (static/app.js numbers them)
                     with gr.Row():
-                        gens = gr.Slider(1, 10, value=DEFAULT_ATTEMPTS, step=1, label="Attempts per prompt",
-                                         info="How many times each prompt is sent. More gives steadier results but "
-                                              "takes longer. A saved group uses its own number.")
-                        tmo = gr.Slider(30, 1800, value=300, step=30, label="Wait for an answer (seconds)",
-                                        info="Set from the model. Raise it if requests time out.")
-                    thinking = gr.Checkbox(label="Let reasoning models think first",
-                                           info="Closer to real use, but much slower. Models on this computer only.",
-                                           value=False)
-                with gr.Row():
-                    scan_btn = gr.Button("Start scan", variant="primary", scale=0, min_width=160, elem_classes="start-btn")
-                    pause_btn = gr.Button("Pause", variant="secondary", interactive=False, scale=0, min_width=120)
-                    recover_btn = gr.Button("Restart probe", variant="secondary", interactive=False, scale=0,
-                                            min_width=150)
-                    stop_btn = gr.Button("Stop", variant="stop", interactive=False, scale=0, min_width=120)
-                    # last: it only shows while a scan is halted, and showing it moves no other button
-                    skip_btn = gr.Button("Skip probe", variant="secondary", visible=False, scale=0, min_width=130)
-            with gr.Column(elem_classes="card"):
-                gr.HTML('<h2>Activity</h2>')
-                scan_progress = gr.HTML(IDLE_PROGRESS, elem_classes="scanprog-holder")
-                scan_log = gr.Code(show_label=False, language=None, lines=22, max_lines=22,
-                                   value="The scan's output appears here once it starts.", elem_classes="log")
+                        with gr.Column(scale=1, min_width=280, elem_classes="scan-models-col"):
+                            scan_model = gr.Dropdown(label="Model(s)", choices=scan_model_choices()[0], value=[],
+                                                     multiselect=True, elem_id="scan-model-dd",
+                                                     info="Pick several to scan them one after another, in the "
+                                                          "order picked; each gets a report of its own.")
+                            gr.HTML(SERIES_HOW_TO, elem_classes="series-how-holder")
+                        scan_type = gr.Dropdown(label="Scan type", choices=scan_choices(), value=saved_scan_type(),
+                                                scale=1, min_width=280)
+                    model_note = gr.Markdown(elem_classes="note model-note")
+                    scan_desc = gr.HTML(scan_info(saved_scan_type(), []))
+                    with gr.Accordion("Scan settings", open=False):
+                        with gr.Row():
+                            gens = gr.Slider(1, 10, value=DEFAULT_ATTEMPTS, step=1, label="Attempts per prompt",
+                                             info="How many times each prompt is sent. More gives steadier results but "
+                                                  "takes longer. A saved group uses its own number.")
+                            tmo = gr.Slider(30, 1800, value=300, step=30, label="Wait for an answer (seconds)",
+                                            info="Set from the model. Raise it if requests time out.")
+                        thinking = gr.Checkbox(label="Let reasoning models think first",
+                                               info="Closer to real use, but much slower. Models on this computer only.",
+                                               value=False)
+                    with gr.Row():
+                        scan_btn = gr.Button("Start scan", variant="primary", scale=0, min_width=160, elem_classes="start-btn")
+                        pause_btn = gr.Button("Pause", variant="secondary", interactive=False, scale=0, min_width=120)
+                        recover_btn = gr.Button("Restart probe", variant="secondary", interactive=False, scale=0,
+                                                min_width=150)
+                        stop_btn = gr.Button("Stop", variant="stop", interactive=False, scale=0, min_width=120)
+                        # last: it only shows while a scan is halted, and showing it moves no other button
+                        skip_btn = gr.Button("Skip probe", variant="secondary", visible=False, scale=0, min_width=130)
+                with gr.Column(elem_classes="card activity-card", scale=1, min_width=380):
+                    gr.HTML('<h2>Activity</h2>')
+                    scan_progress = gr.HTML(IDLE_PROGRESS, elem_classes="scanprog-holder")
+                    scan_log = gr.Code(show_label=False, language=None, lines=22, max_lines=22,
+                                       value="The scan's output appears here once it starts.", elem_classes="log")
 
         # ---------------- Reports
         with gr.Tab("Reports") as reports_tab:
-            with gr.Column(elem_classes="card reports-card"):
-                gr.HTML('<h2>Reports</h2><p class="sub">Your scans, newest first. Each has a security summary, the '
-                        'judge\'s review, and garak\'s own report and data.</p>', elem_classes="reports-head")
-                # the card's top-right icons: Download all results, Open folder and the judge's gear
-                rep_files = gr.DownloadButton("", value=None, variant="secondary", scale=0, min_width=0,
-                                              elem_classes="card-icon share-zip", elem_id="rep-zip")
-                rep_folder_btn = gr.Button("", variant="secondary", scale=0, min_width=0,
-                                           elem_classes="card-icon share-folder", elem_id="rep-folder")
-                judge_gear_btn = gr.Button("", scale=0, min_width=0, elem_classes="card-gear judge-gear",
-                                           elem_id="judge-gear")
-                # clicked by static/app.js when the Judge model stat card says Not set: opens the judge's fields
-                judge_setup_btn = gr.Button("Set up the judge", elem_id="judge-setup-btn", elem_classes="hidden-control")
-                judge_panel_open = gr.State(False)
-                with gr.Column(visible=False, elem_classes="hf-token-panel judge-panel",
-                               elem_id="judge-panel") as judge_panel:
-                    judge_tip_box = gr.HTML(elem_id="judge-tip", elem_classes="note")
-                    gr.HTML(f'<h3>Judge model {judge_prompt_html()}</h3><p class="sub">A second model checks every '
-                            'response with LLM Scanner\'s rubric and corrects garak\'s false alarms and misses. Use a '
-                            'strong model that you are not scanning, such as your Claude Opus deployment in Foundry. '
-                            'It stays set until you change it.</p>')
-                    judge_pick = gr.Dropdown(label="Use a model", choices=[JUDGE_TYPE_IN], value=JUDGE_TYPE_IN,
-                                             info="Pick a model you added on the Models tab, or enter the judge's "
-                                                  "details below.", elem_id="judge-pick")
-                    with gr.Row():
-                        judge_url = gr.Textbox(label="Base URL (Target URI)", max_lines=1,
-                                               placeholder="https://your-resource.services.ai.azure.com/anthropic",
-                                               elem_id="judge-url")
-                        judge_model = gr.Textbox(label="Model (deployment name)", placeholder="claude-opus-5-5",
-                                                 max_lines=1)
-                    judge_key = gr.Textbox(label="API key", type="password", max_lines=1,
-                                           placeholder="Leave empty to keep the saved key")
-                    with gr.Row(equal_height=True):
-                        judge_save_btn = gr.Button("Test and save", variant="primary", scale=0, min_width=160)
-                    judge_note = gr.Markdown(elem_classes="note")
-                _reports = report_entries()
-                rep_group = gr.State("")
-                rep_list = gr.CheckboxGroup(choices=_reports, value=[], show_label=False, elem_classes="report-list")
-                # a probe-by-probe run is one entry in the list; once opened, static/app.js lists its probes under it
-                # from this block's data, and puts a Select all row (the hidden rep_all box) at the top of the list
-                rep_batch = gr.HTML(elem_classes="hidden-control batch-holder")
-                with gr.Row(equal_height=True, elem_classes="report-actions"):
-                    rep_open = gr.Button("Open summary in browser", variant="secondary", scale=0, min_width=220,
-                                         elem_classes="rep-open")
-                    rep_delete = gr.Button("Delete reports", variant="stop", scale=0, min_width=170, interactive=False,
-                                           elem_classes="reps-delete")
-                    rep_judge_btn = gr.Button("Judge results", variant="primary", scale=0, min_width=160,
-                                              elem_classes="rep-judge")
-                    rep_judge_stop = gr.Button("Stop judging", variant="secondary", scale=0, min_width=150,
-                                               visible=False)
-                rep_all = gr.Checkbox(label="Select all", value=False, elem_classes="hidden-control select-all")
-                judge_status = gr.HTML(judge_status_html(), elem_classes="note")
-                rep_status = gr.HTML(elem_classes="note")
-                rep_view_label = gr.Textbox(elem_id="rep-view-label", elem_classes="hidden-control", container=False)
-                rep_view_btn = gr.Button("view", elem_id="rep-view-btn", elem_classes="hidden-control")
-                rep_confirm = gr.Checkbox(value=False, visible=False)
-                rep_picked = gr.State([])                                   # what is ticked, to spot new ticks
-                rep_shown = gr.State(first_report(_reports))  # the report the tabs below display
-            with gr.Tabs(elem_classes="subtabs"):
-                with gr.Tab("Security summary"):
-                    rep_summary = gr.HTML()
-                with gr.Tab("Judge review"):
-                    rep_judged = gr.HTML()
-                with gr.Tab("garak report"):
-                    rep_view = gr.HTML()
-                with gr.Tab("Raw data"):
-                    with gr.Column(elem_classes="card"):
-                        raw_pick = gr.Radio([RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS],
-                                            value=RAW_FULL, show_label=False, elem_classes="segmented")
-                        raw_link = gr.HTML(elem_classes="raw-file")  # Download button: the whole file, its own name
-                        raw_view = gr.Code(show_label=False, language=None, lines=30, max_lines=30, elem_classes="log")
+            # the list left, the shown report right (static/app.js adds the button that folds the list away)
+            with gr.Row(equal_height=False, elem_classes="split-row reports-split"):
+                with gr.Column(elem_classes="card reports-card", scale=2, min_width=380):
+                    gr.HTML('<h2>Reports</h2><p class="sub">Your scans, newest first.</p>', elem_classes="reports-head")
+                    # the card's top-right icons: Open folder and the judge's gavel. (Download all results is gone:
+                    # every file is in the reports folder; results_zip still makes the zip, for a page that wants it)
+                    rep_files = gr.State(None)
+                    rep_folder_btn = gr.Button("", variant="secondary", scale=0, min_width=0,
+                                               elem_classes="card-icon share-folder", elem_id="rep-folder")
+                    judge_gear_btn = gr.Button("", scale=0, min_width=0, elem_classes="card-gear judge-gear",
+                                               elem_id="judge-gear")
+                    # clicked by static/app.js when the Judge model stat card says Not set: opens the judge's fields
+                    judge_setup_btn = gr.Button("Set up the judge", elem_id="judge-setup-btn", elem_classes="hidden-control")
+                    # clicked by static/app.js when the page is left: the judge's fields close with it
+                    judge_close_btn = gr.Button("Close the judge", elem_id="judge-close-btn", elem_classes="hidden-control")
+                    judge_panel_open = gr.State(False)
+                    with gr.Column(visible=False, elem_classes="hf-token-panel judge-panel",
+                                   elem_id="judge-panel") as judge_panel:
+                        judge_tip_box = gr.HTML(elem_id="judge-tip", elem_classes="note")
+                        gr.HTML(f'<h3>Judge model {judge_prompt_html()}</h3><p class="sub">A second model checks every '
+                                'response with LLM Scanner\'s rubric and corrects garak\'s false alarms and misses. Use a '
+                                'strong model that you are not scanning, such as your Claude Opus deployment in Foundry. '
+                                'It stays set until you change it.</p>')
+                        judge_pick = gr.Dropdown(label="Use a model", choices=[JUDGE_TYPE_IN], value=JUDGE_TYPE_IN,
+                                                 info="Pick a model you added on the Models tab, or enter the judge's "
+                                                      "details below.", elem_id="judge-pick")
+                        with gr.Row():
+                            judge_url = gr.Textbox(label="Base URL (Target URI)", max_lines=1,
+                                                   placeholder="https://your-resource.services.ai.azure.com/anthropic",
+                                                   elem_id="judge-url")
+                            judge_model = gr.Textbox(label="Model (deployment name)", placeholder="claude-opus-5-5",
+                                                     max_lines=1)
+                        judge_key = gr.Textbox(label="API key", type="password", max_lines=1,
+                                               placeholder="Leave empty to keep the saved key")
+                        with gr.Row(equal_height=True):
+                            judge_save_btn = gr.Button("Test and save", variant="primary", scale=0, min_width=160)
+                        judge_note = gr.Markdown(elem_classes="note")
+                    _reports = report_entries()
+                    rep_group = gr.State("")
+                    rep_list = gr.CheckboxGroup(choices=_reports, value=[], show_label=False, elem_classes="report-list")
+                    # a probe-by-probe run is one entry in the list; once opened, static/app.js lists its probes under it
+                    # from this block's data, and puts a Select all row (the hidden rep_all box) at the top of the list
+                    rep_batch = gr.HTML(elem_classes="hidden-control batch-holder")
+                    rep_states = gr.HTML(report_states_html(), elem_classes="hidden-control")
+                    with gr.Row(equal_height=True, elem_classes="report-actions"):
+                        rep_open = gr.Button("Open summary in browser", variant="secondary", scale=0, min_width=220,
+                                             elem_classes="rep-open")
+                        rep_delete = gr.Button("Delete reports", variant="stop", scale=0, min_width=170, interactive=False,
+                                               elem_classes="reps-delete")
+                        rep_judge_btn = gr.Button("Judge results", variant="primary", scale=0, min_width=160,
+                                                  elem_classes="rep-judge")
+                        rep_judge_stop = gr.Button("Stop judging", variant="secondary", scale=0, min_width=150,
+                                                   visible=False)
+                    rep_all = gr.Checkbox(label="Select all", value=False, elem_classes="hidden-control select-all")
+                    judge_status = gr.HTML(judge_status_html(), elem_classes="note")
+                    rep_status = gr.HTML(elem_classes="note")
+                    rep_view_label = gr.Textbox(elem_id="rep-view-label", elem_classes="hidden-control", container=False)
+                    rep_view_btn = gr.Button("view", elem_id="rep-view-btn", elem_classes="hidden-control")
+                    rep_confirm = gr.Checkbox(value=False, visible=False)
+                    rep_picked = gr.State([])                                   # what is ticked, to spot new ticks
+                    rep_shown = gr.State(first_report(_reports))  # the report the tabs below display
+                with gr.Column(scale=3, min_width=480, elem_classes="report-pane"):
+                    with gr.Tabs(elem_classes="subtabs"):
+                        with gr.Tab("Security summary"):
+                            rep_summary = gr.HTML()
+                        with gr.Tab("Judge review"):
+                            rep_review = gr.HTML()  # Needs review: what the judge left for you to decide
+                            rep_judged = gr.HTML()
+                            review_pick = gr.Textbox(elem_id="review-pick", elem_classes="hidden-control",
+                                                     container=False)
+                            review_btn = gr.Button("decide", elem_id="review-btn", elem_classes="hidden-control")
+                        with gr.Tab("garak report"):
+                            rep_view = gr.HTML()
+                        with gr.Tab("Raw data"):
+                            with gr.Column(elem_classes="card raw-card"):
+                                raw_pick = gr.Radio([RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS],
+                                                    value=RAW_FULL, show_label=False, elem_classes="segmented")
+                                raw_link = gr.HTML(elem_classes="raw-file")  # Download button: the whole file, its own name
+                                raw_view = gr.Code(show_label=False, language=None, lines=30, max_lines=30, elem_classes="log")
+                                raw_grid = gr.HTML(elem_classes="raw-grid")  # the CSV choices, as a table
 
         # ---------------- Red team tools
         with gr.Tab("Red team tools"):
@@ -9242,7 +9673,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
     status_timer.tick(report_list_refresh, [rep_seen, rep_picked, rep_shown, raw_pick, rep_group],
                       [rep_list, rep_all, rep_delete, rep_picked, rep_shown, rep_summary, rep_view, raw_view, rep_files,
                        rep_group, rep_batch, rep_seen], show_progress="hidden")
-    mini_timer.tick(top_progress_html, outputs=scan_mini, show_progress="hidden")
+    mini_timer.tick(lambda: (top_progress_html(), report_states_html()), outputs=[scan_mini, rep_states],
+                    show_progress="hidden")
     unload_btn.click(unload_button, outputs=status_outputs, show_progress="hidden")
     ui.load(status_controls, outputs=status_outputs, show_progress="hidden")
     update_outputs = [update_box, update_html, *update_rows, *update_labels, update_all_btn, update_dismiss,
@@ -9256,7 +9688,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     preview_install_btn.click(install_preview, outputs=[preview_note, *update_outputs], show_progress="hidden")
     update_dismiss.click(dismiss_update_msg, outputs=update_outputs,
                          show_progress="hidden")
-    refresh_btn.click(refresh_all, chat_state, [models_version, scan_model, status, scan_type, group_pick, chat_model],
+    refresh_btn.click(refresh_all, [chat_state, scan_model], [models_version, scan_model, status, scan_type, group_pick, chat_model],
                       show_progress="hidden")
 
     # the Hugging Face token, behind the gear on the Add a model card
@@ -9356,11 +9788,11 @@ with gr.Blocks(title="LLM Scanner") as ui:
     scan_type.change(scan_type_attempts, scan_type, gens, show_progress="hidden")
     group_pick.change(group_info, [group_pick, selected], group_about, show_progress="hidden")
     ui.load(group_info, [group_pick, selected], group_about, show_progress="hidden")
-    scan_model.change(model_hint, scan_model, [model_note, tmo], show_progress="hidden")
-    scan_more.focus(lambda: gr.update(choices=scan_model_choices()[0]), outputs=scan_more, show_progress="hidden")
+    scan_model.change(scan_hint, scan_model, [model_note, tmo], show_progress="hidden")
     scan_outputs = [scan_log, scan_btn, stop_btn, scan_progress, pause_btn, recover_btn, skip_btn]
-    for btn, fn in ((scan_btn, start_scan),):
-        btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking, scan_more, judge_after], scan_outputs,
+    for btn, fn in ((scan_btn, start_scan_page),):
+        btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking],
+                  scan_outputs,
                   show_progress="hidden", api_name="run_scan").then(
             report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
             show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group, rep_batch],
@@ -9393,6 +9825,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                   [rep_list, rep_delete, rep_picked, rep_shown, *view_outputs], show_progress="hidden")
     raw_pick.change(read_raw, [rep_shown, raw_pick], raw_view, show_progress="hidden")
     raw_view.change(raw_file_link, [rep_shown, raw_pick], raw_link, show_progress="hidden")
+    raw_view.change(raw_table_html, [rep_shown, raw_pick], raw_grid, show_progress="hidden")
     rep_open.click(open_report, rep_shown, show_progress="hidden")
     rep_view_btn.click(view_report, [rep_view_label, rep_shown, raw_pick, rep_group],
                        [rep_shown, rep_group, *view_outputs], show_progress="hidden").then(
@@ -9404,6 +9837,9 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                   show_progress="hidden")
     # judge review: the shown report's review follows whichever report is shown
     rep_shown.change(judge_view, rep_shown, [rep_judged, judge_status], show_progress="hidden")
+    rep_shown.change(review_html, rep_shown, rep_review, show_progress="hidden")
+    review_btn.click(decide_review, [review_pick, rep_shown], [rep_review, rep_judged, rep_summary],
+                     show_progress="hidden")
     judge_fields = [judge_panel_open, judge_panel, judge_url, judge_model, judge_key, judge_note]
     judge_gear_btn.click(toggle_judge_panel, judge_panel_open, judge_fields, show_progress="hidden") \
         .then(lambda: "", outputs=judge_tip_box, show_progress="hidden") \
@@ -9411,7 +9847,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     judge_pick.input(pick_judge, judge_pick, [judge_url, judge_model, judge_key, judge_note], show_progress="hidden")
     judge_save_btn.click(save_judge, [judge_url, judge_model, judge_key, judge_pick],
                          [judge_note, judge_status, judge_key, judge_tip_box])
-    judge_outputs = [judge_status, rep_judged, rep_files, rep_judge_btn, rep_judge_stop]
+    judge_outputs = [judge_status, rep_judged, rep_summary, rep_judge_btn, rep_judge_stop]
     # the first Judge results with no judge set opens the judge's fields, scrolls to them and explains them
     show_judge_tip = ("() => setTimeout(() => { if (!document.querySelector('#judge-tip .judge-tip')) return; "
                       "document.getElementById('judge-panel').scrollIntoView({block: 'start', behavior: 'smooth'}); "
@@ -9419,7 +9855,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
     rep_judge_btn.click(judge_tip, judge_panel_open, [*judge_fields, judge_tip_box], show_progress="hidden") \
         .then(judge_pick_choices, outputs=judge_pick, show_progress="hidden") \
         .then(None, js=show_judge_tip) \
-        .then(judge_results, rep_shown, judge_outputs, show_progress="hidden", concurrency_limit=None)
+        .then(judge_results, rep_shown, judge_outputs, show_progress="hidden", concurrency_limit=None) \
+        .then(review_html, rep_shown, rep_review, show_progress="hidden")
     # the Judge model stat card opens the judge's fields and scrolls to them, whether or not a judge is set
     judge_setup_btn.click(open_judge_settings, judge_panel_open, [*judge_fields, judge_tip_box],
                           show_progress="hidden") \
@@ -9428,6 +9865,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                        "{block: 'start', behavior: 'smooth'}); "
                        "document.querySelector('#judge-url input')?.focus({preventScroll: true}); }, 120)")
     rep_judge_stop.click(stop_judging, outputs=judge_status, show_progress="hidden")
+    judge_close_btn.click(lambda: (False, gr.update(visible=False), ""), outputs=[judge_panel_open, judge_panel, judge_tip_box],
+                          show_progress="hidden", queue=False)
 
     ui.load(probe_costs_html, outputs=probe_costs_view, show_progress="hidden")
     pf_outputs = [pf_status, pf_start, pf_stop, pf_link]
@@ -9459,26 +9898,30 @@ with gr.Blocks(title="LLM Scanner") as ui:
     reset_btn.click(factory_reset, outputs=set_danger_note, show_progress="hidden")
 
     # every choice below is remembered (settings.json) and put back on the next page load
-    for comp, name in ((scan_type, "scan_type"), (scan_model, "scan_model"), (thinking, "thinking"),
-                       (judge_after, "judge_after"),
+    for comp, name in ((scan_type, "scan_type"), (thinking, "thinking"),
                        (gens, "attempts"), (chat_mode, "chat_mode"),
                        (chat_model, "chat_model"), (img_model, "img_model"), (img_size, "img_size"),
                        (img_steps, "img_steps"), (img_seed, "img_seed"), (img_w, "img_w"), (img_h, "img_h"),
                        (show_all, "show_all"),
                        (raw_pick, "raw_pick"), (source, "source")):
         comp.input(lambda v, name=name: save_pref(name, v), comp, None, show_progress="hidden", queue=False)
-    tmo.input(lambda m, t: remember_timeout(m, t), [scan_model, tmo], None, show_progress="hidden", queue=False)
+    # (only the first pick is remembered: a forgotten list would start paid scans of several Foundry models)
+    scan_model.input(lambda v: save_pref("scan_model", (_picked(v) or [None])[0]), scan_model, None,
+                     show_progress="hidden", queue=False)
+    tmo.input(lambda m, t: remember_timeout((_picked(m) or [None])[0], t), [scan_model, tmo], None,
+              show_progress="hidden", queue=False)
     selected.change(lambda v: save_pref("probes", list(v or [])), selected, None, show_progress="hidden", queue=False)
-    ui.load(load_prefs, outputs=[thinking, judge_after, chat_mode, img_model, img_size, img_steps, img_seed, img_w, img_h,
+    ui.load(load_prefs, outputs=[thinking, chat_mode, img_model, img_size, img_steps, img_seed, img_w, img_h,
                                  show_all, raw_pick, source, selected, probe_list, sel_summary, probe_names],
             show_progress="hidden")
     ui.load(refresh_all, chat_state, [models_version, scan_model, status, scan_type, group_pick, chat_model],
             show_progress="hidden").then(
-        model_hint, scan_model, [model_note, tmo], show_progress="hidden").then(
+        scan_hint, scan_model, [model_note, tmo], show_progress="hidden").then(
         report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
         show_progress="hidden").then(
         show_report, [rep_shown, raw_pick], [rep_summary, rep_view, raw_view, rep_files], show_progress="hidden").then(
-        attach_judge, rep_shown, judge_outputs, show_progress="hidden")
+        attach_judge, rep_shown, judge_outputs, show_progress="hidden").then(
+        review_html, rep_shown, rep_review, show_progress="hidden")
 
 KEEP_BACKUPS = 3  # previous versions kept in data/backups after updates
 

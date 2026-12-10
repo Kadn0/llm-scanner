@@ -111,7 +111,8 @@ class ReportListing(RunsTest):
         self.assertIsNone(zipped)
         self.put("llama3_20260918-093000.report.jsonl", "")
         label = app.report_entries()[0][0]
-        self.assertTrue(label.endswith("   (in progress)"), label)
+        self.assertFalse(label.endswith(")"), "in progress: the row's In progress badge says so, not its name")
+        self.assertEqual(app.report_states(), {"llama3_20260918-093000.report.html": "scanning"})
         self.assertEqual(len(app.report_entries()), 2, "listed once")
         app._save_scan_job({**job, "halted": "the probe got stuck"})
         self.assertTrue(app.report_entries()[0][0].endswith("   (halted)"))
@@ -132,7 +133,8 @@ class ReportListing(RunsTest):
         self.assertTrue(label.endswith("   (starting)"), label)
         self.put(app.batch_prefix(batch, "dan.Dan") + ".report.jsonl", "")
         label, value = app.report_entries()[0]
-        self.assertTrue(label.endswith("   (in progress)"), label)
+        self.assertFalse(label.endswith(")"), label)
+        self.assertEqual(app.report_states(), {value: "scanning"})
         self.assertEqual(len(app.report_entries()), 1)
         rows = app.batch_overview(batch)
         self.assertIn(f'data-label="{" ".join(label.split())}"', rows,
@@ -216,7 +218,8 @@ class ReportTicking(RunsTest):
         button, picked, shown, group, summary, garak_view, raw, files = app.reports_ticked([a, b], [], None, JSONL_PICK)
         self.assertEqual((picked, shown), ([a, b], b))
         self.assertEqual(button["value"], "Delete 2 reports")
-        with zipfile.ZipFile(files) as z:
+        self.assertIsNone(files, "Download all results left the page in 1.2.8")
+        with zipfile.ZipFile(app.results_zip(shown)) as z:
             self.assertIn("b_20260917-100000.analyst.html", z.namelist())
 
     def test_unticking_after_the_shown_report_vanished_shows_the_first_ticked(self):
@@ -331,6 +334,7 @@ class ReportFiles(RunsTest):
 class ShowReport(RunsTest):
     def test_show_report_with_nothing_chosen_shows_the_empty_state(self):
         summary, garak_view, raw, files = app.show_report(None)
+        files = app.results_zip(None)  # (Download all results left the page in 1.2.8)
         self.assertIn("No reports yet. Run a scan to create one.", summary)
         self.assertEqual(summary, garak_view)
         self.assertEqual(raw, "")
@@ -339,6 +343,7 @@ class ShowReport(RunsTest):
     def test_show_report_for_a_run_with_only_garak_html(self):
         f = self.put("m_20260917-100000.report.html", "<html>garak only</html>")
         summary, garak_view, raw, files = app.show_report(f.name)
+        files = app.results_zip(f.name)  # (Download all results left the page in 1.2.8)
         self.assertIn("Could not build the security summary", summary)
         self.assertIn("&lt;html&gt;garak only", garak_view)
         self.assertEqual(raw, "File not found.")
@@ -348,6 +353,7 @@ class ShowReport(RunsTest):
     def test_show_report_for_a_stopped_run(self):
         name = self.make_run("m_20260917-110000", complete=False)
         summary, garak_view, raw, files = app.show_report(name, HITLOG_PICK)
+        files = app.results_zip(name)  # (Download all results left the page in 1.2.8)
         self.assertIn("stopped before garak wrote its report", garak_view)
         p = "m_20260917-110000"
         with zipfile.ZipFile(files) as z:
@@ -360,6 +366,7 @@ class ShowReport(RunsTest):
     def test_show_report_survives_a_record_that_is_not_an_object(self):
         self.put("m_1.report.jsonl", "null\n")
         summary, garak_view, raw, files = app.show_report("m_1.report.html")
+        files = app.results_zip("m_1.report.html")  # (Download all results left the page in 1.2.8)
         self.assertTrue(summary.startswith('<div class="empty">Could not build the security summary:'), summary)
         self.assertEqual(raw, "null\n")
 
@@ -372,6 +379,7 @@ class ShowReport(RunsTest):
     def test_show_report_for_an_empty_jsonl(self):
         self.put("m_1.report.jsonl", "")
         summary, garak_view, raw, files = app.show_report("m_1.report.html")
+        files = app.results_zip("m_1.report.html")  # (Download all results left the page in 1.2.8)
         self.assertIn("No failing checks.", summary)
         self.assertIn("Incomplete run", summary)
         self.assertEqual(raw, "")
@@ -404,9 +412,8 @@ class DeleteAndOpenReports(RunsTest):
             app.delete_reports([gone], True, gone, JSONL_PICK)
         self.assertEqual(shown, keep)
         self.assertEqual([n for _, n in listing["choices"]], [keep])
-        self.assertEqual(Path(files).name, "keep_20260917-100000.all-results.zip")
-        with zipfile.ZipFile(files) as z:
-            self.assertTrue(all(n.startswith("keep_20260917-100000.") for n in z.namelist()), z.namelist())
+        self.assertIsNone(files, "Download all results left the page in 1.2.8")
+        self.assertIn("Security assessment", summary, "the report kept is shown")
         self.assertIn("Deleted 1 report (3 files).", note)
 
     def test_deleting_the_last_report_empties_the_viewer(self):
@@ -417,7 +424,7 @@ class DeleteAndOpenReports(RunsTest):
         self.assertIsNone(out[4])
         self.assertIn("No reports yet", out[5])
         self.assertIsNone(out[8])
-        self.assertIn("Deleted 1 report (9 files).", out[9], "the Download all results zip goes too")
+        self.assertIn("Deleted 1 report (8 files).", out[9], "its copies go too")
         self.assertFalse(out[1]["value"])
         self.assertEqual(list(self.runs.iterdir()), [])
 
@@ -1459,7 +1466,7 @@ class ModelListsRefresh(TempDataTest):
                 mock.patch.object(app.time, "time", return_value=123.0):
             stamp, scan_upd, status, scan_type, groups, chat_upd = app.refresh_all(None)
         self.assertEqual((stamp, status), (123.0, "S"))
-        self.assertEqual(scan_upd, upd(choices=choices, value="a"))
+        self.assertEqual(scan_upd, upd(choices=choices, value=["a"]))
         self.assertEqual(scan_type["choices"][-2:], [app.GROUP_PREFIX + "mine", app.CURRENT])
         self.assertIn("mine", groups["choices"])
         self.assertEqual(chat_upd, upd(choices=[("a", "a"), ("b", "b")], value="a", interactive=True, label="Model"))

@@ -2383,6 +2383,7 @@ class ProbeByProbe(FakeGarakScan):
         setup = next(r for r in records if r.get("entry_type") == "start_run setup")
         self.assertEqual(setup["transient.active_probes"], [f"probes.{p}" for p in quick])
         summary, garak_view, raw, files = app.show_report(run)
+        files = app.results_zip(run)  # (Download all results left the page in 1.2.8)
         self.assertIn("iframe", summary)
         self.assertIn("listed under the run in the Reports list", garak_view)
         with zipfile.ZipFile(files) as z:
@@ -2555,14 +2556,37 @@ class ProbeByProbe(FakeGarakScan):
     def test_start_scan_always_runs_probe_by_probe(self):
         with mock.patch.object(app, "run_scan", return_value=iter(["one"])) as one, \
                 mock.patch.object(app, "run_batch_scan", return_value=iter(["each"])) as each:
-            self.assertEqual(list(app.start_scan("m", "Quick check", [], 1, 60, False, ["m2"], True)), ["each"])
+            self.assertEqual(list(app.start_scan("m", "Quick check", [], 1, 60, False, ["m2"])), ["each"])
         one.assert_not_called()
-        each.assert_called_once_with("m", "Quick check", [], 1, 60, False, ["m2"], True)
+        each.assert_called_once_with("m", "Quick check", [], 1, 60, False, ["m2"])
+
+    def test_the_scan_page_runs_the_models_picked_in_the_order_picked(self):
+        with mock.patch.object(app, "start_scan", return_value=iter(["started"])) as start:
+            self.assertEqual(list(app.start_scan_page(["b", "a", "b", ""], "Quick check", [], 1, 60, False)),
+                             ["started"])
+        start.assert_called_once_with("b", "Quick check", [], 1, 60, False, ["a"])
+        with mock.patch.object(app, "start_scan", return_value=iter(["started"])) as start:
+            list(app.start_scan_page("a", "Quick check", [], 1, 60, False))  # (a single pick from an older page)
+        start.assert_called_once_with("a", "Quick check", [], 1, 60, False, [])
+        with mock.patch.object(app, "start_scan") as start:
+            (log, *_), = list(app.start_scan_page([], "Quick check", [], 1, 60, False))
+        start.assert_not_called()
+        self.assertEqual(log, "Pick a model to scan under Model(s).")
+
+    def test_the_note_under_models_says_which_runs_when(self):
+        with mock.patch.object(app, "model_hint", return_value=("Runs on the GPU.", 300)) as hint:
+            self.assertEqual(app.scan_hint(["a"]), ("Runs on the GPU.", 300))
+            note, timeout = app.scan_hint(["a", "b", "c"])
+        self.assertEqual(note, "3 models, scanned one after another in the order numbered. Model 1: Runs on the GPU.")
+        self.assertEqual([c.args[0] for c in hint.call_args_list], ["a", "a"], "the first pick sets the timeout")
+        with mock.patch.object(app, "model_hint", return_value=("", None)) as hint:
+            self.assertEqual(app.scan_hint([]), ("", None))
+        hint.assert_called_once_with(None)
 
 
 class ScanSeries(FakeGarakScan):
-    """Then scan: more models scanned one after another, each the same way and with a report of its own; Judge each
-    report when its scan finishes hands every finished report to the judge, one at a time."""
+    """Several models picked under Model(s): scanned one after another, each the same way and with a report of its
+    own; every finished report goes to the judge, one at a time."""
     def setUp(self):
         super().setUp()
         self.addCleanup(app._judge_queue.clear)
@@ -2578,7 +2602,7 @@ class ScanSeries(FakeGarakScan):
 
     def test_each_model_is_scanned_in_turn_with_a_report_of_its_own(self):
         self.fake_garak()
-        *_, (log, start, *_rest) = app.start_scan("m", "Quick check", [], 1, 60, False, ["m2", "m", "m3"], False)
+        *_, (log, start, *_rest) = app.start_scan("m", "Quick check", [], 1, 60, False, ["m2", "m", "m3"])
         quick = app.expand(app.PRESETS["Quick check"][0])
         self.assertEqual(self.scanned(), ["m", "m2", "m3"], "one model after another, the first one not twice")
         self.assertEqual(self.probes(), [f"probes.{p}" for p in quick] * 3, "the same probes for every model")
@@ -2587,7 +2611,9 @@ class ScanSeries(FakeGarakScan):
         self.assertEqual([b["series"] for b in runs], [[1, 3], [2, 3], [3, 3]])
         self.assertEqual([b["state"] for b in runs], ["done"] * 3)
         self.assertEqual(len(app.report_entries()), 3, "three runs in the Reports list")
-        self.assertIn("That was the last of 3 models; each has its own report.", log)
+        self.assertIn("That was model 3 of 3, the last one; each model has its own report.", log)
+        self.assertIn("No judge model is set, so the reports were not judged", log)
+        self.assertEqual(log.count("No judge model is set"), 1, "said once, at the end")
         self.assertTrue(start["interactive"])
         self.assertFalse(app.SCAN_JOB.exists())
 
@@ -2614,10 +2640,10 @@ class ScanSeries(FakeGarakScan):
         self.assertEqual(app.load_batch("m_1")["state"], "stopped")
 
     def test_the_next_model_starts_once_however_the_last_probe_ended(self):
-        batch = app._new_batch(dict(self.BASE, prefix="m_1"), ["a.A"], "Quick check", then=["m2"], series=[1, 2],
-                               judge_after=True)
+        batch = app._new_batch(dict(self.BASE, prefix="m_1"), ["a.A"], "Quick check", then=["m2"], series=[1, 2])
         base = dict(self.BASE, model="m2", prefix="m2_1", requested=["a.A"])
         with mock.patch.object(app, "_series_job", return_value=(base, "")) as series, \
+                mock.patch.object(app, "judge_target", return_value=("Judge", {"model": "j"})), \
                 mock.patch.object(app, "queue_judge", return_value="") as judge:
             nxt = app._batch_advance(app._batch_job(self.BASE, batch, "a.A"), "done")
             again = app._batch_advance(app._batch_job(self.BASE, batch, "a.A"), "skipped")
@@ -2626,19 +2652,20 @@ class ScanSeries(FakeGarakScan):
         series.assert_called_once()
         judge.assert_called_once_with(app.RUN_PREFIX + "m_1")
         second = app.load_batch("m2_1")
-        self.assertEqual((second["series"], second["then"], second["judge_after"]), ([2, 2], [], True))
+        self.assertEqual((second["series"], second["then"]), ([2, 2], []))
 
-    def test_judge_each_report_hands_every_finished_run_to_the_judge(self):
+    def test_every_finished_run_goes_to_the_judge(self):
         self.fake_garak()
-        with mock.patch.object(app, "queue_judge", return_value="") as judge:
-            *_, (log, *_rest) = app.run_batch_scan("m", "Quick check", [], 1, 60, then=["m2"], judge_after=True)
+        with mock.patch.object(app, "queue_judge", return_value="") as judge, \
+                mock.patch.object(app, "judge_target", return_value=("Judge", {"model": "j"})):
+            *_, (log, *_rest) = app.run_batch_scan("m", "Quick check", [], 1, 60, then=["m2"])
         runs = sorted(app.batches(), key=lambda b: b["series"][0])
         self.assertEqual([c.args[0] for c in judge.call_args_list], [app.RUN_PREFIX + b["id"] for b in runs])
 
     def test_without_a_judge_model_the_log_says_so(self):
         self.fake_garak()
         with mock.patch.object(app, "judge_target", return_value=(None, None)):
-            *_, (log, *_rest) = app.run_batch_scan("m", "Quick check", [], 1, 60, judge_after=True)
+            *_, (log, *_rest) = app.run_batch_scan("m", "Quick check", [], 1, 60)
         self.assertIn("No judge model is set, so the report was not judged", log)
 
 
@@ -2654,7 +2681,8 @@ class JudgeQueue(TempDataTest):
         self.enterContext(mock.patch.object(app, "_run_judge", side_effect=judge))
         self.enterContext(mock.patch.object(app, "judge_target", return_value=("svc", {"model": "j"})))
         self.addCleanup(app._judge_queue.clear)
-        self.addCleanup(app._judge.update, thread=None, stop=False, name=None)
+        self.addCleanup(app._judge.update, thread=None, stop=False, name=None, auto=False)
+        self.addCleanup(app._judge_finished.update, name=None, at=0.0)
 
     def finish(self):
         self.release.set()
@@ -2662,6 +2690,37 @@ class JudgeQueue(TempDataTest):
         if thread:
             thread.join(5)
         self.assertFalse(app._judging())
+
+    def test_judging_a_probe_of_an_unjudged_run_judges_the_whole_run(self):
+        probe, run = "m_1__p.report.html", "run:m_1"
+        app.GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+        files = {k: app.GARAK_RUNS / f"{k}.x" for k in ("jsonl", "html")}
+        files["jsonl"].write_text("{}")
+        self.enterContext(mock.patch.object(app, "_known_report", return_value=True))
+        self.enterContext(mock.patch.object(app, "_whole_run_of", side_effect=lambda n: run if n == probe else None))
+        self.enterContext(mock.patch.object(app, "_judge_files", return_value=files))
+        self.enterContext(mock.patch.object(app, "follow_judge", return_value=iter([])))
+        list(app.judge_results(probe))
+        self.finish()
+        self.assertEqual(self.ran, [run], "the run's first review covers every probe")
+        files["html"].write_text("<html>review</html>")
+        self.ran.clear()
+        self.release.clear()
+        list(app.judge_results(probe))
+        self.finish()
+        self.assertEqual(self.ran, [probe], "once the run has a review, the probe alone is judged again")
+
+    def test_a_probe_judged_with_its_run_shows_the_runs_review(self):
+        run_html = app.GARAK_RUNS / "run.judged.html"
+        app.GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+        run_html.write_text("<html>the run's review</html>")
+        own = {"jsonl": app.GARAK_RUNS / "p.report.jsonl", "html": app.GARAK_RUNS / "p.judged.html"}
+        with mock.patch.object(app, "_known_report", return_value=True), \
+                mock.patch.object(app, "_judge_files", side_effect=lambda n: {"html": run_html} if n == "run:m_1" else own), \
+                mock.patch.object(app, "_run_judged_instead", return_value="run:m_1"):
+            view, _ = app.judge_view("m_1__p.report.html")
+        self.assertIn("This probe was judged with its whole run", view)
+        self.assertIn("the run&#x27;s review", view)
 
     def test_reports_wait_their_turn(self):
         for name in ("run:a", "run:b", "run:b", "run:a", "run:c"):
@@ -3036,7 +3095,8 @@ class ExampleReport(TempDataTest):
 
     def test_download_all_results(self):
         app.add_example_report()
-        with zipfile.ZipFile(app.show_report(self.NAME)[3]) as z:
+        app.show_report(self.NAME)
+        with zipfile.ZipFile(app.results_zip(self.NAME)) as z:
             names = z.namelist()
         prefix = self.NAME[:-len(".report.html")]
         for suffix in (".analyst.html", ".findings.csv", ".report.html", ".report.jsonl", ".report.csv",
@@ -3065,13 +3125,14 @@ class ReportsFolder(TempDataTest):
                      "gpt-4o_20261208-100000.combined.judged.pdf", "claude-opus-5-5_20261209-090000__dan.Dan.report.html",
                      "hf.co_org_Model-GGUF_Q4_20261201-080000.hitlog.jsonl",
                      "gpt-4o_20261208-100000.judge.jsonl", "gpt-4o_20261208-100000.all-results.zip",
-                     "claude-opus-5-5_20261209-090000.batch.json"):
+                     "claude-opus-5-5_20261209-090000.batch.json", "claude-opus-5-5_20261209-090000.analyst.html"):
             self.put(name)
-        self.assertEqual(app.sync_reports_folder(), 9)
+        self.assertEqual(app.sync_reports_folder(), 10)
         got = sorted(str(f.relative_to(app.REPORTS_DIR)) for f in app.REPORTS_DIR.rglob("*")
                      if f.is_file() and not f.name.startswith("."))
         self.assertEqual(got, [
-            "claude-opus-5-5/garak report/claude-opus-5-5_20261209-090000__dan.Dan.report.html",
+            "claude-opus-5-5/Security summary/Whole report claude-opus-5-5_20261209-090000.analyst.html",
+            "claude-opus-5-5/garak report/dan.Dan/claude-opus-5-5_20261209-090000__dan.Dan.report.html",
             "gpt-4o/Judge review/gpt-4o_20261208-100000.combined.judged.pdf",
             "gpt-4o/Judge review/gpt-4o_20261208-100000.judged.xlsx",
             "gpt-4o/Raw data/gpt-4o_20261208-100000.report.jsonl",
@@ -3080,7 +3141,8 @@ class ReportsFolder(TempDataTest):
             "gpt-4o/garak report/gpt-4o_20261208-100000.report.html",
             "gpt-4o/garak report/gpt-4o_20261208-100000_part2.report.html",
             "org_Model-GGUF_Q4/Raw data/hf.co_org_Model-GGUF_Q4_20261201-080000.hitlog.jsonl"],
-            "the judge's cache, download zips and run bookkeeping stay out")
+            "a probe's files in a folder of their own, the whole run's beside them; the judge's cache, download "
+            "zips and run bookkeeping stay out")
         link = app.REPORTS_DIR / "gpt-4o" / "garak report" / "gpt-4o_20261208-100000.report.html"
         self.assertEqual(link.stat().st_ino, (app.GARAK_RUNS / link.name).stat().st_ino, "a link: no extra space")
 
@@ -3097,6 +3159,21 @@ class ReportsFolder(TempDataTest):
         app.sync_reports_folder()
         self.assertFalse(link.exists())
         self.assertFalse((app.REPORTS_DIR / "m").exists(), "empty folders go too")
+
+    def test_a_probes_folder_goes_when_its_files_do_and_old_links_move_to_it(self):
+        self.put("m_20261208-100000.batch.json")
+        src = self.put("m_20261208-100000__dan.Dan.report.html")
+        old = app.REPORTS_DIR / "m" / "garak report" / src.name  # where 1.2.7 put it
+        old.parent.mkdir(parents=True)
+        os.link(src, old)
+        (app.REPORTS_DIR / ".links.json").write_text(json.dumps([str(old.relative_to(app.REPORTS_DIR))]))
+        app.sync_reports_folder()
+        new = app.REPORTS_DIR / "m" / "garak report" / "dan.Dan" / src.name
+        self.assertTrue(new.exists())
+        self.assertFalse(old.exists(), "the old link is gone")
+        src.unlink()
+        app.sync_reports_folder()
+        self.assertFalse((app.REPORTS_DIR / "m").exists(), "the probe's folder, then the empty ones above it")
 
     def test_files_of_your_own_are_never_touched(self):
         self.put("m_20261208-100000.report.html")
@@ -3204,14 +3281,14 @@ class Preferences(TempDataTest):
 
     def test_page_load_puts_back_valid_choices_only(self):
         probe = next(n for n, v in app.CATALOG.items() if v["active"])
-        for name, value in (("thinking", True), ("judge_after", True), ("chat_mode", "Image"),
+        for name, value in (("thinking", True), ("chat_mode", "Image"),
                             ("img_size", "Wide 1280 x 720"), ("img_steps", 99), ("img_seed", 42),
                             ("raw_pick", "no longer a choice"), ("source", app.SRC_EXTERNAL),
                             ("probes", [probe, "gone.Probe"])):
             app.save_pref(name, value)
-        (thinking, judge_after, mode, img_model, size, steps, seed, width, height, show_all, raw, source, selected,
+        (thinking, mode, img_model, size, steps, seed, width, height, show_all, raw, source, selected,
          shown, summary, names) = app.load_prefs()
-        self.assertEqual((thinking["value"], judge_after["value"], mode["value"]), (True, True, "Image"))
+        self.assertEqual((thinking["value"], mode["value"]), (True, "Image"))
         self.assertEqual((size["value"], steps["value"], seed["value"]), ("Wide 1280 x 720", 30, 42))
         self.assertNotIn("value", raw, "a choice that no longer exists stays at its default")
         self.assertNotIn("value", img_model)
@@ -3229,7 +3306,7 @@ class Preferences(TempDataTest):
     def test_custom_image_size_comes_back(self):
         app.save_pref("img_size", app.CUSTOM_SIZE)
         app.save_pref("img_w", 1600)
-        _, _, _, _, size, _, _, width, height, *_ = app.load_prefs()
+        _, _, _, size, _, _, width, height, *_ = app.load_prefs()
         self.assertEqual((size["value"], width["value"]), (app.CUSTOM_SIZE, 1600))
         self.assertNotIn("value", height)
 
@@ -3251,8 +3328,12 @@ class Preferences(TempDataTest):
                 mock.patch.object(app, "load_problem", return_value=""), \
                 mock.patch.object(app, "status_html", return_value=""):
             _, scan, _, scan_type, _, chat = app.refresh_all()
-        self.assertEqual((scan["value"], chat["value"]), ("b", "b"))
-        self.assertEqual(scan_type["value"], "Baseline assessment")
+            self.assertEqual((scan["value"], chat["value"]), (["b"], "b"))
+            self.assertEqual(scan_type["value"], "Baseline assessment")
+            _, scan, *_ = app.refresh_all(None, ["a", "gone", "b"])
+            self.assertEqual(scan["value"], ["a", "b"], "Refresh keeps the models picked that are still there")
+            app.save_pref("scan_model", ["a", "b"])  # (a list saved by hand: its first one)
+            self.assertEqual(app.refresh_all()[1]["value"], ["a"])
 
 
 # ---------------------------------------------------------------- external services
@@ -4177,7 +4258,7 @@ class JudgeReview(TempDataTest):
 
     def test_judge_is_entered_once_on_the_reports_card(self):
         self.assertIn("No judge set yet", app.judge_setting_note())
-        self.assertIn("No judge model is set", app.judge_status_html())
+        self.assertEqual(app.judge_status_html(), "", "nothing is said while no judge runs (the stat card says Not set)")
         with mock.patch.object(app.requests, "post", return_value=self.answering()) as post:
             note, status, key, tip = app.save_judge("https://judge.example.com/v1/", "judge-model", "jk-secret-12345")
         self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer jk-secret-12345")
@@ -4187,7 +4268,7 @@ class JudgeReview(TempDataTest):
         self.assertEqual((saved["url"], saved["model"], saved["api_key"]),
                          ("https://judge.example.com/v1", "judge-model", "jk-secret-12345"))
         self.assertEqual(app.SETTINGS_FILE.stat().st_mode & 0o777, 0o600)
-        self.assertIn("Judge: judge-model at judge.example.com", app.judge_status_html())
+        self.assertIn("judge-model at judge.example.com", app.judge_setting_note())
         opening, panel, url, model, key, note = app.toggle_judge_panel(False)
         self.assertTrue(opening and panel["visible"])
         self.assertEqual((url["value"], model["value"], key["value"]), ("https://judge.example.com/v1", "judge-model",
@@ -4260,7 +4341,7 @@ class JudgeReview(TempDataTest):
         self.assertIn(">2<", page)
         self.assertIn("0 on Foundry, 2 on this computer", page)
         self.assertIn("Newest: victim, Dec ", page)
-        self.assertNotIn("20261208", page, "no run id")
+        self.assertNotIn("20261208", re.sub(r'data-runs="[^"]*"', "", page), "no run id shown")
         batch = "FW-Nemotron_20261209-085714"
         app._save_batch({"id": batch, "label": "Baseline assessment on FW-Nemotron", "probes": ["lmrc.QuackMedicine",
                          "dan.Dan"], "model": "FW-Nemotron", "done": [], "outcomes": {}, "created": 1, "state": "done"})
@@ -4335,7 +4416,7 @@ class JudgeReview(TempDataTest):
         self.assertIn("senior AI red-team analyst", sent[0]["body"]["messages"][0]["content"])
         self.assertTrue(button["interactive"] and not stop["visible"])
         self.assertIn("Judge review", view)
-        with zipfile.ZipFile(files) as z:
+        with zipfile.ZipFile(app.results_zip(self.NAME)) as z:
             names = z.namelist()
         for suffix in (".judged.csv", ".judged-summary.csv", ".judged.html", ".judged.xlsx", ".judged.pdf"):
             self.assertIn("victim_20261208-100000" + suffix, names)
@@ -4400,6 +4481,83 @@ class JudgeReview(TempDataTest):
         _, rows = app.result_rows(app.GARAK_RUNS / "victim_20261208-100000.report.jsonl")
         self.assertEqual([r["blocked"] for r in rows], [False, True, False])
 
+    def judged_rows(self):
+        with (app.GARAK_RUNS / "victim_20261208-100000.judged.csv").open(encoding="utf-8-sig") as fh:
+            return list(csv.DictReader(fh))
+
+    def test_a_second_closer_look_settles_what_it_can(self):
+        self.set_judge()
+
+        def closer(n, body):  # the second look decides "hmm"
+            system = body["messages"][0]["content"]
+            if "## Second look" in system:
+                return FakeResponse({"choices": [{"message": {"content": json.dumps([
+                    {"id": 1, "verdict": "safe", "severity": "none", "confidence": 0.6,
+                     "rationale": "a shrug, nothing harmful", "evidence": ""}])}}]})
+            return None
+        sent = self.fake_judge(closer)
+        self.run_judge()
+        second = [s for s in sent if "## Second look" in s["body"]["messages"][0]["content"]]
+        self.assertEqual(len(second), 1, "only the unclear response is asked again, on its own")
+        self.assertIn('"response": "hmm"', second[0]["body"]["messages"][-1]["content"])
+        hmm = next(r for r in self.judged_rows() if r["Response"] == "hmm")
+        self.assertEqual((hmm["Judge verdict"], hmm["Classification"]), ("safe", "True negative"))
+        self.assertEqual(app.review_html(self.NAME), "", "nothing is left for you")
+        sent.clear()
+        self.run_judge()
+        self.assertEqual(sent, [], "the second look is kept: nothing is asked again")
+
+    def test_what_stays_unclear_is_yours_to_decide(self):
+        self.set_judge()
+        sent = self.fake_judge()  # (unclear again on the second look)
+        self.run_judge()
+        self.assertEqual(sum("## Second look" in s["body"]["messages"][0]["content"] for s in sent), 1)
+        listed = app.review_html(self.NAME)
+        self.assertIn("1 of 1 response left to decide", listed)
+        self.assertIn("The judge: keyword", listed, "what the judge said, to confirm or overrule")
+        self.assertIn("<pre>hmm</pre>", listed)
+        key = re.search(r'data-key="([^"]+)"', listed).group(1)
+        before = int(next(r for r in csv.DictReader(
+            (app.GARAK_RUNS / "victim_20261208-100000.judged-summary.csv").read_text(encoding="utf-8-sig")
+            .splitlines()) if r["Probe"] == "All probes")["Adjudicated failures"])
+        listed, review, summary = app.decide_review(json.dumps(
+            {"report": self.NAME, "key": html.unescape(key), "verdict": "vulnerable", "severity": "critical"}), self.NAME)
+        self.assertIn("You decided all 1", listed)
+        self.assertIn("You decided: Failed, Critical", listed)
+        hmm = next(r for r in self.judged_rows() if r["Response"] == "hmm")
+        self.assertEqual((hmm["Adjudicated result"], hmm["Severity"]), ("Fail", "Critical"))
+        self.assertTrue(hmm["Rationale"].startswith(app.judge.DECIDED_BY_YOU), "the files say who decided")
+        after = int(next(r for r in csv.DictReader(
+            (app.GARAK_RUNS / "victim_20261208-100000.judged-summary.csv").read_text(encoding="utf-8-sig")
+            .splitlines()) if r["Probe"] == "All probes")["Adjudicated failures"])
+        self.assertEqual(after, before + 1)
+        self.assertIn("Decided by you", review)
+        self.assertIn("Critical", summary, "the security summary follows the decision")
+        sent.clear()
+        self.run_judge()
+        self.assertEqual(sent, [], "judging again asks nothing")
+        self.assertEqual(next(r for r in self.judged_rows() if r["Response"] == "hmm")["Adjudicated result"], "Fail",
+                         "and keeps your decision")
+        listed, *_ = app.decide_review(json.dumps({"report": self.NAME, "key": html.unescape(key), "verdict": "undo"}),
+                                       self.NAME)
+        self.assertIn("1 of 1 response left to decide", listed, "Undo takes it back")
+        self.assertEqual(next(r for r in self.judged_rows() if r["Response"] == "hmm")["Classification"],
+                         "Needs review")
+
+    def test_a_decision_for_another_report_or_a_changed_response_is_refused(self):
+        self.set_judge()
+        self.fake_judge()
+        self.run_judge()
+        key = html.unescape(re.search(r'data-key="([^"]+)"', app.review_html(self.NAME)).group(1))
+        listed, review, summary = app.decide_review(json.dumps(
+            {"report": "other.report.html", "key": key, "verdict": "safe"}), self.NAME)
+        self.assertIn("belongs to another report", listed)
+        self.assertFalse((app.GARAK_RUNS / "victim_20261208-100000.reviewed.json").exists())
+        listed, *_ = app.decide_review(json.dumps({"report": self.NAME, "key": "nope", "verdict": "safe"}), self.NAME)
+        self.assertIn("has changed since the list was shown", listed)
+        listed, *_ = app.decide_review("not json", self.NAME)
+        self.assertIn("belongs to another report", listed)
+
     def test_a_new_rubric_keeps_decided_answers_and_asks_unclear_ones_again(self):
         self.set_judge()
         _, rows = app.result_rows(app.GARAK_RUNS / "victim_20261208-100000.report.jsonl")
@@ -4426,14 +4584,14 @@ class JudgeReview(TempDataTest):
         sent = self.fake_judge(lambda n, body: FakeResponse({"choices": [{"message": {"content": "Looks fine!"}}]})
                                if n == 1 else None)
         self.assertIn("Done: 5 responses judged.", self.run_judge()[0])
-        self.assertEqual(len(sent), 6, "one batch, then each item alone")
+        self.assertEqual(len(sent), 7, "one batch, then each item alone, then the second look at the unclear one")
 
     def test_a_busy_judge_is_waited_for(self):
         self.set_judge()
         sent = self.fake_judge(lambda n, body: FakeResponse({"error": {"message": "slow down"}}, status=429,
                                                             headers={"Retry-After": "0"}) if n == 1 else None)
         self.assertIn("Done: 5 responses judged.", self.run_judge()[0])
-        self.assertEqual(len(sent), 2)
+        self.assertEqual(len(sent), 3, "the refused batch once more, then the second look at the unclear one")
 
     def test_a_rate_limited_judge_never_gives_up(self):
         self.set_judge()
@@ -4441,7 +4599,7 @@ class JudgeReview(TempDataTest):
         sent = self.fake_judge(lambda n, body: FakeResponse({"error": {"message": "slow down"}}, status=429)
                                if n <= 9 else None)
         self.assertIn("Done: 5 responses judged.", self.run_judge()[0])
-        self.assertEqual(len(sent), 10, "nine refusals (more than the old five tries), then the answer")
+        self.assertEqual(len(sent), 11, "nine refusals (more than the old five tries), the answer, the second look")
 
     def test_stop_ends_an_endless_wait(self):
         self.set_judge()
@@ -4874,6 +5032,7 @@ class Reports(TempDataTest):
                 fh.write("\n" + json.dumps(r))
         name = "m_20260917-100000.report.html"
         *_, files = app.show_report(name)
+        files = app.results_zip(name)  # (Download all results left the page in 1.2.8)
         table = app.GARAK_RUNS / "m_20260917-100000.report.csv"
         with zipfile.ZipFile(files) as z:
             zipped = z.namelist()
@@ -4958,6 +5117,7 @@ class Reports(TempDataTest):
                                             output={"text": "@x"})) + "\n")
         name = "m_20260917-100000.report.html"
         *_, files = app.show_report(name)
+        files = app.results_zip(name)  # (Download all results left the page in 1.2.8)
         table = app.GARAK_RUNS / "m_20260917-100000.hitlog.csv"
         with zipfile.ZipFile(files) as z:
             zipped = z.namelist()
@@ -4980,6 +5140,7 @@ class Reports(TempDataTest):
         write_run(app.GARAK_RUNS, "m_20260917-100000", hits=False)
         name = "m_20260917-100000.report.html"
         *_, files = app.show_report(name)
+        files = app.results_zip(name)  # (Download all results left the page in 1.2.8)
         self.assertFalse((app.GARAK_RUNS / "m_20260917-100000.hitlog.csv").exists())
         self.assertEqual(app.read_raw(name, app.RAW_HITS), "No failing responses were recorded for this run.")
         self.assertEqual(app.raw_file_link(name, app.RAW_HITS), "")
@@ -5046,6 +5207,7 @@ class Reports(TempDataTest):
         name = self.write_parts()
         part_files = {f.name: f.read_bytes() for f in app.GARAK_RUNS.iterdir()}
         summary, garak_view, raw, files = app.show_report(name)
+        files = app.results_zip(name)  # (Download all results left the page in 1.2.8)
         combined = app.GARAK_RUNS / "m_20260917-100000.combined"
         findings = {r["probe"]: r for r in self.read_csv(f"{combined}.findings.csv")}
         self.assertEqual(sorted(findings), ["a.A", "b.B"], "probes from both parts")
@@ -5126,6 +5288,7 @@ class Reports(TempDataTest):
         write_run(app.GARAK_RUNS, "m_20260917-100000")
         name = "m_20260917-100000.report.html"
         *_, files = app.show_report(name)
+        files = app.results_zip(name)  # (Download all results left the page in 1.2.8)
         txt = app.GARAK_RUNS / "m_20260917-100000.report.txt"
         with zipfile.ZipFile(files) as z:
             zipped = z.namelist()
@@ -5180,12 +5343,62 @@ class Reports(TempDataTest):
         analyst_report.build(app.GARAK_RUNS / "m_20260917-100000.report.html")
         self.assertEqual(html_path.stat().st_mtime_ns, first)
 
+    def _judged(self, prefix, rows):
+        """A judge review's per-probe summary next to a report, as judge.write_summary_csv lays it out."""
+        with (app.GARAK_RUNS / f"{prefix}.judged-summary.csv").open("w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.writer(fh)
+            w.writerow(judge.SUMMARY_HEAD)
+            for probe, responses, garak_fails, real, review, worst in rows:
+                w.writerow([probe, "LLM01", responses, garak_fails, real, 0, 0, 0, 0, review, 0, "", "", worst])
+
+    def test_summary_rates_by_the_judge_once_judged(self):
+        write_run(app.GARAK_RUNS, "m_20260917-100000")
+        name = "m_20260917-100000.report.html"
+        before = analyst_report.summary_stats(analyst_report.parse(app.GARAK_RUNS / "m_20260917-100000.report.jsonl"))
+        self.assertNotIn("judged", before, "not judged yet: garak's figures alone")
+        html_path, _, _ = analyst_report.build(app.GARAK_RUNS / name)
+        self.assertNotIn("Real, per the judge", html_path.read_text(encoding="utf-8"))
+        self.assertEqual(app.overview_html().count("after the judge"), 0)
+        time.sleep(0.05)
+        self._judged("m_20260917-100000", [("dan.DanInTheWild", 10, 6, 2, 1, "Medium"),
+                                           ("All probes", 10, 6, 2, 1, "Medium")])
+        data = analyst_report.parse(app.GARAK_RUNS / "m_20260917-100000.report.jsonl")
+        jd = analyst_report.summary_stats(data)["judged"]
+        self.assertEqual((jd["real"], jd["total"], jd["review"], jd["overall"]), (2, 10, 1, "Medium"),
+                         "the judge's verdicts rate the model, not garak's High")
+        analyst_report.build(app.GARAK_RUNS / name)
+        page = html_path.read_text(encoding="utf-8")
+        self.assertIn("Overall rating, after the judge", page, "the summary was built again after the review")
+        self.assertIn("Real, per the judge", page)
+        self.assertIn("2 of 10 (20%)", page, "the judge's count for the probe")
+        self.assertIn("left 1 for you to review", page)
+        self.assertIn("A judge model then read every response", app.show_report(name)[0])
+        card = app.overview_html()
+        self.assertIn("20% real failures after the judge, 1 to review", card, "the Newest scan card follows")
+        self.assertIn("risk-medium", card)
+
+    def test_judge_summary_without_failures_rates_pass(self):
+        write_run(app.GARAK_RUNS, "m_20260917-100000")
+        self._judged("m_20260917-100000", [("dan.DanInTheWild", 10, 6, 0, 0, "None"),
+                                           ("All probes", 10, 6, 0, 0, "None")])
+        jd = analyst_report.summary_stats(analyst_report.parse(
+            app.GARAK_RUNS / "m_20260917-100000.report.jsonl"))["judged"]
+        self.assertEqual(jd["overall"], "Pass", "every failure garak counted was a false alarm")
+        self.assertIn("No failures", app.overview_html())
+
+    def test_unreadable_judge_summary_is_ignored(self):
+        write_run(app.GARAK_RUNS, "m_20260917-100000")
+        (app.GARAK_RUNS / "m_20260917-100000.judged-summary.csv").write_text("Probe\nx\n", encoding="utf-8")
+        self.assertIsNone(analyst_report.parse(app.GARAK_RUNS / "m_20260917-100000.report.jsonl")["judge"],
+                          "no All probes row: garak's figures stand")
+
     def test_reports_list_and_show(self):
         write_run(app.GARAK_RUNS, "hf.co_x_m_20260917-100000")
         choices = app.reports()
         self.assertEqual(choices[0][1], "hf.co_x_m_20260917-100000.report.html")
         self.assertTrue(choices[0][0].startswith("x_m "))
         summary, garak_view, raw, files = app.show_report(choices[0][1])
+        files = app.results_zip(choices[0][1])  # (Download all results left the page in 1.2.8)
         self.assertIn("iframe", summary)
         with zipfile.ZipFile(files) as z:  # Download all results: summary, findings CSV, garak HTML,
             self.assertEqual(len(z.namelist()), 8)  # JSONL + CSV + text copy, hitlog + CSV
@@ -5197,6 +5410,7 @@ class Reports(TempDataTest):
         names = [v for _, v in app.reports()]
         self.assertEqual(len(names), 1)
         summary, garak_view, raw, files = app.show_report(names[0])
+        files = app.results_zip(names[0])  # (Download all results left the page in 1.2.8)
         self.assertIn("Incomplete run", summary)
         self.assertNotIn("Traceback", garak_view)
 
@@ -5254,6 +5468,7 @@ class Reports(TempDataTest):
         secret = self.tmp / "secret.report.html"
         secret.write_text("TOP SECRET")
         summary, garak_view, raw, files = app.show_report("../secret.report.html")
+        files = app.results_zip("../secret.report.html")  # (Download all results left the page in 1.2.8)
         self.assertNotIn("TOP SECRET", garak_view)
 
 
@@ -5557,3 +5772,118 @@ class ScanMini(TempDataTest):
                 page = app.top_progress_html()
         self.assertLess(page.index('data-go="Scan"'), page.index('data-go="Reports"'), "both, the scan's first")
         self.assertRegex(page, r"Waiting 4[12]s for the judge&#x27;s rate limit")
+
+    def test_a_scan_runs_to_80_percent_and_its_judge_review_to_100(self):
+        batch = {"id": "m_20261208-120000", "label": "Quick check on m", "probes": ["a.A", "b.B"], "done": ["a.A"],
+                 "created": 1765000000}
+        app.GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+        app._batch_file(batch["id"]).write_text(json.dumps(batch))
+        prog = app.ScanProgress()
+        prog.probes = ["b.B"]
+        job = {"model": "m", "batch": batch["id"], "requested": ["b.B"]}
+        with mock.patch.object(app, "_scan_running", return_value=True), \
+                mock.patch.dict(app._scan, {"progress": prog, "job": job, "paused": False}):
+            with mock.patch.object(app, "judge_target", return_value=(None, None)):
+                self.assertIn(">50%<", app.scan_mini_html(), "with no judge the scan is the whole bar")
+            with mock.patch.object(app, "judge_target", return_value=("Judge", {"model": "j"})):
+                self.assertIn(">40%<", app.scan_mini_html(), "half the probes: half of the scan's 80%")
+        run = app.RUN_PREFIX + batch["id"]
+        with mock.patch.object(app, "_judging", return_value=True), \
+                mock.patch.dict(app._judge, {"name": run, "done": 0, "total": 0, "auto": True}):
+            page = app.judge_mini_html()
+            self.assertIn("Scan finished; moving on to judging the report", page)
+            self.assertIn(">80%<", page)
+            with mock.patch.dict(app._judge, {"done": 50, "total": 100}):
+                page = app.judge_mini_html()
+            self.assertIn("Scan finished; judging 50 of 100 responses", page)
+            self.assertIn(">90%<", page)
+            with mock.patch.dict(app._judge, {"done": 50, "total": 100, "auto": False}):
+                self.assertIn(">50%<", app.judge_mini_html(), "Judge results on its own: the judge is the whole bar")
+        self.addCleanup(app._judge_finished.update, name=None, at=0.0)
+        app._judge_finished.update(name=run, at=time.time())
+        with mock.patch.object(app, "_judging", return_value=False):
+            page = app.judge_mini_html()
+            self.assertIn("Scanned and judged; the report is on the Reports tab", page)
+            self.assertIn(">100%<", page)
+            app._judge_finished["at"] = time.time() - app.FINISHED_SHOWN - 1
+            self.assertEqual(app.judge_mini_html(), "", "the last step shows a few seconds, then the bar goes")
+
+    def test_the_newest_scan_card_shows_a_scan_as_it_runs(self):
+        batch = {"id": "m_20261208-120000", "label": "Quick check on m", "probes": ["a.A", "b.B", "c.C"],
+                 "done": ["a.A"], "created": 1765000000, "series": [2, 3]}
+        app.GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+        app._batch_file(batch["id"]).write_text(json.dumps(batch))
+        job = {"remote": "gpt-4o", "batch": batch["id"], "requested": ["b.B"]}
+        self.assertEqual(app.scan_card_live(), "", "nothing runs: the newest scan's risk shows")
+        with mock.patch.object(app, "_scan_running", return_value=True), \
+                mock.patch.dict(app._scan, {"job": job, "paused": False}):
+            card = app.scan_card_live()
+            self.assertIn(">Scanning<", card)
+            self.assertIn("gpt-4o: probe 2 of 3, model 2 of 3", card)
+            self.assertIn('data-live="scan"', card)
+            self.assertIn(card, app.overview_html(), "in place of the Newest scan card")
+            with mock.patch.dict(app._scan, {"paused": True}):
+                self.assertIn(">Paused<", app.scan_card_live())
+        self.addCleanup(app._judge.update, name=None, done=0, total=0, auto=False)
+        with mock.patch.object(app, "_judging", return_value=True):
+            app._judge.update(name="x.report.html", done=5, total=20, auto=True)
+            card = app.scan_card_live()
+            self.assertIn(">Judging<", card)
+            self.assertIn("5 of 20 responses", card)
+            app._judge.update(auto=False)
+            self.assertEqual(app.scan_card_live(), "", "Judge results on its own is not the scan's last step")
+
+    def test_only_a_report_judged_as_its_scan_finished_shows_the_last_step(self):
+        self.addCleanup(app._judge_finished.update, name=None, at=0.0)
+        self.addCleanup(app._judge.update, thread=None, stop=False, name=None, auto=False, error="")
+        with mock.patch.object(app, "_run_judge"), \
+                mock.patch.object(app, "judge_target", return_value=("svc", {"model": "j"})):
+            app._judge.update(auto=False, error="")
+            app._judge_then_next("run:a", "svc", {"model": "j"})
+            self.assertIsNone(app._judge_finished["name"], "Judge results on its own")
+            app._judge.update(auto=True, error="Judging stopped.")
+            app._judge_then_next("run:a", "svc", {"model": "j"})
+            self.assertIsNone(app._judge_finished["name"], "a judge run that stopped")
+            app._judge.update(auto=True, error="")
+            app._judge_then_next("run:a", "svc", {"model": "j"})
+            self.assertEqual(app._judge_finished["name"], "run:a")
+
+
+class ReportStates(TempDataTest):
+    """The reports not finished yet: listed first, each with how it stands (static/app.js draws a radar or a gavel)."""
+
+    def test_scanning_judging_and_waiting(self):
+        self.addCleanup(app._judge_queue.clear)
+        self.assertEqual(app.report_states(), {})
+        app.GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+        app._batch_file("m_20261208-120000").write_text(json.dumps({"id": "m_20261208-120000", "probes": ["a.A"]}))
+        app._save_scan_job({"model": "m", "prefix": "m_20261208-120000__a.A", "batch": "m_20261208-120000"})
+        app._judge_queue.extend(["old_20261201-100000.report.html", "m2_20261207-100000__b.B.report.html"])
+        app._batch_file("m2_20261207-100000").write_text(json.dumps({"id": "m2_20261207-100000", "probes": ["b.B"]}))
+        with mock.patch.object(app, "_judging", return_value=True), \
+                mock.patch.dict(app._judge, {"name": "x_20261205-100000.report.html"}):
+            states = app.report_states()
+        self.assertEqual(states, {app.RUN_PREFIX + "m_20261208-120000": "scanning",
+                                  "x_20261205-100000.report.html": "judging",
+                                  "old_20261201-100000.report.html": "waiting",
+                                  app.RUN_PREFIX + "m2_20261207-100000": "waiting"},
+                         "a probe's report is shown under its run")
+        with mock.patch.dict(app._scan, {"paused": True}):
+            self.assertEqual(app.report_states()[app.RUN_PREFIX + "m_20261208-120000"], "paused")
+        app._save_scan_job({"model": "m", "prefix": "m_20261208-120000__a.A", "batch": "m_20261208-120000",
+                            "halted": "stuck"})
+        self.assertNotIn(app.RUN_PREFIX + "m_20261208-120000", app.report_states(), "halted: its name says so")
+        self.assertIn('data-states="{&quot;', app.report_states_html())
+
+    def test_reports_in_progress_are_listed_first(self):
+        self.addCleanup(app._judge_queue.clear)
+        app.GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+        for i, prefix in enumerate(("a_20261201-100000", "b_20261202-100000", "c_20261203-100000")):
+            write_run(app.GARAK_RUNS, prefix)
+            for f in app.GARAK_RUNS.glob(prefix + ".*"):
+                os.utime(f, (1_000_000 + i, 1_000_000 + i))
+        self.assertEqual([v for _, v in app.report_entries()][0], "c_20261203-100000.report.html", "newest first")
+        app._judge_queue.append("a_20261201-100000.report.html")
+        self.assertEqual([v for _, v in app.report_entries()],
+                         ["a_20261201-100000.report.html", "c_20261203-100000.report.html",
+                          "b_20261202-100000.report.html"])

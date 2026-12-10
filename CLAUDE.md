@@ -89,11 +89,13 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   `/anthropic`, the rest at `/openai/v1`) and reports a reason per name. Test and add reads the service's model lists
   (`discover_models`: `/models` OpenAI-style, `/v1/models` Anthropic) with or without a Model, adds what answers
   and offers a long list in Multi add; on Foundry the catalog and Claude's default names are only guesses.
-- A report's files download as one zip (Download all results, `results_zip`, rebuilt only when a file changed);
-  a probe-by-probe run adds a CSV per probe, and its results table download is a zip of them (`probe_csvs_zip`).
-  Download all results and Open folder are icons beside the Reports card's gear. Open folder opens `data/reports`,
-  `<model>/<kind>/` hard links to garak's runs folder (`sync_reports_folder`; the real files never move, since garak
-  and the app expect one flat folder), and only what its `.links.json` lists is ever removed. The list's top row is Select all
+- Download all results left the page in 1.2.8 (the reports folder holds every file; `results_zip` stays for tests and
+  callers); `show_report` still writes the CSV and text copies. A probe-by-probe run adds a CSV per probe, and its
+  results table download is a zip of them (`probe_csvs_zip`). Open folder and the gavel (the judge's settings) are
+  icons on the Reports card. Open folder opens `data/reports`, `<model>/<kind>/<probe>/` plus the run's own files
+  beside the probe folders as "Whole report ..." (`organized_report_paths`), hard links to garak's runs folder
+  (`sync_reports_folder`; the real files never move, since garak and the app expect one flat folder), and only what
+  its `.links.json` lists is ever removed. The list's top row is Select all
   (app.js, driving the hidden `rep_all`), and an open probe-by-probe run lists its probes under its row, from the
   hidden `rep_batch` block's data (`batch_overview`); a probe's row sends the report name through `rep_view_label`.
 - Lists follow ServiceNow, the user's reference. The Models list's headings sort (natural order, reversed, off) by the
@@ -112,11 +114,18 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   saved answers and the key check), keeps garak's loop for probes it marks not parallelisable, writes the report in
   attempt order, and paces requests with a gate like `JudgeGate`. The OpenAI client's own retries are off then, so
   every 429 reaches the gate; garak's backoff still retries it.
-- Then scan (a series): every model's run is its own batch, chained by `then` and `series` in the batch file;
-  `_batch_finished` starts the next model's run (once, `followed`) and hands the finished run to `queue_judge`
-  when Judge each report is ticked. Stop ends the series. The judge takes queued reports one at a time
-  (`_judge_then_next`). The Then scan list is deliberately not remembered: a forgotten pick would start paid scans
-  of several Foundry models; the judge checkbox is (`judge_after`).
+- Model(s) on the Scan page is one multiselect, numbered in pick order (app.js `markRunOrder`); several picks are a
+  series: every model's run is its own batch, chained by `then` and `series` in the batch file; `_batch_finished`
+  starts the next model's run (once, `followed`) and, whenever a judge is set, hands the finished run to `queue_judge`
+  (no checkbox: every report is judged). Stop ends the series. The judge takes queued reports one at a time
+  (`_judge_then_next`); an auto run fills the top bar's last 20% (`SCAN_SHARE`) and shows Finished for
+  `FINISHED_SHOWN` seconds. Only the first pick is remembered: a forgotten list would start paid scans of several
+  Foundry models. The Reports list's In progress section and badges come from `report_states` (hidden `rep_states`).
+- The judge settles what it can: `_second_look` asks each unclear answer again alone (`judge.SECOND_LOOK`, kept with
+  `second`, so once). What stays unclear or unjudged is the Needs review list (`review_html`); a person's decision
+  goes to `<prefix>.reviewed.json` (`decide_review`, through the hidden `review_pick` / `review_btn`) and overrides the
+  judge's answer in every review file (`_with_decisions`, rewritten from the saved answers without a judge call). The
+  security summary reads `<prefix>.judged-summary.csv` (`analyst_report.read_judged`) and is rebuilt when it changes.
 - The judge never gives up on a busy or rate-limited service: `JudgeGate` holds every worker for Retry-After or a
   used-up window's reset (`rate_limit_wait`), drops one worker per 429 and adds one back after `JUDGE_RAMP` answers.
   Only Stop, a refused key or a missing model end a run.
@@ -138,7 +147,8 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   or the rows past that height move into columns off the right edge.
 - Gradio keeps top-level custom CSS rules as written, but inside `@media` only a copy prefixed with
   `.gradio-container ... .contain`: there, style only elements inside `.contain` (not `body` or `.gradio-container`)
-  and take light/dark colors from variables.
+  and take light/dark colors from variables. Write the rule bare (`.split-row`): Gradio adds the prefix, and a
+  rule written with it gets it twice and matches nothing.
 - Gradio pads HTML blocks 12px more than form controls; `.html-container` padding is zeroed so cards share one
   left edge.
 - Real garak can't scan the tests' fake Ollama (it streams `/api/chat`; garak wants one JSON reply). For an end to

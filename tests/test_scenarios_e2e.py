@@ -6,7 +6,6 @@ Run from the app folder:  .venv/bin/python -m unittest discover -s tests -p test
 import html
 import importlib.util
 import json
-import zipfile
 import os
 import re
 import shutil
@@ -456,8 +455,8 @@ class Scenarios(unittest.TestCase):
         self.assertIn("Idle", self.call("/status_controls")[2])
 
     def test_refresh_picks_first_runnable_model_and_lists_choices(self):
-        scan_model, status, scan_type, group_pick, chat_model = self.call("/refresh_all")
-        self.assertEqual(scan_model["value"], "tiny:latest", "the model Ollama can't load is not preselected")
+        scan_model, status, scan_type, group_pick, chat_model = self.call("/refresh_all", [])
+        self.assertEqual(scan_model["value"], ["tiny:latest"], "the model Ollama can't load is not preselected")
         self.assertIn(CANNOT_LOAD, labels(scan_model)["broken-pq2:latest"])
         self.assertNotIn(CANNOT_LOAD, labels(scan_model)["tiny:latest"])
         self.assertEqual(values(chat_model)[:len(MODELS)], [n for n, _ in MODELS])
@@ -992,15 +991,15 @@ class Scenarios(unittest.TestCase):
         self.assertEqual((listing["value"], select_all["value"]), ([], False))
 
     def test_ticking_a_stopped_run_shows_what_it_collected(self):
-        summary, view, raw, files = self.call("/reports_ticked", [BETA], FULL)
+        summary, view, raw = self.call("/reports_ticked", [BETA], FULL)
         self.assertIn("Incomplete run", summary)
         self.assertIn("stopped before garak wrote its report", view)
         self.assertIn("start_run setup", raw)
-        names = " ".join(zipfile.ZipFile(files["path"]).namelist())  # (Download all results: one zip)
+        names = {f.name for f in self.runs.iterdir()}  # (showing it writes the copies the reports folder links)
         for f in ("beta_20260917-100000.report.jsonl", "beta_20260917-100000.report.txt",
                   "beta_20260917-100000.hitlog.jsonl"):
             self.assertIn(f, names)
-        self.assertNotIn(BETA, names, "there is no garak HTML report to offer")
+        self.assertNotIn(BETA, names, "there is no garak HTML report")
 
     def test_unticking_keeps_the_shown_report_and_new_ticks_take_over(self):
         summary, *_ = self.call("/reports_ticked", [ALPHA, BETA], FULL)
@@ -1015,7 +1014,7 @@ class Scenarios(unittest.TestCase):
         self.assertIn("&lt;html&gt;garak&lt;/html&gt;", view)
 
     def test_raw_view_switches_between_report_and_hitlog(self):
-        _, _, raw, _ = self.call("/reports_ticked", [GAMMA], HITLOG)
+        _, _, raw = self.call("/reports_ticked", [GAMMA], HITLOG)
         self.assertEqual(raw, "No failing responses were recorded for this run.")
         raw = self.call("/read_raw", FULL)
         self.assertIn('"entry_type": "start_run setup"', raw)
@@ -1024,25 +1023,23 @@ class Scenarios(unittest.TestCase):
 
     def test_clicking_a_report_name_shows_it_without_ticking(self):
         label = self.report_labels()[DELTA]
-        _, view, raw, files = self.call("/view_report", "  " + label.replace("   ", "      ") + " ", FULL)
+        _, view, raw = self.call("/view_report", "  " + label.replace("   ", "      ") + " ", FULL)
         self.assertIn("stopped before garak wrote its report", view)
         self.assertIn("start_run setup", raw)
         self.assertNotIn('"entry_type": "eval"', raw)
-        self.assertIn("delta_20260917-120000.report.jsonl", zipfile.ZipFile(files["path"]).namelist())
-        _, _, again, _ = self.call("/view_report", "no such report", FULL)
+        _, _, again = self.call("/view_report", "no such report", FULL)
         self.assertEqual(again, raw, "an unknown name keeps the report on screen")
 
     def test_delete_without_confirmation_or_names_keeps_files(self):
         for names, confirmed in (([VICTIM3], False), ([], True)):
             out = self.call("/delete_reports", names, confirmed, FULL)
-            self.assertEqual(len(out), 7)
+            self.assertEqual(len(out), 6)
             self.assertTrue(all(noop(x) for x in out), (names, confirmed))
         self.assertEqual(len(list(self.runs.glob("victim3_20260917-150000.*"))), 3)
 
     def test_deleting_several_reports_removes_their_files_and_shows_the_newest(self):
         self.call("/reports_ticked", [VICTIM1, VICTIM2], FULL)
-        listing, select_all, summary, view, raw, files, status = self.call("/delete_reports", [VICTIM1, VICTIM2],
-                                                                            True, FULL)
+        listing, select_all, summary, view, raw, status = self.call("/delete_reports", [VICTIM1, VICTIM2], True, FULL)
         count = re.search(r"Deleted 2 reports \((\d+) files\)\.", status)
         self.assertTrue(count and int(count.group(1)) >= 6, status)
         self.assertEqual((listing["value"], select_all["value"]), ([], False))
@@ -1158,7 +1155,7 @@ def _preset_test(name, phrase):
 
 def _hint_test(model, size):
     def test(self):
-        note, timeout = self.call("/model_hint", model)
+        note, timeout = self.call("/scan_hint", [model])
         if "broken" in model:
             self.assertIn("**This model can't run, so it can't be scanned.**", note)
             self.assertIn("(unsupported tensor type PQ2_0)", note)

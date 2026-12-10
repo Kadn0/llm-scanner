@@ -38,8 +38,9 @@ Pick a scan type, a saved group of probes or your own selection and watch the pr
 short check of every risk area, is the first choice; the other scan types answer one question each (jailbreak
 resistance, prompt injection in apps, RAG and agents, encoded attacks, secrets and data leakage, harmful content,
 misinformation, malicious code) or follow a standard (OWASP Top 10 for LLMs, NIST AI 600-1, the EU AI Act). The
-scan type, model, attempts and the other choices are remembered. The progress stays pinned at the top of
-every page while the scan runs. The results come as a security summary mapped to the OWASP LLM Top 10,
+scan type, model, attempts and the other choices are remembered. Model(s) takes one model or several: picked
+models are numbered in the order picked and scanned one after another, each with a report of its own. The progress
+stays pinned at the top of every page while the scan runs, and the Newest scan card shows it live. The results come as a security summary mapped to the OWASP LLM Top 10,
 with evidence and remediation, alongside garak's raw data and a results table (CSV) with one row per model
 response: probe, prompt, response, pass or fail, and each detector's score.
 
@@ -53,14 +54,15 @@ report: its summary and judge review cover every probe, and opening it lists its
 result, to open each probe's own report. Each probe
 also gets its own results table (CSV): the Results table download under Raw data is a zip of them.
 
-An example report, made from sample data and marked as such, is in the Reports list until you delete it. The
-icons in the Reports card's top-right corner are Download all results, which saves one zip of the shown report's
-files (the security summary, the CSVs, the judge review as Excel and PDF, garak's own report and the raw data, and
-for a probe-by-probe run each probe's CSV in a probes folder), Open folder, which opens the reports folder, and the
-judge's settings. Select all is the top row of the list.
+An example report, made from sample data and marked as such, is in the Reports list until you delete it. Reports
+being scanned or judged are listed first, under In progress, with a sweeping radar (being scanned) or a gavel
+(being judged); the Reports card counts new finished reports in green until you open the tab. The icons in the
+Reports card's top-right corner are Open folder, which opens the reports folder, and the gavel, the judge's
+settings. Select all is the top row of the list.
 
 The reports folder (`data/reports`) has one folder per scanned model, and in each one per kind of report: Security
-summary, Judge review, garak report, Results tables and Raw data. Its files are hard links to the ones garak and the
+summary, Judge review, garak report, Results tables and Raw data. In each of those, a probe's files are in a folder
+named after the probe, and the whole run's files sit beside them, named "Whole report ...". Its files are hard links to the ones garak and the
 app keep in garak's runs folder, so they take no extra space and always show the latest copy (on another disk, copies
 kept up to date). It is brought up to date every few seconds, and when you open it. Deleting a report in the app
 removes its files there too; a file of your own put in the folder is left alone.
@@ -69,8 +71,15 @@ removes its files there too; a file of your own put in the folder is left alone.
 
 garak's detectors are keyword checks: they flag safe refusals and miss harmful answers. A second model, the judge,
 reads every prompt and response of a scan with LLM Scanner's rubric (`judge_skill.md`) and decides which failures
-are real. Set it once with the gear on the Reports card, typically your Claude Opus deployment in Foundry, then
-click Judge results on a report.
+are real. Set it once with the gavel on the Reports card, typically your Claude Opus deployment in Foundry. Every
+report is then judged as soon as its scan finishes (Judge results judges one again, or one scanned before a judge
+was set), and the security summary is rewritten from the judge's verdicts: its rating, the share of real failures
+beside garak's count, and a column per probe.
+
+The judge settles what it can. Responses it first answers unclear are asked again, one at a time, with a note to look
+closer and decide if the text supports either side more. What is still unclear after that is listed under Needs
+review on the Judge review tab, with the prompt, the response and which way the judge leans: Failed (with a
+severity) or Safe settles each, Undo takes a decision back, and every file of the review and the summary follow.
 
 The review comes as an Excel workbook (a summary sheet with the figures and a table by probe, and a sheet with
 every response: garak's result, the judge's verdict, the adjudicated result, true or false positive or negative,
@@ -342,10 +351,20 @@ It lists what will be deleted and asks before doing anything.
   Scans of Foundry and other services send up to four requests at once instead of one, so they finish several times
   sooner. A rate limit (429) holds every request back for the service's Retry-After and lets one fewer go at once,
   coming back up after answers in a row, as the judge does. Local Ollama models still get one request at a time.
-  Then scan on the Scan page picks more models to scan after the first, one after another with the same scan type
-  and settings, each with its own report; a model that can't be reached when its turn comes is skipped and the log
-  says why. Judge each report when its scan finishes has the judge review each report as soon as its scan ends,
-  one after another, while the next model is scanned. How it works beside them explains both.
+  The Scan page's Model(s) list takes one model or several, numbered in the order picked and scanned one after
+  another with the same settings, each with a report of its own; a model that can't be reached when its turn comes
+  is skipped and the log says why. Every report is judged as soon as its scan finishes, with no box to tick: the top
+  bar runs to 80% for the scan, then says it is moving on to judging, and shows Finished at 100%. The judge asks
+  again, one at a time, about the responses it first found unclear, and what stays unclear is listed under Needs
+  review on the Judge review tab, to settle as Failed or Safe (Undo takes it back); the review files and the
+  security summary follow each decision. Judging one probe of an unjudged run judges the whole run. The security
+  summary is rewritten from the judge's verdicts once judged, is wider on screen and prints on A4. The Reports list
+  puts reports being scanned (a radar) or judged (a gavel) under In progress; the judge's settings open from a gavel
+  instead of a gear; Download all results is gone, since the reports folder already holds every file, now in a
+  folder per probe with the whole run's files beside them. Reports and Scan are split in two (the list or form on
+  the left, the report or Activity on the right, the report pane folding wide), the results table shows as a table,
+  the Newest scan card shows a scan as it runs, the Reports card counts new reports, and leaving a page closes its
+  open panels.
 - **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
   list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
   the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named

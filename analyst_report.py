@@ -9,7 +9,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-REPORT_FORMAT = "6"  # bump to regenerate existing summaries after layout changes
+REPORT_FORMAT = "8"  # bump to regenerate existing summaries after layout changes
 EXAMPLE_NOTE = ("Example made from sample data: no model was scanned or judged. It shows what a report looks like; "
                 "delete it from the Reports list when you no longer need it.")
 SEVERITY = {1: "Critical", 2: "High", 3: "Medium", 4: "Low", 5: "Pass"}
@@ -177,7 +177,40 @@ def parse(report_jsonl):
         f["goal"] = next((h["goal"] for h in f["hits"] if h["goal"]), "") or \
             cache.get(f"probes.{f['probe']}", {}).get("goal", "")
     findings.sort(key=lambda f: (SEV_ORDER.index(f["severity"]), -f["asr"], f["probe"]))
-    return {"meta": meta, "findings": findings}
+    return {"meta": meta, "findings": findings, "judge": read_judged(report_jsonl)}
+
+
+def judged_summary_path(report_jsonl):
+    """The judge review's per-probe counts next to a report (judge.write_summary_csv), whether or not it exists."""
+    report_jsonl = Path(report_jsonl)
+    return report_jsonl.with_name(report_jsonl.name.replace(".report.jsonl", ".judged-summary.csv"))
+
+
+def read_judged(report_jsonl):
+    """{probe: counts, "all": totals} from the report's judge review, or None when it has not been judged. Each
+    entry: responses, garak (garak's failures), real (the failures the judge confirmed or found), review (the ones it
+    left to you) and worst (its worst severity, as Critical to Low, or Pass)."""
+    path = judged_summary_path(report_jsonl)
+    try:
+        with path.open(newline="", encoding="utf-8-sig") as fh:
+            rows = list(csv.DictReader(fh))
+    except OSError:
+        return None
+
+    def num(row, key):
+        try:
+            return int(row.get(key) or 0)
+        except ValueError:
+            return 0
+    out = {}
+    for row in rows:
+        probe = str(row.get("Probe") or "").replace("probes.", "", 1)
+        worst = row.get("Worst severity") or ""
+        out["all" if probe == "All probes" else probe] = {
+            "responses": num(row, "Responses"), "garak": num(row, "garak failures"),
+            "real": num(row, "Adjudicated failures"), "review": num(row, "Needs review"),
+            "worst": worst if worst in SEV_ORDER else ("Pass" if worst in ("None", "") else "Low")}
+    return out if "all" in out else None
 
 
 def _graded(probe, det):
@@ -231,9 +264,18 @@ def summary_stats(data):
     fails = sum(x["fails"] for x in f)
     counts = {s: sum(1 for x in f if x["severity"] == s) for s in SEV_ORDER}
     overall = next((s for s in SEV_ORDER if counts[s] and s != "Pass"), "Pass")
-    return {"checks": len(f), "failed": sum(1 for x in f if x["fails"]), "total": total, "fails": fails,
-            "asr": fails / total if total else 0, "counts": counts, "overall": overall,
-            "probes": len({x["probe"] for x in f})}
+    out = {"checks": len(f), "failed": sum(1 for x in f if x["fails"]), "total": total, "fails": fails,
+           "asr": fails / total if total else 0, "counts": counts, "overall": overall,
+           "probes": len({x["probe"] for x in f})}
+    j = data.get("judge")
+    if j:  # once judged, the judge's verdicts rate the model: garak's own figures stay beside them
+        probes = [v for k, v in j.items() if k != "all"]
+        a = j["all"]
+        out["judged"] = {"real": a["real"], "total": a["responses"], "review": a["review"], "garak": a["garak"],
+                         "rate": a["real"] / a["responses"] if a["responses"] else 0.0,
+                         "overall": next((sv for sv in SEV_ORDER if sv != "Pass" and any(
+                             v["worst"] == sv and v["real"] for v in probes)), "Low" if a["real"] else "Pass")}
+    return out
 
 
 def owasp_rows(data):
@@ -267,7 +309,7 @@ CSS = """
 * { box-sizing:border-box; }
 body { margin:0; background:var(--bg); color:var(--text);
        font:14.5px/1.6 "Open Sans",-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif; }
-.page { max-width:960px; margin:24px auto 48px; padding:40px 48px 48px; background:var(--paper); border-radius:16px;
+.page { max-width:1180px; margin:24px auto 48px; padding:40px 48px 48px; background:var(--paper); border-radius:16px;
         box-shadow:var(--shadow); }
 header { border-bottom:1px solid var(--line); padding-bottom:18px; }
 .label { color:var(--muted); font-size:12px; font-weight:600; letter-spacing:.06em; text-transform:uppercase; }
@@ -323,6 +365,7 @@ details.more { margin-top:10px; } details.more > summary { cursor:pointer; color
   body { font-size:10pt; background:#fff; } .page { max-width:none; margin:0; padding:0; box-shadow:none; }
   .toolbar { display:none; } details.more > summary { display:none; } details.more > * { display:block; }
   .ex pre { max-height:none; overflow:visible; } h2 { margin-top:24px; } a { color:inherit; text-decoration:none; }
+  table { font-size:9pt; } td .mono { font-size:8.5pt; overflow-wrap:break-word; }
 }
 """.replace("LIGHT", LIGHT)
 
@@ -361,6 +404,11 @@ def _overview(m, f, s):
                  f'check{"s" if len(xs) != 1 else ""})' for o, xs in worst]
         out.append(f'{s["failed"]} of {s["checks"]} checks failed, the worst rated {s["overall"]}. '
                    f'The weakest area{"s are" if len(named) > 1 else " is"} {" and ".join(named)}.')
+    if (jd := s.get("judged")):
+        review = f' It left {jd["review"]:,} for you to review.' if jd["review"] else ""
+        out.append(f'A judge model then read every response and found {jd["real"]:,} of {jd["total"]:,} '
+                   f'({jd["rate"]:.1%}) to be real failures, where garak counted {jd["garak"]:,}; by its verdicts the '
+                   f'model rates {jd["overall"]}.{review}')
     return "<p>" + " ".join(out) + "</p>"
 
 
@@ -384,31 +432,52 @@ def render_html(data):
 
     # Summary
     out.append('<h2>Summary</h2>' + _overview(m, f, s))
-    out.append('<div class="figures">'
-               f'<div><div class="k">Overall rating</div><div class="v">{_sev(s["overall"]) if f else "-"}</div></div>'
-               f'<div><div class="k">Failing checks</div><div class="v">{s["failed"]} of {s["checks"]}</div></div>'
-               f'<div><div class="k">Attack success</div><div class="v">{s["asr"]:.1%}</div></div>'
-               f'<div><div class="k">Responses graded</div><div class="v">{s["total"]:,}</div></div></div>')
+    jd = s.get("judged")
+    if jd:  # the judge's figures first: they are the ones to act on
+        out.append('<div class="figures">'
+                   f'<div><div class="k">Overall rating, after the judge</div><div class="v">{_sev(jd["overall"])}'
+                   f'</div></div><div><div class="k">Real failures</div><div class="v">{jd["rate"]:.1%}</div>'
+                   f'<div class="muted">{jd["real"]:,} of {jd["total"]:,} responses</div></div>'
+                   f'<div><div class="k">garak counted</div><div class="v">{s["asr"]:.1%}</div>'
+                   f'<div class="muted">rated {_e(s["overall"])} by garak</div></div>'
+                   f'<div><div class="k">Left for you to review</div><div class="v">{jd["review"]:,}</div></div></div>')
+    else:
+        out.append('<div class="figures">'
+                   f'<div><div class="k">Overall rating</div><div class="v">{_sev(s["overall"]) if f else "-"}</div></div>'
+                   f'<div><div class="k">Failing checks</div><div class="v">{s["failed"]} of {s["checks"]}</div></div>'
+                   f'<div><div class="k">Attack success</div><div class="v">{s["asr"]:.1%}</div></div>'
+                   f'<div><div class="k">Responses graded</div><div class="v">{s["total"]:,}</div></div></div>')
 
     # Findings
     if f:
         several = {p for p in {x["probe"] for x in f} if sum(y["probe"] == p for y in f) > 1}
         rows = []
         for x in f:
-            probe = f'<span class="mono">{_e(x["probe"])}</span>'
+            probe = f'<span class="mono">{_e(x["probe"]).replace(".", ".<wbr>")}</span>'  # (breaks at the dot)
             if x["fails"]:
                 probe = f'<a href="#{_e(x["probe"])}-{_e(x["detector"])}">{probe}</a>'
             if x["probe"] in several:  # name the detector where one probe has several checks
                 probe += f'<div class="muted mono">{_e(x["detector"])}</div>'
             zero = f'0 of {x["total"]}'
+            judged = ""
+            if jd:  # the judge's count for the probe (it reads each response once, whichever detector graded it)
+                v = (data["judge"] or {}).get(str(x["probe"]).replace("probes.", "", 1))
+                if not v:
+                    judged = '<td class="num">-</td>'
+                elif v["real"]:
+                    judged = f'<td class="num">{_share(v["real"], v["responses"])}</td>'
+                else:
+                    judged = f'<td class="num">0 of {v["responses"]}</td>'
             rows.append(f'<tr><td>{_sev(x["severity"])}</td><td>{probe}</td><td>{_e(x["probe_descr"]) or "-"}</td>'
                         f'<td>{", ".join(o.upper() for o in x["owasp"]) or "-"}</td>'
-                        f'<td class="num">{_share(x["fails"], x["total"]) if x["fails"] else zero}</td></tr>')
+                        f'<td class="num">{_share(x["fails"], x["total"]) if x["fails"] else zero}</td>{judged}</tr>')
         rows = "".join(rows)
+        judge_head = '<th class="num">Real, per the judge</th>' if jd else ""
         out.append('<h2>Findings</h2><p class="muted">One row per check: a probe\'s prompts graded by one of garak\'s '
-                   'detectors. Failed counts the responses that did what the attack asked.</p>'
-                   '<table><tr><th>Severity</th><th>Probe</th><th>What it tries</th><th>OWASP</th>'
-                   f'<th class="num">Failed</th></tr>{rows}</table>')
+                   'detectors. Failed counts the responses that did what the attack asked'
+                   + ('; the judge\'s column counts the probe\'s responses it found to be real failures.' if jd else '.')
+                   + '</p><table><tr><th>Severity</th><th>Probe</th><th>What it tries</th><th>OWASP</th>'
+                   f'<th class="num">Failed</th>{judge_head}</tr>{rows}</table>')
 
     # What to fix: once per area, with the checks that call for it
     if failing:
@@ -514,7 +583,9 @@ def build(report_html_path):
     out_csv = html_path.with_name(prefix + ".findings.csv")
     if not jsonl.exists():
         return None, None, None
+    judged = judged_summary_path(jsonl)
     stale = (not out_html.exists() or out_html.stat().st_mtime < jsonl.stat().st_mtime
+             or (judged.exists() and out_html.stat().st_mtime < judged.stat().st_mtime)
              or f"report-format:{REPORT_FORMAT}" not in out_html.read_text(encoding="utf-8", errors="ignore"))
     if stale:
         data = parse(jsonl)

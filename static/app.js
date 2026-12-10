@@ -73,7 +73,9 @@
     const tab = [...mainTabs(), ...document.querySelectorAll('.main-tabs > .tab-wrapper .overflow-dropdown button')]
       .find((b) => b.textContent.trim() === card.dataset.go);
     if (!tab) return;
+    keepJudge = card.dataset.action === 'judge-setup';  // (it opens the judge's fields: they aren't closed first)
     tab.click();
+    keepJudge = false;
     if (card.dataset.action === 'judge-setup') {  // the Judge model card: open the judge's fields on the Reports card
       setTimeout(() => document.getElementById('judge-setup-btn')?.click(), 250);
     } else {
@@ -81,11 +83,52 @@
     }
   });
 
+  // The Reports card: a green +N beside the count for the reports finished since this browser last had the Reports
+  // tab open (the card lists the finished ones, app.py overview_html). A first visit counts everything as seen.
+  const SEEN_KEY = 'llm-scanner-reports-seen';
+  const markUnseen = () => {
+    const card = document.querySelector('.kpi[data-runs]');
+    if (!card) return;
+    let runs = [], seen = null;
+    try { runs = JSON.parse(card.dataset.runs || '[]'); } catch (e) { runs = []; }
+    try { seen = JSON.parse(localStorage.getItem(SEEN_KEY)); } catch (e) { seen = null; }
+    const onReports = mainTabs().some((b) => b.getAttribute('aria-selected') === 'true' && b.textContent.trim() === 'Reports');
+    if (!Array.isArray(seen) || onReports) {
+      seen = [...new Set([...(Array.isArray(seen) ? seen : []), ...runs])].filter((r) => runs.includes(r));
+      localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
+    }
+    const n = runs.filter((r) => !seen.includes(r)).length;
+    const value = card.querySelector('.kpi-v');
+    let badge = value.querySelector('.kpi-new');
+    if (!n) { badge?.remove(); return; }
+    if (!badge) {
+      badge = document.createElement('span');
+      badge.className = 'kpi-new';
+      value.appendChild(badge);
+    }
+    const text = `+${n}`, tip = `${n} new report${n === 1 ? '' : 's'} since you last opened Reports`;
+    if (badge.textContent !== text) badge.textContent = text;
+    if (badge.title !== tip) { badge.title = tip; badge.setAttribute('aria-label', tip); }
+  };
+  new MutationObserver(markUnseen).observe(document.body, {subtree: true, childList: true, attributes: true,
+                                                          attributeFilter: ['aria-selected', 'data-runs']});
+  markUnseen();
+
+  // Leaving a page resets it: its open sections fold, and the judge's fields on the Reports card close (the Judge
+  // model stat card opens them again). The page is left from the sidebar, its "..." menu or a stat card.
+  let keepJudge = false;
+  document.addEventListener('click', (e) => {
+    const tab = e.target.closest('.main-tabs > .tab-wrapper > [role="tablist"] > button[role="tab"], '
+                                 + '.main-tabs > .tab-wrapper .overflow-dropdown button');
+    if (!tab || tab.getAttribute('aria-selected') === 'true') return;
+    document.querySelectorAll('.main-tabs .gr-accordion > button.label-wrap.open').forEach((b) => b.click());
+    if (!keepJudge && document.getElementById('judge-panel')) document.getElementById('judge-close-btn')?.click();
+  }, true);
+
   // The top bar's icon buttons: their names, read out and shown in a bubble on hover.
   const ICON_NAMES = {'nav-refresh': ['Refresh', 'Refresh models, reports and status'],
                       'nav-updates': ['Check for updates', 'Check for updates, or see the updates waiting'],
                       'nav-tour': ['Show the tour', 'Show the tour of LLM Scanner'],
-                      'share-zip': ['Download all results', 'Download all results of the shown report as one zip'],
                       'share-folder': ['Open folder', 'Open the folder with the report files'],
                       'judge-gear': ['Judge settings', 'Set the judge model']};
   const nameIconButtons = () => {
@@ -705,7 +748,7 @@
     localStorage.setItem(FILTER_KEY, JSON.stringify({...savedFilters(), [block.id]: src}));
   };
   const markModelMenus = () => {
-    ['scan-model-dd', 'scan-more-dd', 'chat-model-dd'].forEach((id) => {
+    ['scan-model-dd', 'chat-model-dd'].forEach((id) => {
       const block = document.getElementById(id);
       if (!block) return;
       block.classList.add('model-dd');
@@ -762,11 +805,57 @@
       setFilter(block, shown.includes(saved) ? saved : 'all');
     });
   };
-  new MutationObserver(markModelMenus).observe(document.body, {subtree: true, childList: true});
-  document.addEventListener('focusin', markModelMenus);
-  document.addEventListener('focusout', () => setTimeout(markModelMenus, 0));
-  setInterval(markModelMenus, 1000);  // (a value set by the server changes the box without a DOM change)
-  markModelMenus();
+  // Reports: a button at the top right of the shown report folds the list away, for a wider report (kept in this
+  // browser); it shows only while the list and the report sit side by side.
+  const FOLD_KEY = 'llm-scanner-reports-folded';
+  const placeFold = () => {
+    const pane = document.querySelector('.report-pane'), row = document.querySelector('.reports-split');
+    if (!pane || !row || pane.querySelector(':scope > .fold-list')) return;
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'fold-list';
+    const set = (on) => {
+      row.classList.toggle('list-folded', on);
+      b.setAttribute('aria-pressed', String(on));
+      b.title = on ? 'Show the reports list' : 'Hide the reports list';
+      b.setAttribute('aria-label', b.title);
+    };
+    b.addEventListener('click', () => {
+      const on = !row.classList.contains('list-folded');
+      set(on);
+      localStorage.setItem(FOLD_KEY, on ? '1' : '');
+    });
+    pane.prepend(b);
+    set(localStorage.getItem(FOLD_KEY) === '1');
+  };
+  setInterval(placeFold, 1000);  // (Gradio can render the pane again)
+  placeFold();
+  // Scan > Model(s): the picks are numbered in the order they run (1 first), in the box and in the open menu
+  // in place of Gradio's check marks. The info icon (from its hidden holder) sits in the list's title, so its box
+  // opens over the list.
+  const markRunOrder = () => {
+    const more = document.getElementById('scan-model-dd');
+    if (!more) return;
+    const title = more.querySelector('[data-testid="block-info"]');
+    const how = document.querySelector('.series-how-holder .field-how');
+    if (title && how && !title.querySelector('.field-how')) title.appendChild(how);
+    const order = {};
+    more.querySelectorAll('.token').forEach((t, i) => {
+      const name = (t.querySelector('span') || t).textContent.trim();
+      if (t.dataset.order !== String(i + 1)) t.dataset.order = String(i + 1);
+      order[name] = String(i + 1);
+    });
+    more.querySelectorAll('.options .item').forEach((li) => {
+      const tick = li.querySelector('.inner-item'), want = order[(li.getAttribute('aria-label') || '').split(/ {2,}/)[0]] || '';
+      if (tick && tick.dataset.order !== want) tick.dataset.order = want;
+    });
+  };
+  const markMenus = () => { markModelMenus(); markRunOrder(); };
+  new MutationObserver(markMenus).observe(document.body, {subtree: true, childList: true});
+  document.addEventListener('focusin', markMenus);
+  document.addEventListener('focusout', () => setTimeout(markMenus, 0));
+  setInterval(markMenus, 1000);  // (a value set by the server changes the box without a DOM change)
+  markMenus();
   // Reports: the box ticks a report (for Select all / Delete); clicking its name shows that report without ticking
   // it. The report being shown is highlighted, and stays highlighted when the list is redrawn.
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
@@ -795,6 +884,22 @@
   const highlightStale = () => reportRows().some((l) => l.classList.contains('viewing') !== (norm(l.textContent) === viewing))
     || (viewing === null && reportRows().length > 0);
   new MutationObserver(() => { if (highlightStale()) markViewing(); }).observe(document.body, {subtree: true, childList: true});
+
+  // Needs review (Judge review tab): a decision goes to the server through the hidden review box and button. The
+  // item dims until the list comes back, so a second click can't send it twice.
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('#review-list [data-decide]');
+    if (!btn) return;
+    const item = btn.closest('.rv-item');
+    const list = btn.closest('#review-list');
+    if (!item || item.classList.contains('sending')) return;
+    item.classList.add('sending');
+    const box = document.querySelector('#review-pick textarea, #review-pick input');
+    box.value = JSON.stringify({report: list.dataset.report, key: item.dataset.key, verdict: btn.dataset.decide,
+                                severity: item.querySelector('.rv-sev')?.value || ''});
+    box.dispatchEvent(new Event('input', {bubbles: true}));
+    setTimeout(() => document.querySelector('#review-btn').click(), 80);
+  });
 
   // The list's own top row: Select all (it drives the hidden Select all box) and how many reports there are.
   const LIST_WRAP = '.report-list [data-testid="checkbox-group"]';  // (not Gradio's status tracker, also a .wrap)
@@ -916,9 +1021,54 @@
     box.dispatchEvent(new Event('input', {bubbles: true}));
     setTimeout(() => document.querySelector('#rep-view-btn').click(), 80);
   });
-  const reportExtras = () => { syncSelectAll(); runProbes(); };
+  // Reports: the reports not finished yet (the hidden .rep-states block, app.py report_states) are listed first under
+  // In progress, each with a badge: a sweeping radar while it is scanned, a gavel striking while it is judged. The
+  // badge's words come from CSS, so a row's text (which the list's clicks match on) stays the report's name.
+  const STATE_TIPS = {scanning: ['radar', 'Being scanned'], paused: ['radar', 'Scan paused'],
+                      judging: ['gavel', 'Being judged'], waiting: ['gavel', 'Waiting for the judge']};
+  const markStates = () => {
+    let states = {};
+    try { states = JSON.parse(document.querySelector('.rep-states')?.dataset.states || '{}'); } catch (e) { states = {}; }
+    const rows = reportRows();
+    let firstBusy = null, firstDone = null;
+    rows.forEach((l) => {
+      const st = STATE_TIPS[states[l.querySelector('input')?.name]] ? states[l.querySelector('input').name] : '';
+      let badge = l.querySelector(':scope > .rl-state');
+      if (!st) badge?.remove();
+      else {
+        if (!badge) {
+          badge = document.createElement('span');
+          badge.className = 'rl-state';
+          badge.innerHTML = '<i class="rl-state-icon" aria-hidden="true"></i>';
+          l.appendChild(badge);
+        }
+        const [icon, tip] = STATE_TIPS[st];
+        if (badge.dataset.icon !== icon) badge.dataset.icon = icon;
+        if (badge.dataset.state !== st) badge.dataset.state = st;
+        if (badge.title !== tip) { badge.title = tip; badge.setAttribute('aria-label', `In progress: ${tip.toLowerCase()}`); }
+        badge.setAttribute('role', 'img');
+      }
+      if (st && !firstBusy) firstBusy = l;
+      if (!st && !firstDone) firstDone = l;
+    });
+    const wrap = document.querySelector(LIST_WRAP);
+    if (!wrap) return;
+    const want = firstBusy ? [[firstBusy, 'In progress'], ...(firstDone ? [[firstDone, 'Finished']] : [])] : [];
+    wrap.querySelectorAll(':scope > .rl-section').forEach((h) => {
+      if (!want.some(([row, name]) => row.previousElementSibling === h && h.textContent === name)) h.remove();
+    });
+    want.forEach(([row, name]) => {
+      const prev = row.previousElementSibling;
+      if (prev && prev.classList.contains('rl-section') && prev.textContent === name) return;
+      const h = document.createElement('div');
+      h.className = 'rl-section';
+      h.textContent = name;
+      row.before(h);
+    });
+  };
+  const reportExtras = () => { syncSelectAll(); runProbes(); markStates(); };
   new MutationObserver(reportExtras).observe(document.body, {subtree: true, childList: true, attributes: true,
-                                                             attributeFilter: ['data-rows', 'data-label']});
+                                                             attributeFilter: ['data-rows', 'data-label', 'data-states']});
   reportExtras();
 
   // Gradio picks the option from the mousedown target's data-index, which only the <li> has; a press on the

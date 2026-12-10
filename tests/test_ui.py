@@ -6,7 +6,6 @@ Deleting a chat or a chat model happens through per-row buttons that Gradio buil
 its API); those handlers are covered in test_app.py (ChatFiles, DeleteModels)."""
 
 import json
-import zipfile
 import os
 import shutil
 import socket
@@ -348,10 +347,11 @@ class AppPages(unittest.TestCase):
         info = self.call("/scan_info", "OWASP Top 10 for LLMs")
         self.assertRegex(info, r"OWASP Top 10.*\d+ probes in \d+ categories")
         self.assertIn("In garak: dan.DanInTheWild", info)
-        note, timeout = self.call("/model_hint", "tiny:latest")
+        note, timeout = self.call("/scan_hint", ["tiny:latest"])
         self.assertIn("0.3 GB model", note)
+
         log, _ = self.call("/run_scan", None, "Quick check", 1, 60, False)
-        self.assertIn("Select a model to scan", log)
+        self.assertIn("Pick a model to scan under Model(s).", log)
         self.assertEqual(self.call("/stop_scan"), "No scan is running.")
 
     # ------------------------------------------------------------ reports page
@@ -363,12 +363,10 @@ class AppPages(unittest.TestCase):
         full, hitlog = "Full report (report.jsonl)", "Hitlog (failing responses)"
         complete, stopped = "hf.co_x_tiny_20260917-100000.report.html", "tiny_20260917-110000.report.html"
 
-        summary, garak_view, raw, files = self.call("/reports_ticked", [complete], full)
+        summary, garak_view, raw = self.call("/reports_ticked", [complete], full)  # (no Download all results)
         self.assertIn("Security assessment", summary)  # ticking a report also shows it
         self.assertIn("iframe", garak_view)
         self.assertIn("start_run setup", raw)
-        # Download all results: summary, findings CSV, garak HTML, JSONL + CSV + text copy, hitlog + CSV, in one zip
-        self.assertEqual(len(zipfile.ZipFile(files).namelist()), 8)  # (gradio_client hands back its local path)
         self.assertIn("evil", self.call("/read_raw", hitlog))
 
         summary, garak_view, *_ = self.call("/reports_ticked", [complete, stopped], full)
