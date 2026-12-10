@@ -62,7 +62,8 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   update box opens under the arrow, and on page open slides in from the right, stays three seconds and slides out
   to the right; the
   scan's and the judge's progress pin to the top while they run (one holder, `top_progress_html`, stacked when
-  both run); the stat cards come next. Pages: Models (robot icon; the Models
+  both run); the stat cards come next (each opens its page: Newest scan the Scan page, Judge model the judge's
+  settings on Reports). Ollama's Stop and Restart ask first. Pages: Models (robot icon; the Models
   stat card has the brain), Probes, Scan, Reports, Red team tools, Settings. There is no home page. Images are a mode of the chat panel, not a page. Icons are Lucide
   (`static/LUCIDE-LICENSE.txt`), set by page name through the `data-page` attribute app.js adds. Gradio moves tabs that don't fit the tab list's width into a menu, so the list keeps a wide,
   transparent, click-through box and only its buttons are sidebar-wide; the sidebar's background is the brand

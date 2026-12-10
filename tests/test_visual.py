@@ -485,6 +485,15 @@ class Interactions(AppInBrowser):
             self.shot(page, f"foundry-form-{scheme}")
             self.assertReadable(page, "text", ".add-model-card")
             self.assertReadable(page, "button", ".add-model-card")
+            self.assertFalse(page.locator(".how-to-box").is_visible(), "the steps stay hidden until How to is clicked")
+            page.locator(".how-to .info-dot").click()
+            page.wait_for_selector(".how-to-box", state="visible")
+            page.wait_for_timeout(300)
+            self.shot(page, f"foundry-how-to-{scheme}")
+            self.assertReadable(page, "text", ".how-to-box")
+            self.assertIn("Target URI", page.locator(".how-to-box").inner_text())
+            page.keyboard.press("Escape")
+            page.wait_for_selector(".how-to-box", state="hidden")
 
     def test_probe_time_tag_hover_is_readable(self):
         page = self.fresh()

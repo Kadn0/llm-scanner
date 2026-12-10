@@ -327,7 +327,12 @@ It lists what will be deleted and asks before doing anything.
   data). A model is saved once: found again at another address of the same Foundry resource it is already added, and
   the extra copies older versions made (named "model at host") are removed at startup. The note saying what was added
   clears itself after 15 seconds. Running install.sh again keeps the Settings page's start and open-at-login choices,
-  and Developer preview moved to a small closed section at the bottom of Settings.
+  and Developer preview moved to a small closed section at the bottom of Settings. A scan that is starting, running,
+  paused or halted shows as such in the Reports list, which now follows new scans without reopening the page; with no
+  reports the list says so, and the report tabs under it no longer collapse into a "..." button and a dot. The Newest
+  scan card opens the Scan page and the Judge model card always opens the judge's settings. The page name, status
+  chips and top-bar icons are a size larger, Stop and Restart color their text on hover and ask first (Stop had
+  stopped responding to clicks), and Add a model's Foundry steps sit behind a How to button.
 - **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
   list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
   the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named

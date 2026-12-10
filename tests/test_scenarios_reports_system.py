@@ -97,6 +97,47 @@ class ReportListing(RunsTest):
         self.assertEqual(name, "m_20260917-110000.report.html")
         self.assertFalse((self.runs / name).exists())
 
+    def test_the_unfinished_scan_is_listed_as_starting_then_in_progress(self):
+        self.make_run("old_20260917-100000", mtime=1_000_000)
+        job = {"model": "llama3", "prefix": "llama3_20260918-093000", "requested": ["dan.Dan"]}
+        app._save_scan_job(job)
+        entries = app.report_entries()
+        self.assertEqual(entries[0], ("llama3   " + time.strftime("%b %d, %H:%M", time.strptime(
+            "20260918-093000", "%Y%m%d-%H%M%S")) + "   (starting)", "llama3_20260918-093000.report.html"),
+            "before garak writes anything the scan is listed, as starting")
+        self.assertEqual(len(entries), 2)
+        summary, view, raw, zipped = app.show_report(entries[0][1])
+        self.assertIn("This scan is starting", summary)
+        self.assertIsNone(zipped)
+        self.put("llama3_20260918-093000.report.jsonl", "")
+        label = app.report_entries()[0][0]
+        self.assertTrue(label.endswith("   (in progress)"), label)
+        self.assertEqual(len(app.report_entries()), 2, "listed once")
+        app._save_scan_job({**job, "halted": "the probe got stuck"})
+        self.assertTrue(app.report_entries()[0][0].endswith("   (halted)"))
+        with mock.patch.dict(app._scan, {"paused": True}):
+            app._save_scan_job(job)
+            self.assertTrue(app.report_entries()[0][0].endswith("   (paused)"))
+        app._clear_scan_job()
+        self.assertTrue(app.report_entries()[0][0].endswith("   (stopped)"), "no scan left: an unfinished run stopped")
+
+    def test_an_unfinished_probe_by_probe_run_says_so_and_keeps_its_probe_rows(self):
+        batch = "m_20260918-093000"
+        app._save_batch({"id": batch, "label": "Quick check on m", "probes": ["dan.Dan", "lmrc.Anthropomorphisation"],
+                         "model": "m", "done": [], "outcomes": {}, "created": 1_700_000_000, "state": "running"})
+        app._save_scan_job({"model": "m", "prefix": app.batch_prefix(batch, "dan.Dan"), "batch": batch,
+                            "requested": ["dan.Dan"]})
+        label, value = app.report_entries()[0]
+        self.assertEqual(value, app.RUN_PREFIX + batch)
+        self.assertTrue(label.endswith("   (starting)"), label)
+        self.put(app.batch_prefix(batch, "dan.Dan") + ".report.jsonl", "")
+        label, value = app.report_entries()[0]
+        self.assertTrue(label.endswith("   (in progress)"), label)
+        self.assertEqual(len(app.report_entries()), 1)
+        rows = app.batch_overview(batch)
+        self.assertIn(f'data-label="{" ".join(label.split())}"', rows,
+                      "static/app.js finds the run's row by its label to list its probes under it")
+
     def test_report_html_and_jsonl_of_one_run_are_listed_once(self):
         self.make_run("m_20260917-100000")
         listing = app.reports()

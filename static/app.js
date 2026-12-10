@@ -69,10 +69,12 @@
   document.addEventListener('click', (e) => {
     const card = e.target.closest('.kpi[data-go], .scan-mini[data-go]');
     if (!card) return;
-    const tab = mainTabs().find((b) => b.textContent.trim() === card.dataset.go);
+    // (on a narrow window Gradio moves the tabs that don't fit into its "..." menu: the page is looked for there too)
+    const tab = [...mainTabs(), ...document.querySelectorAll('.main-tabs > .tab-wrapper .overflow-dropdown button')]
+      .find((b) => b.textContent.trim() === card.dataset.go);
     if (!tab) return;
     tab.click();
-    if (card.dataset.action === 'judge-setup') {  // no judge yet: open its fields on the Reports card
+    if (card.dataset.action === 'judge-setup') {  // the Judge model card: open the judge's fields on the Reports card
       setTimeout(() => document.getElementById('judge-setup-btn')?.click(), 250);
     } else {
       window.scrollTo({top: 0, behavior: 'smooth'});
@@ -931,6 +933,12 @@
       const port = (document.querySelector('#settings-port input') || {}).value || '';
       return [`Restart on port ${port}?`, `LLM Scanner restarts and this page moves to http://127.0.0.1:${port}. A scan in progress must be stopped first.`, 'Restart'];
     }
+    if (btn.matches('.oc-stop')) {
+      return ['Stop Ollama?', 'Are you sure? Chat with models on this computer and scans of them stop until you start Ollama again. Foundry models keep working.', 'Stop'];
+    }
+    if (btn.matches('.oc-restart')) {
+      return ['Restart Ollama?', 'Are you sure? Ollama stops and starts again, which takes a few seconds. A chat or scan using a model on this computer is cut off.', 'Restart'];
+    }
     if (btn.matches('.delete-all-models')) {
       return ['Delete every local model?', 'Every chat model in Ollama and every image model on this computer is deleted from disk. Foundry models are not affected. This cannot be undone.', 'Delete all'];
     }
@@ -993,7 +1001,7 @@
   };
 
   document.addEventListener('click', async (e) => {
-    const btn = e.target.closest('button.chat-del, button.row-del, button.models-bulk-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.group-del, button.settings-port-save, button.delete-all-models, button.uninstall-btn, button.preview-install');
+    const btn = e.target.closest('button.chat-del, button.row-del, button.models-bulk-del, button.reps-delete, button.dl-del, button.g-del, button.oc-stop, button.oc-restart, button.group-del, button.settings-port-save, button.delete-all-models, button.uninstall-btn, button.preview-install');
     if (!btn) return;
     if (btn.dataset.confirmed === '1') { delete btn.dataset.confirmed; return; }  // let the confirmed click through
     if (btn.matches('.settings-port-save')) {  // a port that can't be used: no question, the app says why
@@ -1560,21 +1568,23 @@
   document.addEventListener('keyup', (e) => {
     if (hold && (e.key === ' ' || e.key === 'Enter')) stopHold();
   });
-  // The judge panel's info icon: a click keeps the judge's prompt open until a click elsewhere or Escape.
+  // The judge panel's info icon and Add a model's How to: a click keeps the box open until a click elsewhere or
+  // Escape (the judge's prompt also shows on hover; the how-to only on a click).
   document.addEventListener('click', (e) => {
-    const dot = e.target.closest && e.target.closest('.judge-prompt .info-dot');
-    document.querySelectorAll('.judge-prompt.pinned').forEach((el) => {
+    if (e.target.closest && e.target.closest('.how-to-box')) return;  // (reading or selecting the steps)
+    const dot = e.target.closest && e.target.closest('.judge-prompt .info-dot, .how-to .info-dot');
+    document.querySelectorAll('.judge-prompt.pinned, .how-to.pinned').forEach((el) => {
       if (!dot || !el.contains(dot)) { el.classList.remove('pinned'); el.querySelector('.info-dot').setAttribute('aria-expanded', 'false'); }
     });
     if (!dot || (e.target.closest('.judge-prompt-box'))) return;
-    const wrap = dot.closest('.judge-prompt'), on = !wrap.classList.contains('pinned');
+    const wrap = dot.closest('.judge-prompt, .how-to'), on = !wrap.classList.contains('pinned');
     wrap.classList.toggle('pinned', on);
     dot.setAttribute('aria-expanded', String(on));
     if (!on) dot.blur();  // (focus would keep it shown)
   });
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
-    document.querySelectorAll('.judge-prompt.pinned, .judge-prompt:focus-within').forEach((el) => {
+    document.querySelectorAll('.judge-prompt.pinned, .judge-prompt:focus-within, .how-to.pinned').forEach((el) => {
       el.classList.remove('pinned'); el.querySelector('.info-dot').setAttribute('aria-expanded', 'false');
       if (el.contains(document.activeElement)) document.activeElement.blur();
     });

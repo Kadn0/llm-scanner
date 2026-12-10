@@ -5117,10 +5117,16 @@ def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=Fa
     yield from follow_scan()
 
 
-def _run_label(batch):
-    """A probe-by-probe run's entry in the Reports list, dated when it started."""
+def _run_label(batch, job=False):
+    """A probe-by-probe run's entry in the Reports list, dated when it started; the unfinished run adds how it stands
+    (job: the saved scan, read here when not given)."""
     when = time.strftime("%b %d, %H:%M", time.localtime(batch.get("created") or 0))
-    return f"{batch['label']}   probe by probe, {len(batch['probes'])} probes   {when}"
+    job = _load_scan_job() if job is False else job
+    state = ""
+    if job and job.get("batch") == batch.get("id"):  # (no probe has written anything yet: starting)
+        started = any(GARAK_RUNS.glob(f"{glob.escape(batch['id'])}{BATCH_SEP}*.report.jsonl"))
+        state = f"   ({scan_state_word(job) if started else 'starting'})"
+    return f"{batch['label']}   probe by probe, {len(batch['probes'])} probes   {when}{state}"
 
 
 def batch_overview(batch_id, shown=None):
@@ -5174,9 +5180,20 @@ RUN_PREFIX = "run:"  # a probe-by-probe run in the Reports list: "run:<group id>
 WHOLE_RUN = "Whole run: every probe"  # the first row under an open run: its combined summary and judge review
 
 
+def scan_state_word(job=None):
+    """How the unfinished scan stands, for its entry in the Reports list: halted (waiting for Continue), paused or in
+    progress. None when no scan is unfinished."""
+    job = job if job is not None else _load_scan_job()
+    if not job:
+        return None
+    return "halted" if job.get("halted") else "paused" if _scan.get("paused") else "in progress"
+
+
 def report_entries():
     """(label, value) for the Reports list, newest first: every scan run on its own, and every probe-by-probe run as
-    one entry dated when it started, whose probes are listed under it once it is opened."""
+    one entry dated when it started, whose probes are listed under it once it is opened. The unfinished scan says so
+    (in progress, paused or halted), and is listed as starting before garak has written anything."""
+    job = _load_scan_job()
     singles = dict((n, lbl) for lbl, n in reports(""))
     out, seen = [], set()
     for prefix, _parts, _mtime in _report_runs():
@@ -5185,7 +5202,15 @@ def report_entries():
             out.append((singles[name], name))
         elif (b := batch_of(prefix)) and b not in seen and (batch := load_batch(b)):
             seen.add(b)
-            out.append((_run_label(batch), RUN_PREFIX + b))
+            out.append((_run_label(batch, job), RUN_PREFIX + b))
+    if job and job.get("batch") and job["batch"] not in seen and (batch := load_batch(job["batch"])):
+        out.insert(0, (_run_label(batch, job), RUN_PREFIX + job["batch"]))
+    elif job and not job.get("batch") and job.get("prefix") and \
+            not any(v == job["prefix"] + ".report.html" for _, v in out):
+        m = re.fullmatch(r"(.*)_(\d{8}-\d{6})", job["prefix"])
+        when = time.strftime("%b %d, %H:%M", time.strptime(m[2], "%Y%m%d-%H%M%S")) if m else ""
+        label = (m[1] if m else job["prefix"]).replace("hf.co_", "")
+        out.insert(0, (f"{label}   {when}   (starting)", job["prefix"] + ".report.html"))
     return out
 
 
@@ -6243,6 +6268,21 @@ def _unwrap(text):
     return "\n\n".join(paragraphs)
 
 
+# Add a model > Foundry: the steps sit behind a How to button (a click opens them, static/app.js), so the panel
+# shows only its fields.
+FOUNDRY_HOW_TO = (
+    '<div class="how-to-row"><span class="how-to"><button type="button" class="info-dot" aria-expanded="false" '
+    'aria-label="How to add a Foundry model">How to</button><span class="how-to-box" role="dialog" '
+    'aria-label="How to add a Foundry model"><span class="jp-head">How to add a Foundry model</span>'
+    '<ol class="foundry-steps"><li>Open <a href="https://ai.azure.com" target="_blank" rel="noopener">ai.azure.com'
+    '</a>, then Build, then Models, and open your deployment.</li><li>On its Details tab, copy the Target URI into '
+    'Base URL and the Key into API key.</li><li>Model is the deployment name, for example gpt-4o. Left empty, the app '
+    'asks the service for its models and adds the ones that answer.</li><li>Click Test and add.</li></ol>'
+    '<span class="jp-foot">The model is added once it answers a test request, and the service\'s other models are '
+    'looked for too. Claude deployments work the same way. To add many deployments at once, use Multi add.</span>'
+    '</span></span></div>')
+
+
 def judge_prompt_html():
     """The info icon beside the judge panel's heading: on hover, focus or a click (which keeps it open), the
     instructions the judge is sent (judge_skill.md) and what each request adds to them."""
@@ -6321,6 +6361,14 @@ def judge_tip(is_open):
         return (gr.update(),) * 7
     return (True, gr.update(visible=True), gr.update(), gr.update(), gr.update(value=""), judge_setting_note(),
             JUDGE_TIP)
+
+
+def open_judge_settings(is_open):
+    """The Judge model stat card: open the judge's fields on the Reports card, filled in with the judge in use, or,
+    with none set yet, with the tip on what to fill in."""
+    if not judge_target()[1]:
+        return judge_tip(is_open)
+    return (*toggle_judge_panel(False), "")
 
 
 def _judge_files(name):
@@ -6806,7 +6854,7 @@ def reports(group=""):
     stopped partway has no HTML report, only report.jsonl, and is listed as stopped. A scan that ran in parts is
     listed once, under the name of its first part. group: "" for scans run on their own, a report group's id for
     the probes of that probe-by-probe scan (in the order they ran, each labelled with its probe), "*" for all."""
-    out, runs = [], _report_runs()
+    out, runs, job = [], _report_runs(), _load_scan_job()
     probe_of = {}
     if group not in ("", "*"):
         b = load_batch(group)
@@ -6828,7 +6876,7 @@ def reports(group=""):
         if len(parts) > 1:
             label += f"   ({len(parts)} parts)"
         if not (GARAK_RUNS / f"{parts[-1]}.report.html").exists():
-            label += "   (stopped)"
+            label += f"   ({scan_state_word(job)})" if job and job.get("prefix") == prefix else "   (stopped)"
         out.append((label, prefix + ".report.html"))
     return out
 
@@ -7024,6 +7072,17 @@ def report_list_state(selected=(), shown=None, group=""):
     shown = shown if _known_report(shown) else first_report(r)
     return (gr.update(choices=r, value=selected), gr.update(value=bool(selected) and len(selected) == len(r)),
             delete_label(selected), selected, shown)
+
+
+def report_list_refresh(seen, selected, shown, which, group=""):
+    """Every few seconds: when the runs to list changed since the page last showed them (a scan started, wrote its
+    first results or finished), the list again, and the shown report if that changed. Otherwise nothing is sent."""
+    key = json.dumps(report_entries())
+    if key == seen:
+        return (gr.update(),) * 11 + (seen,)
+    listing, select_all, button, selected, now_shown = report_list_state(selected, shown, group)
+    view = show_report(now_shown, which) if now_shown != shown else (gr.update(),) * 4
+    return (listing, select_all, button, selected, now_shown, *view, *run_menu(group, now_shown), key)
 
 
 def reports_ticked(selected, previous, shown, which, group=""):
@@ -7295,6 +7354,10 @@ def _fmt_size(n):
 
 def show_report(name, which=RAW_FULL):
     empty = '<div class="empty">No reports yet. Run a scan to create one.</div>'
+    job = _load_scan_job()
+    if job and name in (job.get("prefix", "") + ".report.html", RUN_PREFIX + str(job.get("batch"))) and \
+            not _known_report(name):
+        empty = '<div class="empty">This scan is starting. Its results show here as garak writes them.</div>'
     if not _known_report(name):
         return empty, empty, "", None
     try:
@@ -7727,11 +7790,11 @@ def overview_html():
         when = f"{report_model_folder(prefix)}, {time.strftime('%b %d, %H:%M', time.localtime(mtime))}"
         if stats and stats["checks"]:  # (the newest scan first, then the reports)
             risk = stats["overall"]
-            parts.append(_kpi("Reports", "Newest scan", risk if risk != "Pass" else "No failures",
+            parts.append(_kpi("Scan", "Newest scan", risk if risk != "Pass" else "No failures",
                               f"{stats['failed']:,} of {stats['checks']:,} checks failing, "
                               f"{stats['asr']:.0%} attack success", "i-risk", f"risk-{risk.lower()}"))
         else:
-            parts.append(_kpi("Reports", "Newest scan", "No results", "The newest scan has no checks yet", "i-risk"))
+            parts.append(_kpi("Scan", "Newest scan", "No results", "The newest scan has no checks yet", "i-risk"))
         parts.append(_kpi("Reports", "Reports", f"{runs:,}", f"Newest: {when}", "i-reports"))
     else:
         parts.append(_kpi("Scan", "Newest scan", "None yet", "Scan a model to see its risk here", "i-risk"))
@@ -7740,7 +7803,7 @@ def overview_html():
     _, t = judge_target()
     parts.append(_kpi("Reports", "Judge model", t["model"] if t else "Not set",
                       f"at {_host(t['url'])}" if t else "Click to set it up", "i-judge",
-                      action="" if t else "judge-setup"))  # static/app.js opens the judge's fields
+                      action="judge-setup"))  # static/app.js opens the judge's fields
     return '<div class="kpis">' + "".join(parts) + "</div>"
 
 
@@ -7757,7 +7820,7 @@ except OSError:
 SIDE_BRAND = (f'<div class="side-brand"><span class="sb-logo" aria-hidden="true">{_ICON_SVG}</span><span '
               f'class="sb-text"><span class="sb-name">LLM Scanner</span><span class="sb-ver">'
               f'v{html.escape(version_text())}</span></span></div>')
-FONT = [gr.themes.GoogleFont("Open Sans"), "-apple-system", "BlinkMacSystemFont", "Helvetica Neue", "sans-serif"]
+FONT = [gr.themes.GoogleFont("Open Sans", weights=(400, 600, 700, 800)), "-apple-system", "BlinkMacSystemFont", "Helvetica Neue", "sans-serif"]
 MONO = [gr.themes.GoogleFont("IBM Plex Mono"), "SF Mono", "ui-monospace", "monospace"]
 # After the user's reference, Creative Tim's Soft UI Dashboard: navy text, white floating cards, a navy dark mode.
 # The one brand color is the logo's shield blue muted to a steel blue (#40679c; #8fb0d9 as text in dark mode).
@@ -8558,15 +8621,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                      interactive=False)
                             pull_status = gr.HTML(elem_classes="note")
                         with gr.Column(elem_classes="source-box", elem_id="ext-add"):
-                            gr.HTML('<ol class="foundry-steps"><li>Open <a href="https://ai.azure.com" '
-                                    'target="_blank" rel="noopener">ai.azure.com</a>, then Build, then Models, and '
-                                    'open your deployment.</li><li>On its Details tab, copy the Target URI into Base '
-                                    'URL and the Key into API key.</li><li>Model is the deployment name, for example '
-                                    'gpt-4o. Left empty, the app asks the service for its models and adds the ones '
-                                    'that answer.</li></ol><p class="sub">'
-                                    'The model is added once it answers a test request, and the service\'s other '
-                                    'models are looked for too. Claude deployments work too. To add many '
-                                    'deployments at once, use Multi add.</p>')
+                            gr.HTML(FOUNDRY_HOW_TO)
                             with gr.Row():
                                 ext_name = gr.Textbox(label="Name", placeholder="Optional: the model name if empty",
                                                       max_lines=1)
@@ -8880,7 +8935,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                    value="The scan's output appears here once it starts.", elem_classes="log")
 
         # ---------------- Reports
-        with gr.Tab("Reports"):
+        with gr.Tab("Reports") as reports_tab:
             with gr.Column(elem_classes="card reports-card"):
                 gr.HTML('<h2>Reports</h2><p class="sub">Your scans, newest first. Each has a security summary, the '
                         'judge\'s review, and garak\'s own report and data.</p>', elem_classes="reports-head")
@@ -9040,6 +9095,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
     restart_ollama_btn.click(restart_ollama, outputs=status_outputs, show_progress="hidden")
     status_timer.tick(status_controls, outputs=status_outputs, show_progress="hidden")
     status_timer.tick(overview_html, outputs=overview, show_progress="hidden")
+    rep_seen = gr.State("")  # the runs the Reports list last showed (report_list_refresh)
+    status_timer.tick(report_list_refresh, [rep_seen, rep_picked, rep_shown, raw_pick, rep_group],
+                      [rep_list, rep_all, rep_delete, rep_picked, rep_shown, rep_summary, rep_view, raw_view, rep_files,
+                       rep_group, rep_batch, rep_seen], show_progress="hidden")
     mini_timer.tick(top_progress_html, outputs=scan_mini, show_progress="hidden")
     unload_btn.click(unload_button, outputs=status_outputs, show_progress="hidden")
     ui.load(status_controls, outputs=status_outputs, show_progress="hidden")
@@ -9170,6 +9229,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                          show_progress="hidden")
     stop_btn.click(stop_scan, outputs=scan_log, show_progress="hidden").then(
         scan_controls_after_stop, outputs=scan_outputs[1:], show_progress="hidden")
+    # the Reports list is rebuilt on opening the page, so a scan started since shows as in progress
+    reports_tab.select(report_list_state, [rep_picked, rep_shown, rep_group],
+                       [rep_list, rep_all, rep_delete, rep_picked, rep_shown], show_progress="hidden") \
+        .then(run_menu, [rep_group, rep_shown], [rep_group, rep_batch], show_progress="hidden")
     ui.load(attach_scan, outputs=scan_outputs, show_progress="hidden",
             concurrency_limit=None).then(
         report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
@@ -9213,9 +9276,13 @@ with gr.Blocks(title="LLM Scanner") as ui:
         .then(judge_pick_choices, outputs=judge_pick, show_progress="hidden") \
         .then(None, js=show_judge_tip) \
         .then(judge_results, rep_shown, judge_outputs, show_progress="hidden", concurrency_limit=None)
-    judge_setup_btn.click(judge_tip, judge_panel_open, [*judge_fields, judge_tip_box], show_progress="hidden") \
+    # the Judge model stat card opens the judge's fields and scrolls to them, whether or not a judge is set
+    judge_setup_btn.click(open_judge_settings, judge_panel_open, [*judge_fields, judge_tip_box],
+                          show_progress="hidden") \
         .then(judge_pick_choices, outputs=judge_pick, show_progress="hidden") \
-        .then(None, js=show_judge_tip)
+        .then(None, js="() => setTimeout(() => { document.getElementById('judge-panel')?.scrollIntoView("
+                       "{block: 'start', behavior: 'smooth'}); "
+                       "document.querySelector('#judge-url input')?.focus({preventScroll: true}); }, 120)")
     rep_judge_stop.click(stop_judging, outputs=judge_status, show_progress="hidden")
 
     ui.load(probe_costs_html, outputs=probe_costs_view, show_progress="hidden")

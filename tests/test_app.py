@@ -4140,9 +4140,14 @@ class JudgeReview(TempDataTest):
         self.assertIn('kpi-v risk-high">High<', page, "the newest scan's risk, colored by severity")
         self.assertIn("1 of 4 checks failing, 25% attack success", page)
         self.assertIn("Not set", page)
+        self.assertRegex(page, r'data-go="Scan"[^>]*title="Open Scan"><span class="kpi-text"><span class="kpi-k">'
+                               r'Newest scan<', "the Newest scan card opens the Scan page")
+        self.assertNotRegex(page, r'data-go="Reports"[^>]*><span class="kpi-text"><span class="kpi-k">Newest scan<')
         self.set_judge()
         with mock.patch.object(app, "list_models", return_value=[]):
             page = app.overview_html()
+        self.assertRegex(page, r'data-go="Reports" data-action="judge-setup"[^>]*><span class="kpi-text">'
+                               r'<span class="kpi-k">Judge model<', "with a judge set too, the card opens its fields")
         self.assertIn("judge-model", page)
         self.assertIn("at judge.example.com", page)
         self.assertNotIn("jk-secret", page)
@@ -4166,6 +4171,18 @@ class JudgeReview(TempDataTest):
         self.assertIn("Click Judge results", note)
         self.assertTrue(all(u == {"__type__": "update"} for u in app.judge_tip(False)),
                         "with a judge set, Judge results leaves the fields alone")
+
+    def test_the_judge_card_opens_the_fields_filled_in_or_with_the_tip(self):
+        is_open, panel, url, model, key, note, tip = app.open_judge_settings(False)
+        self.assertTrue(is_open and panel["visible"])
+        self.assertIn("Set up the judge first", tip, "no judge yet: the tip on what to fill in")
+        self.set_judge()
+        for already_open in (False, True):  # (open stays open: the card never closes the fields)
+            is_open, panel, url, model, key, note, tip = app.open_judge_settings(already_open)
+            self.assertTrue(is_open and panel["visible"])
+            self.assertEqual((url["value"], model["value"], key["value"], tip),
+                             ("https://judge.example.com/v1", "judge-model", "", ""))
+            self.assertNotIn("jk-secret", str(note))
 
     def test_without_a_judge_nothing_is_sent(self):
         sent = self.fake_judge()
