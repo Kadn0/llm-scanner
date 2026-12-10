@@ -98,7 +98,7 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
 - The judge never gives up on a busy or rate-limited service: `JudgeGate` holds every worker for Retry-After or a
   used-up window's reset (`rate_limit_wait`), drops one worker per 429 and adds one back after `JUDGE_RAMP` answers.
   Only Stop, a refused key or a missing model end a run.
-- Previews: Settings > Preview installs the newest open pull request whose branch is in `UPDATE_REPO` itself (never
+- Previews: Settings > Developer preview (a small closed accordion at the bottom, the maintainer's tool) installs the newest open pull request whose branch is in `UPDATE_REPO` itself (never
   a fork's), at its exact commit, through `_update_app(preview=...)`. `data/preview.json` marks a preview (install.sh
   writes it from a checkout of a branch other than main); while it is there the update box offers the newest release
   whatever its number, and installing a release removes it.

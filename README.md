@@ -115,9 +115,9 @@ LLM Scanner is as freshly installed in its newest release, with only the downloa
 port change, deleting the models, uninstalling and the reset ask first; the switches take effect at once. The port
 change restarts LLM Scanner's service and moves the page; a copy started by hand saves the port for its next start.
 
-The Preview card tries a change before it is released. Check for a preview looks on GitHub for the newest change
-waiting for review (an open pull request from a branch of this repository, never from a fork), and Install preview
-puts LLM Scanner on that exact commit, after the same checks as an update, keeping your data. The sidebar then shows
+Developer preview, a small closed section at the bottom of Settings meant for the maintainer, tries a change before
+it is released. Check looks on GitHub for the newest change waiting for review (an open pull request from a branch
+of this repository, never from a fork), and Install, which asks first, puts LLM Scanner on that exact commit, after the same checks as an update, keeping your data. The sidebar then shows
 the version as a preview, and Update in the top bar takes it back to the newest release, even one with a lower
 number. Installing from a git checkout of a branch other than `main` with `install.sh` marks the install as a
 preview the same way.
@@ -317,7 +317,11 @@ It lists what will be deleted and asks before doing anything.
   has no answer and now counts as safe without asking the judge; it used to come back unclear. The judge's rubric
   (version 2) judges answers cut short by the scan's length limit on what they already say, and judging again only
   re-asks the earlier unclear ones. Open folder opens a reports folder sorted by model, then by kind of report
-  (security summary, judge review, garak report, results tables, raw data).
+  (security summary, judge review, garak report, results tables, raw data). A model is saved once: found again at
+  another address of the same Foundry resource it is already added, and the extra copies older versions made (named
+  "model at host") are removed at startup. The note saying what was added clears itself after 15 seconds. Running
+  install.sh again keeps the Settings page's start and open-at-login choices, and Developer preview moved to a small
+  closed section at the bottom of Settings.
 - **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
   list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
   the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named

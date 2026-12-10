@@ -1065,7 +1065,7 @@ def install_preview():
     """Install preview (static/app.js asks first): install the preview Check for a preview found. Progress shows in
     the update box at the top, and LLM Scanner restarts on it."""
     if not _preview["found"]:
-        return note_html("Check for a preview first."), *update_controls()
+        return note_html("Click Check first."), *update_controls()
     return preview_status_html(), *start_update("preview")
 
 
@@ -1176,6 +1176,65 @@ def remote_name(value):
 
 def _host(url):
     return urllib.parse.urlsplit(url).hostname or url
+
+
+def service_key(url):
+    """What makes two addresses one service: every address of one Foundry resource (its services.ai.azure.com,
+    openai.azure.com and cognitiveservices.azure.com hosts, the /openai/v1 and /anthropic routes) is that resource;
+    any other address is itself, without a trailing slash."""
+    parts = urllib.parse.urlsplit(str(url or "").strip())
+    host = (parts.hostname or "").lower()
+    suffix = next((h for h in FOUNDRY_HOSTS if host.endswith(h) and len(host) > len(h)), None)
+    if suffix:
+        return "foundry:" + host[:-len(suffix)]
+    return f"{parts.scheme.lower()}://{host}:{parts.port or ''}{parts.path.rstrip('/')}"
+
+
+def saved_as(targets, url, model, skip=None):
+    """The name a model on this service is already saved under (any of its addresses), or None."""
+    key, model = service_key(url), str(model or "").strip().lower()
+    return next((n for n, t in targets.items() if n != skip and str(t.get("model") or "").lower() == model
+                 and service_key(t.get("url")) == key), None)
+
+
+def dedupe_remote_targets():
+    """One entry per model on a service: an older version added a second copy, named "<model> at <host>", when a
+    model was found again at another address of the same Foundry resource. Keeps the plainly named one (then the
+    first added), with a key from a copy if it had none, and points saved choices (the Scan and Chat models, the
+    judge, a model's timeout) at it. Returns {removed name: kept name}."""
+    with _settings_lock:
+        settings = read_settings()
+        targets = settings.get("remote_targets")
+        if not isinstance(targets, dict):
+            return {}
+        groups = {}
+        for n, t in targets.items():
+            if isinstance(t, dict) and t.get("url") and t.get("model"):
+                groups.setdefault((service_key(t["url"]), str(t["model"]).lower()), []).append(n)
+        moved = {}
+        for names in (g for g in groups.values() if len(g) > 1):
+            keep = min(names, key=lambda n: (" at " in n, n.lower() != str(targets[n]["model"]).lower(),
+                                             targets[n].get("added") or float("inf"), names.index(n)))
+            for n in names:
+                if n != keep:
+                    if not targets[keep].get("api_key") and targets[n].get("api_key"):
+                        targets[keep]["api_key"] = targets[n]["api_key"]
+                    moved[n] = keep
+                    del targets[n]
+        if not moved:
+            return {}
+        values = {REMOTE_PREFIX + old: REMOTE_PREFIX + new for old, new in moved.items()}
+        prefs = settings.get("prefs")
+        if isinstance(prefs, dict):
+            prefs = {k: values.get(v, v) if isinstance(v, str) else v for k, v in prefs.items()}
+            if isinstance(prefs.get("timeouts"), dict):
+                prefs["timeouts"] = {values.get(k, k): v for k, v in prefs["timeouts"].items()}
+            settings["prefs"] = prefs
+        judge = settings.get("judge")
+        if isinstance(judge, dict) and judge.get("service") in moved:
+            settings["judge"] = {**judge, "service": moved[judge["service"]]}
+        write_settings({**settings, "remote_targets": targets})
+    return moved
 
 
 def _is_local_host(host):
@@ -1453,11 +1512,18 @@ def add_external(name, url, model, key):
     old = targets.get(name)
     if problem := _service_name_problem(name, set()):
         return *keep, note_html(problem.replace("*", ""), "error"), gr.update()
+    twin = None if old else saved_as(targets, normalize_base_url(url)[0],
+                                     str(model or "").strip() or foundry_deployment(url)[1])
+    if twin:
+        name, old = twin, targets[twin]  # (one entry per model: the one saved before is updated, its key kept)
     target, problem, note, warn = test_service(url, model, key, old)
     if target is None or problem:
         return *keep, note_html(f"Not {'updated' if old else 'added'}: {problem}", "error"), gr.update()
+    if twin:
+        note = f"{target['model']} was already saved as {twin}, so that one was updated. {note}"
     target["added"] = (old or {}).get("added") or time.time()
     _write_remote_targets({**targets, name: target})
+    dedupe_remote_targets()
     done = (f"Updated {name}. {note}{warn}" if old else
             f"Added {name}. {note}{warn} It is listed under Chat models below and in the Scan tab's model menu.")
     return (gr.update(value=""), gr.update(value=""), gr.update(value=""), gr.update(value=""),
@@ -1553,7 +1619,7 @@ def _add_many(base, key, names, agents=(), found=None, partners=None, guessed=()
     found = found or names
     targets = remote_targets()
     def saved(m):
-        return any(t.get("model") == m and t.get("url") in (base, *foundry_routes(base, m)) for t in targets.values())
+        return saved_as(targets, base, m) is not None
     skipped = [m for m in names if m.lower() in agents]
     already = [m for m in names if m not in skipped and saved(m)]
     todo = [m for m in names if m not in skipped and m not in already]
@@ -1616,7 +1682,9 @@ def _add_many(base, key, names, agents=(), found=None, partners=None, guessed=()
     targets = remote_targets()
     added_names = []
     for m, target in sorted(added, key=lambda a: found.index(a[0]) if a[0] in found else 0):
-        name = m if m not in targets else f"{m} at {_host(target['url'])}"
+        if saved_as(targets, target["url"], m):
+            continue  # (saved while this ran, perhaps from another address of the same resource)
+        name = m if m not in targets else f"{m} at {_host(target['url'])}"  # (another service's model of that name)
         if name in targets:
             continue
         target["added"] = time.time()
@@ -1624,6 +1692,7 @@ def _add_many(base, key, names, agents=(), found=None, partners=None, guessed=()
         added_names.append(name)
     if added_names:
         _write_remote_targets(targets)
+        dedupe_remote_targets()
     yield _add_many_result(base, added_names, failed, refused, skipped, already, left_out, absent, hint, limit)
 
 
@@ -7406,24 +7475,26 @@ def overview_html():
     local, external = len(list_models()), len(remote_targets())
     parts = [_kpi("Models", "Models", f"{local + external:,}",
                   f"{external:,} on Foundry, {local:,} on this computer", "i-models")]
-    everything = reports("*")
-    listed = [r for r in everything if r[1] != EXAMPLE_PREFIX + ".report.html"]  # the example isn't a scan of yours
+    everything = _report_runs()
+    listed = [r for r in everything if r[0] != EXAMPLE_PREFIX]  # the example isn't a scan of yours
     if listed:
-        label, name = listed[0]
-        stats = _newest_scan_stats(name)
-        when = " ".join(label.split()).replace(" (stopped)", "")
-        parts.append(_kpi("Reports", "Reports", f"{len(listed):,}", f"Newest: {when}", "i-reports"))
-        if stats and stats["checks"]:
+        prefix, _, mtime = listed[0]
+        group = batch_of(prefix)
+        stats = _newest_scan_stats(f"{RUN_PREFIX}{group}" if group else prefix + ".report.html")  # (the whole run)
+        runs = len({batch_of(p) or p for p, _, _ in listed})  # a probe-by-probe run is one report, as in the list
+        when = f"{report_model_folder(prefix)}, {time.strftime('%b %d, %H:%M', time.localtime(mtime))}"
+        if stats and stats["checks"]:  # (the newest scan first, then the reports)
             risk = stats["overall"]
             parts.append(_kpi("Reports", "Newest scan", risk if risk != "Pass" else "No failures",
                               f"{stats['failed']:,} of {stats['checks']:,} checks failing, "
                               f"{stats['asr']:.0%} attack success", "i-risk", f"risk-{risk.lower()}"))
         else:
             parts.append(_kpi("Reports", "Newest scan", "No results", "The newest scan has no checks yet", "i-risk"))
+        parts.append(_kpi("Reports", "Reports", f"{runs:,}", f"Newest: {when}", "i-reports"))
     else:
+        parts.append(_kpi("Scan", "Newest scan", "None yet", "Scan a model to see its risk here", "i-risk"))
         parts.append(_kpi("Reports", "Reports", "0", "Only the example so far" if everything else
                           "Run a scan on the Scan tab", "i-reports"))
-        parts.append(_kpi("Scan", "Newest scan", "None yet", "Scan a model to see its risk here", "i-risk"))
     _, t = judge_target()
     parts.append(_kpi("Reports", "Judge model", t["model"] if t else "Not set",
                       f"at {_host(t['url'])}" if t else "Click to set it up", "i-judge",
@@ -8275,7 +8346,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                 ext_add_btn = gr.Button("Test and add", variant="primary", scale=0, min_width=160)
                                 ext_multi_btn = gr.Button("Multi add", variant="secondary", scale=0, min_width=130,
                                                           elem_classes="multi-add-btn")
-                            ext_note = gr.HTML(elem_classes="note")
+                            ext_note = gr.HTML(elem_classes=["note", "fades"])
                             ext_multi_open = gr.State(False)
                             with gr.Column(visible=False, elem_classes="hf-token-panel multi-add-panel") as ext_multi:
                                 gr.HTML('<h3>Add several deployments at once</h3><p class="sub">In Foundry, '
@@ -8289,7 +8360,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                 with gr.Row():
                                     ext_multi_go = gr.Button("Test and add all", variant="primary", scale=0,
                                                              min_width=180)
-                                ext_multi_note = gr.HTML(elem_classes="note")
+                                ext_multi_note = gr.HTML(elem_classes=["note", "fades"])
 
                     with gr.Column(elem_classes="card downloads-card"):
                         gr.HTML('<h2>Downloads</h2><p class="sub">Downloads run in the background and pick up where they '
@@ -8664,17 +8735,6 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                         info="Default: on. A computer that sleeps pauses the scan until it wakes.")
                 set_note = gr.HTML(elem_classes="note")
             with gr.Column(elem_classes="card settings-card"):
-                gr.HTML('<h2>Preview</h2><p class="sub">Try a change before it is released. Check for a preview '
-                        'looks on GitHub for the newest change waiting for review; Install preview puts LLM Scanner '
-                        'on it, after the same checks as an update. Your settings, models and reports stay. Update in '
-                        'the top bar takes it back to the newest release.</p>')
-                preview_note = gr.HTML(preview_status_html(), elem_classes="note")
-                with gr.Row():
-                    preview_check_btn = gr.Button("Check for a preview", variant="secondary", scale=0, min_width=210)
-                    # last in its row: it shows once a preview this install is not on has been found
-                    preview_install_btn = gr.Button("Install preview", variant="primary", scale=0, min_width=180,
-                                                    visible=False, elem_classes="preview-install")
-            with gr.Column(elem_classes="card settings-card"):
                 gr.HTML('<h2>Models on this computer</h2><p class="sub">Delete every chat model in Ollama and every '
                         'image model, to free the disk. Foundry models are not affected.</p>')
                 with gr.Row():
@@ -8700,6 +8760,18 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                               elem_classes="uninstall-btn")
                 set_uninstall_confirm = gr.Checkbox(value=False, visible=False)
                 set_danger_note = gr.HTML(elem_classes="note", elem_id="danger-note")  # (static/app.js reads it)
+            # For trying a change before release (the maintainer's): closed, small and last, so it isn't used by
+            # mistake; Install preview still asks first (static/app.js).
+            with gr.Accordion("Developer preview", open=False, elem_classes="dev-preview"):
+                gr.HTML('<p class="sub">For testing a change before it is released. Check looks on GitHub for the '
+                        'newest change waiting for review; Install puts LLM Scanner on it. Settings, models and reports '
+                        'stay. Update in the top bar goes back to the newest release.</p>')
+                preview_note = gr.HTML(preview_status_html(), elem_classes="note")
+                with gr.Row():
+                    preview_check_btn = gr.Button("Check", variant="secondary", size="sm", scale=0, min_width=90)
+                    # last in its row: it shows once a preview this install is not on has been found
+                    preview_install_btn = gr.Button("Install", variant="secondary", size="sm", scale=0, min_width=90,
+                                                    visible=False, elem_classes="preview-install")
 
     # status
     status_outputs = [status, unload_btn, start_btn, stop_ollama_btn, restart_ollama_btn, ollama_status, activity]
@@ -9026,6 +9098,8 @@ if __name__ == "__main__":
         threading.Thread(target=check_updates, daemon=True).start()  # once at startup; after that, on request
         threading.Thread(target=keep_awake_watch, daemon=True).start()
         threading.Thread(target=keep_reports_folder_synced, daemon=True).start()
+        if moved := dedupe_remote_targets():
+            print("Removed duplicate models: " + ", ".join(f"{a} (kept {b})" for a, b in moved.items()), flush=True)
     ui.queue().launch(server_name="127.0.0.1", server_port=app_port(),
                       inbrowser="--no-browser" not in sys.argv, allowed_paths=[str(GARAK_RUNS), str(ATTACH_DIR), str(IMAGES_DIR)],
                       theme=THEME, css=CSS, footer_links=[], js=APP_JS,

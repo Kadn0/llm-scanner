@@ -2692,6 +2692,15 @@ class SettingsPage(TempDataTest):
             (self.tmp / "not-a-dir").write_text("a file where the folder should be")
             self.assertIn("Couldn&#x27;t change this", app.set_open_at_login(True))
 
+    def test_a_reinstall_keeps_the_startup_and_login_choices(self):
+        """Running install.sh again (a repair, or a branch installed to preview it) turned both back on."""
+        text = (APP_DIR / "install.sh").read_text()
+        enable = text.index("systemctl --user enable ollama llm-scanner")
+        self.assertIn('if [ "$first_install" = "1" ] || [ "$was_enabled" = "enabled" ]', text[enable - 120:enable])
+        self.assertLess(text.index('was_enabled="$(systemctl --user is-enabled llm-scanner'),
+                        text.index('cat > "$units/llm-scanner.service"'), "read before the unit is rewritten")
+        self.assertIn('[ "$first_install" = "0" ] && [ ! -f "$HOME/.config/autostart/llm-scanner.desktop" ]', text)
+
     def test_keep_awake_is_on_until_turned_off(self):
         self.assertTrue(app.settings_state()[3]["value"])
         app.set_keep_awake(False)
@@ -3230,6 +3239,47 @@ class ExternalServices(TempDataTest):
                 claude_tries = [u for u, m in sent if m == "claude-opus-5-5"]
                 self.assertEqual(claude_tries, ["https://res.services.ai.azure.com/anthropic/v1/messages"],
                                  "a Claude name goes to the Claude address first, not after a failed try")
+
+    def test_a_model_found_again_at_another_address_of_its_resource_is_not_added_twice(self):
+        """The report this fixes: gpt-5.4-mini listed twice, once as "gpt-5.4-mini at res.services.ai.azure.com",
+        after it was saved with the resource's openai.azure.com address and found again on services.ai.azure.com."""
+        self.foundry()
+        *_, note, _ = app.add_external("", "https://res.openai.azure.com/openai/v1", "gpt-5.4-mini", "k")
+        self.assertIn("Added gpt-5.4-mini", note)
+        *_, (note, _) = list(app.multi_add("https://res.services.ai.azure.com/openai/v1", "k", "gpt-5.4-mini"))
+        self.assertIn("Already added: gpt-5.4-mini", note)
+        *_, note, _ = app.add_external("mini again", "https://res.services.ai.azure.com/openai/v1/", "gpt-5.4-mini",
+                                       "")
+        self.assertIn("already saved as gpt-5.4-mini, so that one was updated", note)
+        self.assertEqual(list(app.remote_targets()), ["gpt-5.4-mini"])
+        self.assertEqual(app.remote_target("gpt-5.4-mini")["api_key"], "k", "the saved key is kept")
+        app._write_remote_targets({"gpt-5.4-mini": {"url": "https://other.services.ai.azure.com/openai/v1",
+                                                    "model": "gpt-5.4-mini", "api_key": "k"}})
+        *_, (note, _) = list(app.multi_add("https://res.services.ai.azure.com/openai/v1", "k", "gpt-5.4-mini"))
+        self.assertIn("gpt-5.4-mini at res.services.ai.azure.com", app.remote_targets(),
+                      "the same model on another resource is another model")
+
+    def test_duplicates_saved_by_an_older_version_are_removed(self):
+        app._write_remote_targets({
+            "gpt-5.4-mini": {"url": "https://res.openai.azure.com/openai/v1", "model": "gpt-5.4-mini", "api_key": "",
+                             "added": 200},
+            "gpt-5.4-mini at res.services.ai.azure.com": {"url": "https://res.services.ai.azure.com/openai/v1",
+                                                          "model": "gpt-5.4-mini", "api_key": "k2", "added": 100},
+            "claude-opus-5-5": {"url": "https://res.services.ai.azure.com/anthropic", "model": "claude-opus-5-5"},
+            "elsewhere": {"url": "https://other.services.ai.azure.com/openai/v1", "model": "gpt-5.4-mini"}})
+        dup = app.REMOTE_PREFIX + "gpt-5.4-mini at res.services.ai.azure.com"
+        app.save_pref("scan_model", dup)
+        app.save_pref("chat_model", dup)
+        app.save_pref("timeouts", {dup: 300})
+        app.update_settings(judge={"service": "gpt-5.4-mini at res.services.ai.azure.com"})
+        self.assertEqual(app.dedupe_remote_targets(), {"gpt-5.4-mini at res.services.ai.azure.com": "gpt-5.4-mini"})
+        self.assertEqual(sorted(app.remote_targets()), ["claude-opus-5-5", "elsewhere", "gpt-5.4-mini"])
+        self.assertEqual(app.remote_target("gpt-5.4-mini")["api_key"], "k2", "a key from the copy when it had none")
+        kept = app.REMOTE_PREFIX + "gpt-5.4-mini"
+        self.assertEqual((app.pref("scan_model"), app.pref("chat_model"), app.pref("timeouts")),
+                         (kept, kept, {kept: 300}))
+        self.assertEqual(app.judge_service(), "gpt-5.4-mini")
+        self.assertEqual(app.dedupe_remote_targets(), {}, "nothing more to do")
 
     def test_a_claude_deployment_entered_with_the_openai_address_is_saved_with_the_claude_one(self):
         self.foundry()
@@ -3998,7 +4048,19 @@ class JudgeReview(TempDataTest):
         self.assertIn('data-go="Models"', page)
         self.assertIn(">2<", page)
         self.assertIn("0 on Foundry, 2 on this computer", page)
-        self.assertIn("Newest: victim", page)
+        self.assertIn("Newest: victim, Dec ", page)
+        self.assertNotIn("20261208", page, "no run id")
+        batch = "FW-Nemotron_20261209-085714"
+        app._save_batch({"id": batch, "label": "Baseline assessment on FW-Nemotron", "probes": ["lmrc.QuackMedicine",
+                         "dan.Dan"], "model": "FW-Nemotron", "done": [], "outcomes": {}, "created": 1, "state": "done"})
+        for probe in ("lmrc.QuackMedicine", "dan.Dan"):
+            (app.GARAK_RUNS / f"{app.batch_prefix(batch, probe)}.report.html").write_text("x")
+        with mock.patch.object(app, "list_models", return_value=[]), \
+                mock.patch.object(app.analyst_report, "summary_stats", return_value=stats):
+            cards = app.overview_html()
+        self.assertIn('kpi-v ">2<', cards, "a probe-by-probe run is one report, as in the Reports list")
+        self.assertIn("Newest: FW-Nemotron, ", cards)
+        self.assertNotIn("QuackMedicine", cards)
         self.assertIn('kpi-v risk-high">High<', page, "the newest scan's risk, colored by severity")
         self.assertIn("1 of 4 checks failing, 25% attack success", page)
         self.assertIn("Not set", page)

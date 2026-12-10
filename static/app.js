@@ -1174,6 +1174,55 @@
   document.addEventListener('keyup', (e) => {
     if (hold && (e.key === ' ' || e.key === 'Enter')) stopHold();
   });
+  // A note saying what was added (Add a model) clears itself after 15 seconds: it dissolves, then its space closes
+  // at an easy pace so what is below glides up. The pointer over it holds it; an error stays until the next try.
+  const FADE_AFTER = 15000;
+  const fading = new Map();  // block: {text, timer}
+  const unfade = (block) => {
+    block.getAnimations().forEach((a) => a.cancel());
+    block.style.removeProperty('display');
+    block.classList.remove('faded');
+  };
+  const dissolve = async (block, state) => {
+    const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (!calm) {
+      await block.animate([{opacity: 1, filter: 'blur(0)'}, {opacity: 0, filter: 'blur(3px)'}],
+                          {duration: 600, easing: 'ease-out', fill: 'forwards'}).finished.catch(() => null);
+      if (fading.get(block) !== state) return;  // (new words came in meanwhile)
+      // The space it takes is its height and the spacing beside it: measured by taking it out for a moment
+      // (nothing is drawn in between), so the close ends exactly where hiding it would.
+      const box = block.parentElement, height = block.offsetHeight, with_ = box.getBoundingClientRect().height;
+      block.style.display = 'none';
+      const space = Math.max(height, with_ - box.getBoundingClientRect().height);
+      block.style.removeProperty('display');
+      await block.animate([{height: height + 'px', minHeight: '0px', marginBottom: '0px'},  // (Gradio's blocks
+                           {height: '0px', minHeight: '0px', marginBottom: (height - space) + 'px'}],  // keep 20px)
+                          {duration: 700, easing: 'cubic-bezier(.65, 0, .35, 1)', fill: 'forwards'})
+        .finished.catch(() => null);
+      if (fading.get(block) !== state) return;  // (new words came in meanwhile)
+    }
+    block.getAnimations().forEach((a) => a.cancel());
+    block.style.display = 'none';  // (its height and the column's gap are gone already: nothing moves now)
+    block.classList.add('faded');
+  };
+  const watchFades = () => {
+    document.querySelectorAll('.fades').forEach((block) => {
+      const text = block.textContent.trim();
+      const was = fading.get(block);
+      if (was && was.text === text) return;
+      if (was) { clearTimeout(was.timer); unfade(block); }
+      const state = {text, timer: null};
+      fading.set(block, state);
+      if (!text || !block.querySelector('.note-line.ok')) return;
+      const start = () => { state.timer = setTimeout(() => dissolve(block, state), FADE_AFTER); };
+      block.onpointerenter = () => { if (!block.classList.contains('faded')) clearTimeout(state.timer); };
+      block.onpointerleave = () => { if (fading.get(block) === state && !block.classList.contains('faded')) {
+        clearTimeout(state.timer); start(); } };
+      start();
+    });
+  };
+  new MutationObserver(watchFades).observe(document.body, {subtree: true, childList: true, characterData: true});
+
   // A running scan's progress card carries a heartbeat that changes every second. If it stops changing, the page
   // lost its connection to LLM Scanner (sleep, network, server restart) and only looks like the scan is stuck.
   let beat = null, beatSince = Date.now();

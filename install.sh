@@ -273,6 +273,12 @@ if [ "$TEST_MODE" = "1" ]; then
 else
   step "Setting up services (start at boot, open at login)"
   units="$HOME/.config/systemd/user"
+  # A reinstall (a repair, or a branch installed to preview it) keeps what the Settings page set: starting with the
+  # computer and opening at login stay on or off as they were. A first install turns both on (--no-autostart: not
+  # the opening at login).
+  first_install=1
+  [ -f "$units/llm-scanner.service" ] && first_install=0
+  was_enabled="$(systemctl --user is-enabled llm-scanner 2>/dev/null || true)"
   mkdir -p "$units"
   cat > "$units/ollama.service" <<'EOF'
 [Unit]
@@ -314,8 +320,12 @@ RestartSec=3
 WantedBy=default.target
 EOF
   systemctl --user daemon-reload
-  systemctl --user enable ollama llm-scanner >/dev/null 2>&1
-  info "Services enabled"
+  if [ "$first_install" = "1" ] || [ "$was_enabled" = "enabled" ]; then
+    systemctl --user enable ollama llm-scanner >/dev/null 2>&1
+    info "Services enabled"
+  else
+    info "Services left off at startup, as set on the Settings page"
+  fi
   if loginctl enable-linger "$USER" 2>/dev/null; then
     info "Services will start at boot, before you log in"
   else
@@ -350,7 +360,9 @@ EOF
   chmod +x "$desk_dir/llm-scanner.desktop"
   if command -v gio >/dev/null; then gio set "$desk_dir/llm-scanner.desktop" metadata::trusted true 2>/dev/null || true; fi
   info "Added an LLM Scanner shortcut to your desktop"
-  if [ "$AUTOSTART" = "1" ]; then
+  if [ "$AUTOSTART" = "1" ] && [ "$first_install" = "0" ] && [ ! -f "$HOME/.config/autostart/llm-scanner.desktop" ]; then
+    info "LLM Scanner still won't open when you log in, as set on the Settings page"
+  elif [ "$AUTOSTART" = "1" ]; then
     mkdir -p "$HOME/.config/autostart"
     cat > "$HOME/.config/autostart/llm-scanner.desktop" <<EOF
 [Desktop Entry]
