@@ -405,7 +405,7 @@ def _execute_all_parallel(self, attempts):
                     _config.transient.reportfile.write(json.dumps(done[written].as_dict(), ensure_ascii=False) + "\n")
                     completed.append(done[written])
                     written += 1
-        except BaseException:
+        except BaseException:  # unslop-ignore: re-raised; queued requests are cancelled on any exit, Ctrl+C too
             for future in futures:
                 future.cancel()
             raise

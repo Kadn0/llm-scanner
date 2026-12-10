@@ -5130,7 +5130,8 @@ def _batch_end_message(job):
     n = len(batch.get("done", []))
     index, total = batch.get("series") or [1, 1]
     models = f" That was the last of {total} models; each has its own report." if total > 1 else ""
-    judged = " The judge is reviewing it." if batch.get("judge_after") and _judging() else ""
+    judged = (f" The judge is reviewing {'the reports' if total > 1 else 'it'}." if batch.get("judge_after")
+              and _judging() else "")
     end_note = f" {batch['end_note']}" if batch.get("end_note") else ""
     return (f"Probe-by-probe scan complete: {n} probe{'s' if n != 1 else ''}, one report on the Reports tab under "
             f"\"{batch.get('label')}\" with a summary of every probe and a page for each.{models}{judged}{end_note}")
