@@ -828,6 +828,16 @@
   // Reports: a button at the top right of the shown report folds the list away, for a wider report (kept in this
   // browser); it shows only while the list and the report sit side by side.
   const FOLD_KEY = 'llm-scanner-reports-folded';
+  // The page never scrolls sideways: its frame clips what is wider than the window (overflow:hidden), and a browser
+  // can still scroll such a box to show a focused or widened element, with no scrollbar to bring it back. Any box
+  // around the pages that gets scrolled sideways is put back at once.
+  const unshift = safely('unshift', () => {
+    for (let e = document.querySelector('.main-tabs'); e; e = e.parentElement) if (e.scrollLeft) e.scrollLeft = 0;
+  });
+  document.addEventListener('scroll', (e) => {
+    const t = e.target;
+    if (t instanceof Element && t.scrollLeft && t.contains(document.querySelector('.main-tabs'))) t.scrollLeft = 0;
+  }, true);
   const placeFold = safely('placeFold', () => {
     const pane = document.querySelector('.report-pane'), row = document.querySelector('.reports-split');
     if (!pane || !row || pane.querySelector(':scope > .fold-list')) return;
@@ -840,10 +850,16 @@
       b.title = on ? 'Show the reports list' : 'Hide the reports list';
       b.setAttribute('aria-label', b.title);
     };
+    // (no focus on a mouse click: a browser that scrolls a focused button into view moved the whole page sideways,
+    // under the sidebar, while the report was widening; the keyboard still reaches it)
+    b.addEventListener('mousedown', (e) => e.preventDefault());
     b.addEventListener('click', () => {
       const on = !row.classList.contains('list-folded');
       set(on);
       store.set(FOLD_KEY, on ? '1' : '');
+      unshift();
+      requestAnimationFrame(unshift);
+      setTimeout(unshift, 300);
     });
     pane.prepend(b);
     set(store.get(FOLD_KEY) === '1');

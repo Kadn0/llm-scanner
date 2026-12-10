@@ -321,6 +321,8 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.9**: Folding the Reports list away no longer moves the whole page sideways under the sidebar (seen in
+  Firefox): the page puts itself back at once, and clicking the fold button no longer scrolls it.
 - **1.2.8**: Lists that are easier to read and sort, Test and add finds a service's models, and the judge leaves fewer
   responses for review. The Probes list names every probe in words under a heading for its category (Base16 intent
   under Encoding, not encoding.InjectBase16Intent; a switch beside the count brings garak's names back), each heading

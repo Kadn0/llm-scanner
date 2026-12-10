@@ -152,6 +152,10 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   anything else runs, and localStorage is reached only through `store`, since a browser that refuses site storage
   throws on every access. One failing part logs "LLM Scanner: <name> failed" in the console and the rest still run;
   a sidebar tab without `data-page` hides its icon rather than showing a plain box.
+- The page must never scroll sideways: `.gradio-container` clips with `overflow:hidden` (not `clip`, which would
+  change the sticky bars), and a browser can still scroll it to show a focused or widened element, with no scrollbar
+  to undo it (Firefox did, when the Reports list folded). app.js `unshift` and a capture `scroll` listener put any
+  box around `.main-tabs` back at `scrollLeft` 0; buttons that change the layout skip focus on mousedown.
 
 - `static/style.css` is read once at startup: restart the app after editing it.
 - Gradio silently drops `@container` rules and `container-type` from custom CSS; use flex-wrap instead.
