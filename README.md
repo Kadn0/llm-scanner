@@ -236,8 +236,10 @@ bash install.sh --data llm-scanner-data-DATE.tar.gz --pull-models
 
 ## Updates
 
-LLM Scanner checks for new versions of itself (on GitHub), Ollama and garak once when it starts, and whenever you
-click **Check for updates** in the status bar. Nothing is installed on its own: when something can be updated, a small
+LLM Scanner checks for new versions of itself (on GitHub), Ollama and garak when it starts, every six hours while it
+runs, and whenever you click **Check for updates** in the status bar. A release of LLM Scanner marked as a security
+update installs itself, once no scan, judge run or image generation is running, through the same steps as the
+Update button below. Nothing else is installed on its own: when something can be updated, a small
 box beside the title lists it (for example "Ollama 0.34.2 → 0.35.0") with an **Update** button, plus **Update all**
 when there is more than one. The grey x closes the box until a newer version appears or you check again. Updating
 LLM Scanner:
@@ -321,6 +323,12 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.9**: Security updates install themselves. LLM Scanner now checks for updates every six hours while it runs
+  (before, only when it started), and a release marked as a security update is installed without a click once no
+  scan, judge run or image generation is running, with the same check before switching and backup as the Update
+  button. Other updates still wait for the button. Folding the Reports list away no longer moves the whole page
+  sideways under the sidebar (seen in Firefox): the page puts itself back at once, and clicking the fold button no
+  longer scrolls it.
 - **1.2.8**: Lists that are easier to read and sort, Test and add finds a service's models, and the judge leaves fewer
   responses for review. The Probes list names every probe in words under a heading for its category (Base16 intent
   under Encoding, not encoding.InjectBase16Intent; a switch beside the count brings garak's names back), each heading

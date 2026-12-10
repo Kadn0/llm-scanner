@@ -697,6 +697,39 @@ class Interactions(AppInBrowser):
         self.assertEqual(arrow.get_attribute("aria-expanded"), "false")
         self.assertNotIn("probe by probe", page.locator(".reports-card").inner_text().lower())
 
+    def test_folding_the_reports_list_never_moves_the_page_sideways(self):
+        """A browser scrolled the page's frame (overflow:hidden, no scrollbar) to show the fold button, which left
+        the whole page under the sidebar: the frame is put back at once, and a click does not focus the button."""
+        page = self.fresh()
+        self.open_tab(page, "Reports")
+        page.wait_for_selector("button.fold-list")
+        moved = page.evaluate("""async () => {
+            const g = document.querySelector('.gradio-container');
+            const wide = document.createElement('div');
+            wide.style.cssText = 'position:absolute;left:0;top:0;width:3000px;height:1px';
+            g.append(wide);
+            g.scrollLeft = 400;
+            const set = g.scrollLeft;
+            await new Promise((done) => setTimeout(done, 100));
+            const after = g.scrollLeft;
+            wide.remove();
+            return [set, after];
+        }""")
+        self.assertEqual(moved[0], 400, "the frame could be scrolled, so the guard was tested")
+        self.assertEqual(moved[1], 0)
+        fold = page.locator("button.fold-list")
+        fold.click()
+        page.wait_for_selector(".reports-split.list-folded", timeout=5000)
+        self.assertFalse(page.evaluate("document.activeElement.classList.contains('fold-list')"))
+        self.assertEqual(page.evaluate("document.querySelector('.gradio-container').scrollLeft"), 0)
+        tab = page.locator(".main-tabs button[role=tab]").first.bounding_box()
+        self.assertGreaterEqual(page.locator(".report-pane").bounding_box()["x"], tab["x"] + tab["width"],
+                                "the widened report starts right of the sidebar")
+        fold.focus()
+        page.keyboard.press("Enter")
+        page.wait_for_selector(".reports-split:not(.list-folded)", timeout=5000)
+        self.assertTrue(page.locator(".reports-card").is_visible())
+
 
 @unittest.skipIf(sync_playwright is None, "needs Playwright")
 class UpdateBoxScript(unittest.TestCase):

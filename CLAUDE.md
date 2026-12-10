@@ -35,6 +35,11 @@ Bump `VERSION`, add `- **x.y.z**: what changed` at the top of the README Changel
 workflow publishes `vx.y.z` with that entry as its notes and every install offers the update, so merging a
 `VERSION` change is publishing. The changelog line format is parsed by the workflow: keep it.
 
+A security release starts its entry with "Security update" (`- **x.y.z**: Security update: ...`): installs from
+1.2.9 on install it without a click (`_update_watch`, checking every `UPDATE_EVERY`, waiting while `_busy_for_update`
+names something running; previews are left alone). Only mark a real security fix: it restarts every install. 1.2.8
+and older only offer updates, so they need the Update button or the install command once.
+
 A new top-level file must be added to `APP_FILES` in `app.py` and to the copy loop in `install.sh`.
 
 ## Design decisions (keep them)
@@ -152,6 +157,10 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   anything else runs, and localStorage is reached only through `store`, since a browser that refuses site storage
   throws on every access. One failing part logs "LLM Scanner: <name> failed" in the console and the rest still run;
   a sidebar tab without `data-page` hides its icon rather than showing a plain box.
+- The page must never scroll sideways: `.gradio-container` clips with `overflow:hidden` (not `clip`, which would
+  change the sticky bars), and a browser can still scroll it to show a focused or widened element, with no scrollbar
+  to undo it (Firefox did, when the Reports list folded). app.js `unshift` and a capture `scroll` listener put any
+  box around `.main-tabs` back at `scrollLeft` 0; buttons that change the layout skip focus on mousedown.
 
 - `static/style.css` is read once at startup: restart the app after editing it.
 - Gradio silently drops `@container` rules and `container-type` from custom CSS; use flex-wrap instead.

@@ -590,12 +590,59 @@ def check_updates():
         tag = (rel.get("tag_name") or "").lstrip("v")
         newer = _version_tuple(tag) > _version_tuple(APP_VERSION) or on_preview()  # (a preview goes back to it)
         if tag and newer and not rel.get("prerelease"):
-            _updates["app"] = {"version": tag, "tag": rel["tag_name"], "notes": (rel.get("body") or "").strip()}
+            notes = (rel.get("body") or "").strip()
+            _updates["app"] = {"version": tag, "tag": rel["tag_name"], "notes": notes,
+                               "security": notes.lower().startswith(SECURITY_MARK)}
         else:
             _updates["app"] = None
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         failed.append("LLM Scanner")
     return failed
+
+
+SECURITY_MARK = "security update"  # a release whose notes start with this installs itself (_update_watch)
+UPDATE_EVERY = 6 * 3600  # seconds between checks for updates while LLM Scanner runs
+IDLE_RETRY = 10 * 60  # seconds before a security update looks again for a moment when nothing runs
+
+
+def _busy_for_update():
+    """What a security update waits for: nothing it would cut short may be running."""
+    if _scan_running() or _resume.get("waiting"):
+        return "a scan is running"
+    if _judging() or _judge_queue:
+        return "the judge is running"
+    if _image_proc.get("p") and _image_proc["p"].poll() is None:
+        return "an image is being generated"
+    if _updates["busy"] or _updates.get("restarting"):
+        return "an update is running"
+    return ""
+
+
+def _update_watch():
+    """Look for updates at startup and every UPDATE_EVERY seconds. A release marked as a security update (its notes
+    start with SECURITY_MARK) is installed without a click, once nothing runs, through the same download, check
+    before switching and backup as the Update button; every other update waits for the button."""
+    wait = 0
+    while True:
+        time.sleep(wait)
+        if not _updates["busy"] and not _updates.get("restarting"):
+            try:
+                check_updates()
+            except Exception as e:  # unslop-ignore: the watch must outlive any one failed check
+                print(f"Could not check for updates: {e}", flush=True)
+        app = _updates.get("app")
+        wait = UPDATE_EVERY
+        if app and app.get("security") and not on_preview():
+            if why := _busy_for_update():
+                print(f"Security update {app['version']} waits: {why}.", flush=True)
+                wait = IDLE_RETRY
+                continue
+            print(f"Installing security update {app['version']}.", flush=True)
+            _updates["msg"] = ""
+            _set_progress(f"Installing security update {app['version']}", 0)
+            _run_update("app")
+            if not _updates.get("restarting"):
+                print(f"Security update {app['version']} was not installed: {_updates['msg']}", flush=True)
 
 
 def check_updates_now():
@@ -10033,7 +10080,7 @@ if __name__ == "__main__":
             restore_pyrit_settings()  # from a data export in the home folder, if PyRIT has no settings yet
         except Exception as e:
             print(f"Could not restore PyRIT's settings: {e}", flush=True)
-        threading.Thread(target=check_updates, daemon=True).start()  # once at startup; after that, on request
+        threading.Thread(target=_update_watch, daemon=True).start()  # at startup, then every UPDATE_EVERY seconds
         threading.Thread(target=keep_awake_watch, daemon=True).start()
         threading.Thread(target=keep_reports_folder_synced, daemon=True).start()
         if moved := dedupe_remote_targets():
