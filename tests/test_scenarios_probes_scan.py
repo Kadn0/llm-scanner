@@ -209,6 +209,50 @@ class ProbeNames(unittest.TestCase):
         self.assertIn("encoding.InjectBase16Intent", app.filtered_probes("encoding base16", None, False))
 
 
+class GarakNamesSwitch(TempDataTest):
+    """The Probes tab's Names switch shows garak's own names everywhere the page names a probe."""
+
+    def setUp(self):
+        super().setUp()
+        if "encoding.InjectBase16Intent" not in app.CATALOG:
+            self.skipTest("garak's probe catalog is not available")
+
+    def test_the_list_shows_garak_names_in_garak_order(self):
+        choices, _ = app.filter_probes("", "All categories", False, [], app.GARAK_NAMES)
+        labels = {value: label for label, value in choices["choices"]}
+        self.assertTrue(labels["encoding.InjectBase16Intent"].startswith("encoding.InjectBase16Intent\n"))
+        order = [value for _, value in choices["choices"]]
+        self.assertEqual(order, sorted(order, key=lambda n: (app.CATALOG[n]["module"], n)))
+        plain, _ = app.filter_probes("", "All categories", False, [])
+        self.assertTrue(dict((v, l) for l, v in plain["choices"])["encoding.InjectBase16Intent"].startswith("Base16 intent\n"))
+
+    def test_garak_names_are_still_found_by_their_words(self):
+        self.assertIn("encoding.InjectBase16Intent",
+                      app.filtered_probes("base16 intent", None, False, app.GARAK_NAMES))
+
+    def test_the_switch_renames_the_menu_the_summary_and_the_overviews(self):
+        menu, summary, scan, group = app.probe_names_changed(app.GARAK_NAMES, "OWASP Top 10 for LLMs",
+                                                             ["encoding.InjectBase16Intent"], "Preset: Quick check")
+        self.assertEqual(app.pref("probe_names"), app.GARAK_NAMES)
+        self.assertIn(("encoding", "encoding"), menu["choices"])
+        self.assertEqual(summary, "1 selected: encoding.InjectBase16Intent.")
+        for overview in (scan, group):
+            self.assertIn('class="pi-mod" data-tip-title="', overview)
+            self.assertNotIn('data-tip-title="Encoding"', overview)
+        self.assertIn('data-tip-title="encoding"', scan)
+        menu, summary, scan, _ = app.probe_names_changed(app.PLAIN_NAMES, "OWASP Top 10 for LLMs",
+                                                         ["encoding.InjectBase16Intent"], "")
+        self.assertIn(("Encoding", "encoding"), menu["choices"])
+        self.assertEqual(summary, "1 selected: Base16 intent.")
+        self.assertIn('data-tip-title="Encoding"', scan)
+
+    def test_selecting_and_loading_name_probes_as_the_switch_says(self):
+        _, _, summary = app.select_shown("base16 intent", "All categories", False, [], app.GARAK_NAMES)
+        self.assertIn("encoding.InjectBase16Intent", summary)
+        _, summary = app.probes_ticked(["encoding.InjectBase16Intent"], "", "All categories", False, [], app.GARAK_NAMES)
+        self.assertEqual(summary, "1 selected: encoding.InjectBase16Intent.")
+
+
 # ---------------------------------------------------------------- probe_work / probe_costs
 class ProbeWorkAndCosts(ProbeCostBase):
     def test_probe_work_of_unmeasured_probe_is_zero(self):

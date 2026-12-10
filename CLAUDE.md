@@ -101,7 +101,9 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   The Probes list names probes in words (`probe_title`: rules, and `PROBE_TITLES` where they read wrong; a test keeps
   every name unique) under a heading per garak module (`MODULE_TITLES`: a new module needs one, a test says so).
   app.js puts each heading inside its category's first row, and a click on it folds the category instead of ticking.
-  garak's own names stay in the hover text, reports and saved groups. Both lists remember their state in the browser.
+  garak's own names stay in the hover text, reports and saved groups. The Names switch beside the count (`probe_names`,
+  saved as a pref) shows garak's names instead, in the list, its headings, the category menu, the selection and the
+  Scan page's and Groups' probe overviews; handlers take it as their last input. Both lists remember their state in the browser.
 - The Scan and chat model menus show each model's source as an icon and filter by it. The browser tells sources apart
   by name (`hf.co/` is Hugging Face, a colon Ollama, anything else Foundry), so an added model's name never has a colon.
 - The judge never gives up on a busy or rate-limited service: `JudgeGate` holds every worker for Retry-After or a

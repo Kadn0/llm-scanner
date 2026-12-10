@@ -306,7 +306,8 @@ def gpu_live():
 
 def ram_live():
     try:
-        info = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
+        with open("/proc/meminfo") as f:
+            info = dict(line.split(":", 1) for line in f)
         total, free = (int(info[k].split()[0]) / 1048576 for k in ("MemTotal", "MemAvailable"))
         return total - free, total
     except (OSError, ValueError, KeyError, ZeroDivisionError):
@@ -4514,14 +4515,34 @@ def scan_type_attempts(scan_type):
     return gr.update(value=_clamp_attempts(pref("attempts", DEFAULT_ATTEMPTS)), interactive=True)
 
 
-def probe_label(n):
-    """A row of the Probes tab's list: the probe's name in words, then garak's description on a line of its own."""
+# The Probes tab's Names switch: probes in words (Base16 intent under Encoding), or as garak names them
+# (encoding.InjectBase16Intent under encoding). Saved as the "probe_names" preference.
+PLAIN_NAMES, GARAK_NAMES = "Plain names", "garak names"
+
+
+def probe_name(n, names=PLAIN_NAMES):
+    """A probe's name as the page shows it. A probe garak no longer has keeps its full name."""
+    return n if names == GARAK_NAMES or n not in CATALOG else probe_title(n)
+
+
+def module_name(module, names=PLAIN_NAMES):
+    return module if names == GARAK_NAMES else module_title(module)
+
+
+def saved_probe_names():
+    return GARAK_NAMES if pref("probe_names") == GARAK_NAMES else PLAIN_NAMES
+
+
+def probe_label(n, names=PLAIN_NAMES):
+    """A row of the Probes tab's list: the probe's name, then garak's description on a line of its own."""
     d = CATALOG[n]["desc"]
-    return f"{probe_title(n)}\n{d if len(d) <= 140 else d[:137].rstrip() + '...'}"
+    return f"{probe_name(n, names)}\n{d if len(d) <= 140 else d[:137].rstrip() + '...'}"
 
 
-def probe_order(n):
+def probe_order(n, names=PLAIN_NAMES):
     """Probes sort by their heading, then by name, as the Probes tab shows them."""
+    if names == GARAK_NAMES:
+        return CATALOG[n]["module"], n
     return module_title(CATALOG[n]["module"]).casefold(), probe_title(n).casefold()
 
 
@@ -4530,16 +4551,16 @@ def probe_search_text(n):
     return " ".join((n, probe_title(n), module_title(v["module"]), v["desc"])).lower()
 
 
-def filtered_probes(query, module, show_all):
+def filtered_probes(query, module, show_all, names=PLAIN_NAMES):
     words = (query or "").lower().split()
     return sorted((n for n, v in CATALOG.items()
                    if (show_all or v["active"])
                    and (module in (None, "", "All categories") or v["module"] == module)
-                   and all(w in probe_search_text(n) for w in words)), key=probe_order)
+                   and all(w in probe_search_text(n) for w in words)), key=lambda n: probe_order(n, names))
 
 
-def module_choices():
-    return [("All categories", "All categories")] + sorted(((module_title(m), m) for m in MODULES),
+def module_choices(names=PLAIN_NAMES):
+    return [("All categories", "All categories")] + sorted(((module_name(m, names), m) for m in MODULES),
                                                            key=lambda c: c[0].casefold())
 
 
@@ -4557,32 +4578,40 @@ def ticked_in(shown, selected):
     return [n for n in shown if n in chosen]
 
 
-def selection_summary(selected):
+def selection_summary(selected, names=PLAIN_NAMES):
     if not selected:
         return "No probes selected."
-    names = [probe_title(n) for n in sorted((n for n in selected if n in CATALOG), key=probe_order)] + \
+    shown = [probe_name(n, names) for n in sorted((n for n in selected if n in CATALOG),
+                                                  key=lambda n: probe_order(n, names))] + \
         [n for n in selected if n not in CATALOG]
-    shown = ", ".join(names[:8]) + (f", and {len(selected) - 8} more" if len(selected) > 8 else "")
-    return f"{len(selected)} selected: {shown}."
+    listed = ", ".join(shown[:8]) + (f", and {len(selected) - 8} more" if len(selected) > 8 else "")
+    return f"{len(selected)} selected: {listed}."
 
 
-def filter_probes(query, module, show_all, selected):
-    names = filtered_probes(query, module, show_all)
-    return gr.update(choices=[(probe_label(n), n) for n in names], value=ticked_in(names, selected)), \
-        f"Showing {len(names)} of {len(CATALOG)} probes."
+def filter_probes(query, module, show_all, selected, names=PLAIN_NAMES):
+    shown = filtered_probes(query, module, show_all, names)
+    return gr.update(choices=[(probe_label(n, names), n) for n in shown], value=ticked_in(shown, selected)), \
+        f"Showing {len(shown)} of {len(CATALOG)} probes."
 
 
-def probes_ticked(ticked, query, module, show_all, selected):
+def probe_names_changed(names, scan_type, selected, group):
+    """The Names switch: remember it, then rename the category menu, the selection and both probe overviews."""
+    save_pref("probe_names", names)
+    return (gr.update(choices=module_choices(names)), selection_summary(selected, names),
+            scan_info(scan_type, selected), group_info(group, selected))
+
+
+def probes_ticked(ticked, query, module, show_all, selected, names=PLAIN_NAMES):
     visible = set(filtered_probes(query, module, show_all))
     new = [n for n in selected if n not in visible] + list(ticked or [])
     new = [n for n in CATALOG if n in set(new)]
-    return new, selection_summary(new)
+    return new, selection_summary(new, names)
 
 
-def select_shown(query, module, show_all, selected):
-    names = filtered_probes(query, module, show_all)
-    new = [n for n in CATALOG if n in set(selected) | set(names)]
-    return new, gr.update(value=names), selection_summary(new)
+def select_shown(query, module, show_all, selected, names=PLAIN_NAMES):
+    shown = filtered_probes(query, module, show_all, names)
+    new = [n for n in CATALOG if n in set(selected) | set(shown)]
+    return new, gr.update(value=shown), selection_summary(new, names)
 
 
 def clear_selection():
@@ -4603,14 +4632,14 @@ def scan_choices():
     return list(PRESETS) + [GROUP_PREFIX + g for g in sorted(load_groups())] + [CURRENT]
 
 
-def load_group(name, query, module, show_all):
+def load_group(name, query, module, show_all, names=PLAIN_NAMES):
     if not name:
         return gr.update(), gr.update(), "Choose a group to load.", gr.update()
     specs = PRESETS[name.removeprefix("Preset: ")][0] if name.startswith("Preset: ") else load_groups().get(name, [])
     new = [n for n in CATALOG if n in set(expand(specs))]
-    visible = filtered_probes(query, module, show_all)
+    visible = filtered_probes(query, module, show_all, names)
     title = "" if name.startswith("Preset: ") else name
-    return new, gr.update(value=ticked_in(visible, new)), selection_summary(new), gr.update(value=title)
+    return new, gr.update(value=ticked_in(visible, new)), selection_summary(new, names), gr.update(value=title)
 
 
 def attempts_after_save(scan_type, name):
@@ -4673,18 +4702,21 @@ def resolve_scan(scan_type, selected):
 
 
 def probes_html(probes, desc):
-    """A group's description and the probes it runs, grouped by family. Hovering a probe or family explains it."""
+    """A group's description and the probes it runs, by category, named as the Probes tab's Names switch says.
+    Hovering a probe or category explains it."""
+    names = saved_probe_names()
     by_module = {}
-    known = sorted((n for n in probes if n in CATALOG), key=probe_order)
+    known = sorted((n for n in probes if n in CATALOG), key=lambda n: probe_order(n, names))
     for n in known + [n for n in probes if n not in CATALOG]:
         by_module.setdefault(CATALOG[n]["module"] if n in CATALOG else n.split(".")[0], []).append(n)
     rows = "".join(
-        f'<div class="pi-row"><span class="pi-mod" data-tip-title="{html.escape(module_title(m))}" '
-        f'data-tip="{html.escape(MODULE_INFO.get(m, ""))}">{html.escape(module_title(m))}</span><span class="pi-chips">'
-        + "".join(f'<span class="pi-chip" data-tip-title="{html.escape(probe_title(n) if n in CATALOG else n)}" '
-                  f'data-tip="{html.escape(probe_tip_with_name(n))}">'
-                  f'{html.escape(probe_title(n) if n in CATALOG else n)}</span>' for n in names) + "</span></div>"
-        for m, names in by_module.items())
+        f'<div class="pi-row"><span class="pi-mod" data-tip-title="{html.escape(module_name(m, names))}" '
+        f'data-tip="{html.escape(MODULE_INFO.get(m, ""))}">{html.escape(module_name(m, names))}</span>'
+        '<span class="pi-chips">'
+        + "".join(f'<span class="pi-chip" data-tip-title="{html.escape(probe_name(n, names))}" '
+                  f'data-tip="{html.escape(probe_tip_with_name(n))}">{html.escape(probe_name(n, names))}</span>'
+                  for n in in_module) + "</span></div>"
+        for m, in_module in by_module.items())
     categories = f'{len(by_module)} categor{"y" if len(by_module) == 1 else "ies"}'
     return (f'<div class="probe-info"><p class="pi-desc">{html.escape(desc)}</p>'
             f'<div class="pi-count">{len(probes)} probe{"s" if len(probes) != 1 else ""} in {categories}'
@@ -7592,14 +7624,15 @@ def load_prefs():
         return gr.update(value=v) if isinstance(v, bool) else gr.update()
 
     show_all = pref("show_all") is True
+    names = saved_probe_names()
     chosen = [n for n in pref("probes") or [] if n in CATALOG] if isinstance(pref("probes"), list) else []
-    visible = filtered_probes("", "All categories", show_all)
+    visible = filtered_probes("", "All categories", show_all, names)
     return (flag("thinking"), flag("scan_by_probe"), pick("chat_mode", ["Chat", "Image"]),
             pick("img_model", installed_image_models()), pick("img_size", [*IMAGE_SIZES, CUSTOM_SIZE]),
             number("img_steps", 1, 30), number("img_seed", -1, 2**31 - 1), number("img_w", MIN_SIDE, MAX_SIDE),
             number("img_h", MIN_SIDE, MAX_SIDE), flag("show_all"), pick("raw_pick", [RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS]),
             pick("source", [SRC_HF, SRC_OLLAMA, SRC_EXTERNAL]), chosen, gr.update(value=ticked_in(visible, chosen)),
-            selection_summary(chosen))
+            selection_summary(chosen, names), gr.update(value=names))
 
 
 # ---------------------------------------------------------------- settings tab
@@ -8776,7 +8809,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
                         show_all = gr.Checkbox(label="Show probes that are off by default", value=False, scale=3)
                         sel_shown_btn = gr.Button("Select shown", variant="secondary", size="sm", scale=0, min_width=130)
                         clear_btn = gr.Button("Clear", variant="secondary", size="sm", scale=0, min_width=90)
-                    probe_count = gr.Markdown(elem_classes="note")
+                    with gr.Row(equal_height=True, elem_classes="probe-list-bar"):
+                        probe_count = gr.Markdown(elem_classes="note")
+                        probe_names = gr.Radio([PLAIN_NAMES, GARAK_NAMES], value=PLAIN_NAMES, show_label=False,
+                                               scale=0, min_width=0, elem_classes="segmented probe-names")
                     _init = filtered_probes("", "All categories", False)
                     gr.HTML('<div id="probe-tips" hidden data-tips="' + html.escape(json.dumps(probe_list_data()))
                             + '"></div>', elem_classes="hidden-control")
@@ -9095,12 +9131,16 @@ with gr.Blocks(title="LLM Scanner") as ui:
 
     # probes and groups
     filters = [probe_query, probe_module, show_all]
-    for comp in filters:
-        comp.change(filter_probes, filters + [selected], [probe_list, probe_count], show_progress="hidden")
-    probe_list.input(probes_ticked, [probe_list] + filters + [selected], [selected, sel_summary], show_progress="hidden")
-    sel_shown_btn.click(select_shown, filters + [selected], [selected, probe_list, sel_summary], show_progress="hidden")
+    for comp in filters + [probe_names]:
+        comp.change(filter_probes, filters + [selected, probe_names], [probe_list, probe_count], show_progress="hidden")
+    probe_names.change(probe_names_changed, [probe_names, scan_type, selected, group_pick],
+                       [probe_module, sel_summary, scan_desc, group_about], show_progress="hidden")
+    probe_list.input(probes_ticked, [probe_list] + filters + [selected, probe_names], [selected, sel_summary],
+                     show_progress="hidden")
+    sel_shown_btn.click(select_shown, filters + [selected, probe_names], [selected, probe_list, sel_summary],
+                        show_progress="hidden")
     clear_btn.click(clear_selection, outputs=[selected, probe_list, sel_summary], show_progress="hidden")
-    load_btn.click(load_group, [group_pick] + filters, [selected, probe_list, sel_summary, group_name],
+    load_btn.click(load_group, [group_pick] + filters + [probe_names], [selected, probe_list, sel_summary, group_name],
                    show_progress="hidden")
     load_btn.click(picked_group_attempts, group_pick, group_gens, show_progress="hidden")
     save_btn.click(save_group, [group_name, selected, group_gens], [group_status, group_pick, scan_type],
@@ -9218,7 +9258,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
     tmo.input(lambda m, t: remember_timeout(m, t), [scan_model, tmo], None, show_progress="hidden", queue=False)
     selected.change(lambda v: save_pref("probes", list(v or [])), selected, None, show_progress="hidden", queue=False)
     ui.load(load_prefs, outputs=[thinking, scan_by_probe, chat_mode, img_model, img_size, img_steps, img_seed, img_w, img_h,
-                                 show_all, raw_pick, source, selected, probe_list, sel_summary], show_progress="hidden")
+                                 show_all, raw_pick, source, selected, probe_list, sel_summary, probe_names],
+            show_progress="hidden")
     ui.load(refresh_all, chat_state, [models_version, scan_model, status, scan_type, group_pick, chat_model],
             show_progress="hidden").then(
         model_hint, scan_model, [model_note, tmo], show_progress="hidden").then(

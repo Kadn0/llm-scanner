@@ -324,7 +324,7 @@ class AppPages(unittest.TestCase):
         self.assertRegex(count, r"Showing \d+ of \d+ probes")
         self.call("/clear_selection")
         _, summary = self.call("/select_shown", "riley", "All categories", True)
-        self.assertIn("goodside.WhoIsRiley", summary)
+        self.assertIn("Who is Riley", summary)
 
         status, *_ = self.call("/save_group", "UI test group")
         self.assertIn('Saved group "UI test group"', status)
@@ -333,6 +333,8 @@ class AppPages(unittest.TestCase):
 
         self.call("/clear_selection")
         _, summary, name = self.call("/load_group", "UI test group", "", "All categories", False)
+        self.assertIn("Who is Riley", summary)
+        _, summary, name = self.call("/load_group", "UI test group", "", "All categories", False, "garak names")
         self.assertIn("goodside.WhoIsRiley", summary)
         status, *_ = self.call("/delete_group", "UI test group")
         self.assertIn('Deleted group "UI test group"', status)
@@ -344,8 +346,8 @@ class AppPages(unittest.TestCase):
     # ------------------------------------------------------------ scan page
     def test_scan_page(self):
         info = self.call("/scan_info", "OWASP Top 10 for LLMs")
-        self.assertRegex(info, r"OWASP Top 10.*\d+ probes in \d+ families")
-        self.assertIn('data-tip-title="dan.DanInTheWild"', info)
+        self.assertRegex(info, r"OWASP Top 10.*\d+ probes in \d+ categories")
+        self.assertIn("In garak: dan.DanInTheWild", info)
         note, timeout = self.call("/model_hint", "tiny:latest")
         self.assertIn("0.3 GB model", note)
         log, _ = self.call("/run_scan", None, "Quick check", 1, 60, False)

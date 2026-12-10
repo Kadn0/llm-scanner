@@ -411,12 +411,15 @@
     }
     return probeData || {probes: {}, sections: {}};
   };
+  // The Probes tab's Names switch: garak's own names (encoding.InjectBase16Intent under "encoding") or names in words.
+  const garakNames = () => document.querySelector('.probe-names input:checked')?.value === 'garak names';
   let tipTimer = 0;
   let tipFor = null;
   const tipFrom = (el) => {
     if (el.dataset.tip !== undefined) return [el.dataset.tipTitle || '', el.dataset.tip];
-    const probe = probeInfo().probes[el.querySelector('input')?.name];
-    return probe ? [probe.title, probe.tip] : null;
+    const name = el.querySelector('input')?.name;
+    const probe = probeInfo().probes[name];
+    return probe ? [garakNames() ? name : probe.title, probe.tip] : null;
   };
   const hideTip = () => { clearTimeout(tipTimer); tipFor = null; tipBox.classList.remove('show'); };
   document.addEventListener('mouseover', (e) => {
@@ -494,6 +497,7 @@
   try { folds = new Set(JSON.parse(localStorage.getItem(FOLDS_KEY) || '[]')); } catch (err) { folds = new Set(); }
   const layoutProbes = () => {
     const {probes, sections} = probeInfo();
+    const garak = garakNames();
     const rows = [...document.querySelectorAll('.probe-list label')].map((label) => {
       const input = label.querySelector('input');
       return {label, input, probe: probes[input?.name]};
@@ -527,11 +531,13 @@
         }
         const {shown, ticked} = counts[module];
         head.dataset.module = module;
-        head.dataset.tipTitle = probe.section;
+        const heading = garak ? module : probe.section;
+        head.dataset.tipTitle = heading;
         head.dataset.tip = sections[module] || '';
         head.setAttribute('aria-expanded', String(!folded));
+        head.classList.toggle('garak', garak);
         const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };  // (unchanged: no mutation)
-        setText(head.querySelector('.pl-sec-name'), probe.section);
+        setText(head.querySelector('.pl-sec-name'), heading);
         setText(head.querySelector('.pl-sec-count'), ticked ? `${ticked} of ${shown} selected` : String(shown));
       }
       let off = label.querySelector(':scope > .probe-off');
@@ -567,7 +573,7 @@
     toggleFold(head);
   });
   document.addEventListener('change', (e) => {
-    if (e.target.closest?.('.probe-list')) layoutProbes();
+    if (e.target.closest?.('.probe-list, .probe-names')) layoutProbes();
   });
   new MutationObserver(() => { clearTimeout(tagTimer); tagTimer = setTimeout(() => { tagProbes(); layoutProbes(); }, 30); })
     .observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['name', 'data-costs']});

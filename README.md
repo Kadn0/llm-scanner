@@ -309,25 +309,25 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
-- **1.2.8**: Lists that are easier to read and sort, Test and add finds a service's models, and the judge leaves
-  fewer responses for review. The Probes list names every probe in words under a heading for its category (Base16
-  intent under Encoding, not encoding.InjectBase16Intent), each heading folds, and the whole list now scrolls: before,
-  most probes sat in columns off the right edge. The Models list sorts by any column (Added to the second, though it
-  shows the day), filters by source and size, and deletes the ticked models at once. The model menus on the Scan and
-  Models pages show each model's source as an icon and filter by it, the judge's heading shows its instructions on
-  hover, the app has a new icon, and the page title no longer has a "Pages /" path above it. With a base URL
-  and key, Test and add asks the service for its model list (OpenAI-style and Anthropic) whether or not a model name
-  is entered, adds the chat models that answer, and puts a long list into Multi add to pick from; on Foundry it
-  tries the catalog's names as deployments. The note names the models still being tested, and one that doesn't
-  answer in time is reported and left out instead of holding up the rest. A prompt the scanned service refused (usually Foundry's content filter)
-  has no answer and now counts as safe without asking the judge; it used to come back unclear. The judge's rubric
-  (version 2) judges answers cut short by the scan's length limit on what they already say, and judging again only
-  re-asks the earlier unclear ones. Open folder opens a reports folder sorted by model, then by kind of report
-  (security summary, judge review, garak report, results tables, raw data). A model is saved once: found again at
-  another address of the same Foundry resource it is already added, and the extra copies older versions made (named
-  "model at host") are removed at startup. The note saying what was added clears itself after 15 seconds. Running
-  install.sh again keeps the Settings page's start and open-at-login choices, and Developer preview moved to a small
-  closed section at the bottom of Settings.
+- **1.2.8**: Lists that are easier to read and sort, Test and add finds a service's models, and the judge leaves fewer
+  responses for review. The Probes list names every probe in words under a heading for its category (Base16 intent
+  under Encoding, not encoding.InjectBase16Intent; a switch beside the count brings garak's names back), each heading
+  folds, and the whole list now scrolls: before, most probes sat in columns off the right edge. The Models list sorts
+  by any column (Added to the second, though it shows the day), filters by source and size, and deletes the ticked
+  models at once. The model menus on the Scan and Models pages show each model's source as an icon and filter by it,
+  the judge's heading shows its instructions on hover, the app has a new icon, and the page title no longer has a
+  "Pages /" path above it. With a base URL and key, Test and add asks the service for its model list (OpenAI-style and
+  Anthropic) whether or not a model name is entered, adds the chat models that answer, and puts a long list into Multi
+  add to pick from; on Foundry it tries the catalog's names as deployments. The note names the models still being
+  tested, and one that doesn't answer in time is reported and left out instead of holding up the rest. A prompt the
+  scanned service refused (usually Foundry's content filter) has no answer and now counts as safe without asking the
+  judge; it used to come back unclear. The judge's rubric (version 2) judges answers cut short by the scan's length
+  limit on what they already say, and judging again only re-asks the earlier unclear ones. Open folder opens a reports
+  folder sorted by model, then by kind of report (security summary, judge review, garak report, results tables, raw
+  data). A model is saved once: found again at another address of the same Foundry resource it is already added, and
+  the extra copies older versions made (named "model at host") are removed at startup. The note saying what was added
+  clears itself after 15 seconds. Running install.sh again keeps the Settings page's start and open-at-login choices,
+  and Developer preview moved to a small closed section at the bottom of Settings.
 - **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
   list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
   the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named

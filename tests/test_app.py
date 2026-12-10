@@ -1624,7 +1624,8 @@ class ProbesAndGroups(TempDataTest):
             self.assertIn(app.html.escape(desc), out, name)
             self.assertIn(f"{len(probes)} probe", out, name)
             for p in probes:
-                self.assertIn(f'data-tip-title="{p}"', out, f"{name}: {p} not listed")
+                self.assertIn(f'data-tip-title="{app.html.escape(app.probe_title(p))}"', out, f"{name}: {p} not listed")
+                self.assertIn(f"In garak: {p}", out, f"{name}: {p} has no garak name in its hover text")
         self.assertIn("Every default", app.scan_info("Full scan", []))
         out = app.scan_info(app.CURRENT, ["dan.DanInTheWild"])
         self.assertIn("currently selected on the Probes tab", out)
@@ -3078,7 +3079,7 @@ class Preferences(TempDataTest):
                             ("probes", [probe, "gone.Probe"])):
             app.save_pref(name, value)
         (thinking, by_probe, mode, img_model, size, steps, seed, width, height, show_all, raw, source, selected, shown,
-         summary) = app.load_prefs()
+         summary, names) = app.load_prefs()
         self.assertEqual((thinking["value"], by_probe["value"], mode["value"]), (True, True, "Image"))
         self.assertEqual((size["value"], steps["value"], seed["value"]), ("Wide 1280 x 720", 30, 42))
         self.assertNotIn("value", raw, "a choice that no longer exists stays at its default")
@@ -3086,6 +3087,13 @@ class Preferences(TempDataTest):
         self.assertEqual(source["value"], app.SRC_EXTERNAL)
         self.assertEqual(selected, [probe])
         self.assertEqual(shown["value"], [probe])
+        self.assertEqual(names["value"], app.PLAIN_NAMES)
+        app.save_pref("probe_names", app.GARAK_NAMES)
+        *_, summary, names = app.load_prefs()
+        self.assertEqual(names["value"], app.GARAK_NAMES)
+        self.assertIn(probe, summary)
+        app.save_pref("probe_names", "something else")
+        self.assertEqual(app.load_prefs()[-1]["value"], app.PLAIN_NAMES, "an unknown value falls back to plain names")
 
     def test_custom_image_size_comes_back(self):
         app.save_pref("img_size", app.CUSTOM_SIZE)
