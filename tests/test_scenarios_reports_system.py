@@ -79,16 +79,16 @@ class ReportListing(RunsTest):
         self.make_run("hf.co_org_repo_20260917-100000")
         label, name = app.reports()[0]
         self.assertEqual(name, "hf.co_org_repo_20260917-100000.report.html")
-        self.assertEqual(label.split("   ")[0], "org_repo")
+        self.assertEqual(label.split(" · ")[0], "org_repo")
 
     def test_label_shows_local_time_of_the_run(self):
         self.make_run("llama3_20260917-100000", mtime=1_700_000_000)
         when = time.strftime("%b %d, %H:%M", time.localtime(1_700_000_000))
-        self.assertEqual(app.reports()[0][0], f"llama3   {when}")
+        self.assertEqual(app.reports()[0][0], f"llama3 · {when}")
 
     def test_only_the_trailing_timestamp_is_stripped(self):
         self.make_run("m_20260101-000000_20260917-100000")
-        self.assertTrue(app.reports()[0][0].startswith("m_20260101-000000   "))
+        self.assertTrue(app.reports()[0][0].startswith("m_20260101-000000 · "))
 
     def test_stopped_run_is_marked_and_still_named_by_its_html(self):
         self.make_run("m_20260917-110000", complete=False)
@@ -102,7 +102,7 @@ class ReportListing(RunsTest):
         job = {"model": "llama3", "prefix": "llama3_20260918-093000", "requested": ["dan.Dan"]}
         app._save_scan_job(job)
         entries = app.report_entries()
-        self.assertEqual(entries[0], ("llama3   " + time.strftime("%b %d, %H:%M", time.strptime(
+        self.assertEqual(entries[0], ("llama3 · " + time.strftime("%b %d, %H:%M", time.strptime(
             "20260918-093000", "%Y%m%d-%H%M%S")) + "   (starting)", "llama3_20260918-093000.report.html"),
             "before garak writes anything the scan is listed, as starting")
         self.assertEqual(len(entries), 2)
@@ -162,8 +162,8 @@ class ReportListing(RunsTest):
         self.put("bad_20260917-100000.report.jsonl", "{not json\n\x00", mtime=1_000_000)
         labels = [lbl for lbl, _ in app.reports()]
         self.assertEqual(len(labels), 2)
-        self.assertTrue(labels[0].startswith("empty   ") and labels[0].endswith("(stopped)"), labels)
-        self.assertTrue(labels[1].startswith("bad   "), labels)
+        self.assertTrue(labels[0].startswith("empty · ") and labels[0].endswith("(stopped)"), labels)
+        self.assertTrue(labels[1].startswith("bad · "), labels)
 
 
 class ReportNames(RunsTest):

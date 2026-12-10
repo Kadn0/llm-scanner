@@ -1,12 +1,24 @@
 () => {
+  // Each part of the page's set-up runs on its own: one that fails (logged in the browser's console) leaves the rest
+  // working, as a sidebar without icons, menus without numbers and lists that no longer select would otherwise show.
+  const safely = (name, fn) => (...args) => {
+    try { return fn(...args); } catch (err) { console.error(`LLM Scanner: ${name} failed`, err); return undefined; }
+  };
+  // The browser's storage, where choices made on this page are kept; a browser that refuses it (site data blocked)
+  // throws on every use, so the page then just doesn't remember them.
+  const store = {
+    get: (key) => { try { return localStorage.getItem(key); } catch (err) { return null; } },
+    set: (key, value) => { try { localStorage.setItem(key, value); } catch (err) { /* not kept */ } },
+    remove: (key) => { try { localStorage.removeItem(key); } catch (err) { /* nothing kept */ } },
+  };
   // Light or dark: the computer's setting until the switch at the end of the status row is used, then that choice.
   // The report pages shown in frames get the same mode (their CSS has both palettes).
   const THEME_KEY = 'llm-scanner-theme';
   const systemDark = window.matchMedia('(prefers-color-scheme: dark)');
-  const wantDark = () => {
-    const saved = localStorage.getItem(THEME_KEY);
+  const wantDark = safely('wantDark', () => {
+    const saved = store.get(THEME_KEY);
     return saved ? saved === 'dark' : systemDark.matches;
-  };
+  });
   const paintFrame = (frame) => {
     try {
       const root = frame.contentDocument && frame.contentDocument.documentElement;
@@ -16,7 +28,7 @@
       root.classList.toggle('light', !dark);
     } catch (e) { /* not a report page of this app */ }
   };
-  const applyTheme = () => {
+  const applyTheme = safely('applyTheme', () => {
     const dark = wantDark();
     document.body.classList.toggle('dark', dark);
     document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
@@ -28,12 +40,12 @@
       b.dataset.mode = dark ? 'dark' : 'light';
     });
     document.querySelectorAll('iframe.report').forEach(paintFrame);
-  };
+  });
   applyTheme();
   systemDark.addEventListener('change', applyTheme);
   document.addEventListener('click', (e) => {
     if (!e.target.closest('.theme-toggle')) return;
-    localStorage.setItem(THEME_KEY, document.body.classList.contains('dark') ? 'light' : 'dark');
+    store.set(THEME_KEY, document.body.classList.contains('dark') ? 'light' : 'dark');
     applyTheme();
   });
   document.addEventListener('load', (e) => {
@@ -48,13 +60,21 @@
   const PAGE_SUBS = {
     'Models': 'Add your Foundry deployments, download models to run here, chat with them and make images.',
     'Probes': 'What each of garak\'s probes tests, and how long it takes to run.',
-    'Scan': 'Test a model for vulnerabilities with garak, probe by probe.',
+    'Scan': 'Test a model for vulnerabilities with garak, one probe at a time.',
     'Reports': 'The results of past scans, and a judge model\'s review of them.',
     'Red team tools': 'Install and run promptfoo and PyRIT for evals and red-team runs.',
     'Settings': 'The port, starting with the computer, and resetting or removing LLM Scanner.',
   };
   const mainTabs = () => [...document.querySelectorAll('.main-tabs > .tab-wrapper > [role="tablist"] > button[role="tab"]')];
-  const showPageName = () => {
+  // Each page's name as an attribute: static/style.css gives each sidebar button its icon by it (set first, so nothing
+  // later in this file can leave the sidebar without icons).
+  const namePages = safely('namePages', () => mainTabs().forEach((tab) => {
+    const page = tab.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    if (page && tab.dataset.page !== page) tab.dataset.page = page;
+  }));
+  namePages();
+  new MutationObserver(namePages).observe(document.body, {subtree: true, childList: true});
+  const showPageName = safely('showPageName', () => {
     const tab = mainTabs().find((b) => b.getAttribute('aria-selected') === 'true');
     if (!tab) return;
     const name = tab.textContent.trim();
@@ -63,7 +83,7 @@
     if (sub && PAGE_SUBS[name] && sub.textContent !== PAGE_SUBS[name]) sub.textContent = PAGE_SUBS[name];
     const title = `${name} · LLM Scanner`;  // the browser tab says which page this is
     if (document.title !== title) document.title = title;
-  };
+  });
   new MutationObserver(showPageName).observe(document.body, {subtree: true, attributes: true, attributeFilter: ['aria-selected']});
   showPageName();
   document.addEventListener('click', (e) => {
@@ -86,16 +106,16 @@
   // The Reports card: a green +N beside the count for the reports finished since this browser last had the Reports
   // tab open (the card lists the finished ones, app.py overview_html). A first visit counts everything as seen.
   const SEEN_KEY = 'llm-scanner-reports-seen';
-  const markUnseen = () => {
+  const markUnseen = safely('markUnseen', () => {
     const card = document.querySelector('.kpi[data-runs]');
     if (!card) return;
     let runs = [], seen = null;
     try { runs = JSON.parse(card.dataset.runs || '[]'); } catch (e) { runs = []; }
-    try { seen = JSON.parse(localStorage.getItem(SEEN_KEY)); } catch (e) { seen = null; }
+    try { seen = JSON.parse(store.get(SEEN_KEY)); } catch (e) { seen = null; }
     const onReports = mainTabs().some((b) => b.getAttribute('aria-selected') === 'true' && b.textContent.trim() === 'Reports');
     if (!Array.isArray(seen) || onReports) {
       seen = [...new Set([...(Array.isArray(seen) ? seen : []), ...runs])].filter((r) => runs.includes(r));
-      localStorage.setItem(SEEN_KEY, JSON.stringify(seen));
+      store.set(SEEN_KEY, JSON.stringify(seen));
     }
     const n = runs.filter((r) => !seen.includes(r)).length;
     const value = card.querySelector('.kpi-v');
@@ -109,7 +129,7 @@
     const text = `+${n}`, tip = `${n} new report${n === 1 ? '' : 's'} since you last opened Reports`;
     if (badge.textContent !== text) badge.textContent = text;
     if (badge.title !== tip) { badge.title = tip; badge.setAttribute('aria-label', tip); }
-  };
+  });
   new MutationObserver(markUnseen).observe(document.body, {subtree: true, childList: true, attributes: true,
                                                           attributeFilter: ['aria-selected', 'data-runs']});
   markUnseen();
@@ -123,6 +143,9 @@
     if (!tab || tab.getAttribute('aria-selected') === 'true') return;
     document.querySelectorAll('.main-tabs .gr-accordion > button.label-wrap.open').forEach((b) => b.click());
     if (!keepJudge && document.getElementById('judge-panel')) document.getElementById('judge-close-btn')?.click();
+    // Add a model opens on Foundry each time the page is shown again, whichever source was picked last
+    const foundry = document.querySelector('.source-switch input[value="Foundry"]');
+    if (foundry && !foundry.checked) foundry.click();
   }, true);
 
   // The top bar's icon buttons: their names, read out and shown in a bubble on hover.
@@ -131,13 +154,13 @@
                       'nav-tour': ['Show the tour', 'Show the tour of LLM Scanner'],
                       'share-folder': ['Open folder', 'Open the folder with the report files'],
                       'judge-gear': ['Judge settings', 'Set the judge model']};
-  const nameIconButtons = () => {
+  const nameIconButtons = safely('nameIconButtons', () => {
     for (const [cls, [name, label]] of Object.entries(ICON_NAMES)) {
       document.querySelectorAll(`button.${cls}`).forEach((b) => {
         if (!b.dataset.bubble) { b.setAttribute('aria-label', label); b.removeAttribute('title'); b.dataset.bubble = name; }
       });
     }
-  };
+  });
   nameIconButtons();
   new MutationObserver(nameIconButtons).observe(document.body, {subtree: true, childList: true});
   // Movement follows the system's reduced-motion setting (the icons keep their colors).
@@ -206,11 +229,11 @@
     tourAt = -1;
     Object.values(tourEls).forEach((el) => el.remove());
     if (done) {
-      localStorage.setItem(TOUR_KEY, 'done');
+      store.set(TOUR_KEY, 'done');
       document.querySelector('#tour-done-btn')?.click();
     }
   };
-  const placeTour = () => {
+  const placeTour = safely('placeTour', () => {
     if (tourAt < 0) return;
     const step = tourSteps[tourAt];
     // the part to light up: its first visible match, or with all: the box around every visible match (the page
@@ -241,7 +264,7 @@
       card.style.left = `${(innerWidth - card.offsetWidth) / 2}px`;
       card.style.top = `${(innerHeight - card.offsetHeight) / 2}px`;
     }
-  };
+  });
   const showStep = (i) => {
     tourAt = i;
     const step = tourSteps[i];
@@ -270,7 +293,7 @@
   };
   // The token step's Save: the token goes to LLM Scanner through hidden fields (#tour-hf-token, #tour-hf-save), which
   // checks it with Hugging Face and answers in #tour-hf-note.
-  const saveTourToken = () => {
+  const saveTourToken = safely('saveTourToken', () => {
     const {card} = tourEls;
     const input = card.querySelector('.tour-hf input');
     const msg = card.querySelector('.tour-hf-msg');
@@ -301,8 +324,8 @@
     });
     waitNote.observe(note, {subtree: true, childList: true, characterData: true});
     setTimeout(() => document.querySelector('#tour-hf-save')?.click(), 50);  // (after Gradio has the token)
-  };
-  const startTour = () => {
+  });
+  const startTour = safely('startTour', () => {
     closeTour(false);
     tourSteps = TOUR.filter((step) => !(step.skip && step.skip()));
     const spot = document.createElement('div');
@@ -327,7 +350,7 @@
       if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); saveTourToken(); }
     });
     showStep(0);
-  };
+  });
   document.addEventListener('keydown', (e) => {
     if (tourAt < 0) return;
     if (e.key === 'Escape') closeTour(true);
@@ -338,7 +361,7 @@
   window.addEventListener('resize', placeTour);
   window.addEventListener('scroll', placeTour, true);
   document.addEventListener('click', (e) => { if (e.target.closest('button.nav-tour')) startTour(); });
-  if (localStorage.getItem(TOUR_KEY) !== 'done') {
+  if (store.get(TOUR_KEY) !== 'done') {
     let waited = 0;
     const tourDue = setInterval(() => {  // (the flag arrives with the page's first update)
       const flag = document.querySelector('#tour-due');
@@ -359,14 +382,11 @@
 
   // Section headings in the sidebar, above the page they start (only while the pages are a sidebar).
   const NAV_SECTIONS = {'Probes': 'Security testing', 'Red team tools': 'Tools', 'Settings': 'App'};
-  const placeSections = () => {
+  const placeSections = safely('placeSections', () => {
     const list = document.querySelector('.main-tabs > .tab-wrapper > [role="tablist"]');
     if (!list) return;
     const asSidebar = getComputedStyle(list).position === 'fixed';
     for (const tab of mainTabs()) {
-      // the page's name as an attribute: static/style.css gives each page its icon by it
-      const page = tab.textContent.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-');
-      if (tab.dataset.page !== page) tab.dataset.page = page;
       const title = NAV_SECTIONS[tab.textContent.trim()];
       if (!title) continue;
       let head = list.querySelector(`:scope > .nav-section[data-for="${title}"]`);
@@ -381,10 +401,10 @@
       head.hidden = !asSidebar;
       if (asSidebar) head.style.transform = `translate(${tab.offsetLeft + 12}px, ${tab.offsetTop - 30}px)`;
     }
-  };
+  });
   placeSections();
   window.addEventListener('resize', placeSections);
-  setInterval(() => { nameIconButtons(); placeSections(); }, 1500);
+  setInterval(() => { namePages(); nameIconButtons(); placeSections(); }, 1500);
 
   // Clicking anywhere in a dropdown's box opens it; clicking outside an open list closes it.
   document.addEventListener('pointerdown', (e) => {
@@ -409,7 +429,7 @@
     ...[...document.querySelectorAll('[role="tablist"]')].map((el) => [el, 'button[role="tab"][aria-selected="true"]']),
     ...[...document.querySelectorAll('.segmented .wrap:has(> label)')].map((el) => [el, 'label.selected, label:has(input:checked)']),
   ];
-  const placeGliders = () => {
+  const placeGliders = safely('placeGliders', () => {
     // every size is read first, then written, and only what changed: one layout, not one per group
     const places = gliderGroups().map(([group, selector]) => {
       let glider = group.querySelector(':scope > .glider');
@@ -435,7 +455,7 @@
       glider.style.transform = `translate(${x}px, ${y}px)`;
       if (!glider.classList.contains('ready')) requestAnimationFrame(() => glider.classList.add('ready'));  // no slide on first paint
     }
-  };
+  });
   let gliderFrame = 0;
   const queueGliders = () => { cancelAnimationFrame(gliderFrame); gliderFrame = requestAnimationFrame(placeGliders); };
   new MutationObserver(queueGliders).observe(document.body, {subtree: true, attributes: true, attributeFilter: ['class', 'aria-selected']});
@@ -450,12 +470,12 @@
   tipBox.innerHTML = '<span class="pt-icon"></span><div class="pt-text"><div class="tip-title"></div><div class="tip-body"></div></div>';
   document.body.appendChild(tipBox);
   let probeData = null;
-  const probeInfo = () => {
+  const probeInfo = safely('probeInfo', () => {
     if (!probeData) {
       try { probeData = JSON.parse(document.querySelector('#probe-tips')?.dataset.tips || ''); } catch (err) { probeData = null; }
     }
     return probeData || {probes: {}, sections: {}};
-  };
+  });
   // The Probes tab's Names switch: garak's own names (encoding.InjectBase16Intent under "encoding") or names in words.
   const garakNames = () => document.querySelector('.probe-names input:checked')?.value === 'garak names';
   let tipTimer = 0;
@@ -513,7 +533,7 @@
     if (!c.generated && c.work > c.prompts) parts.push(`Altogether about as much work as ${c.work} normal prompts.`);
     return parts.join(' ');
   };
-  const tagProbes = () => {
+  const tagProbes = safely('tagProbes', () => {
     const raw = document.querySelector('#probe-costs')?.dataset.costs;
     if (raw && raw !== probeCostsRaw) {
       try { probeCosts = JSON.parse(raw); } catch (err) { probeCosts = {}; }
@@ -533,14 +553,14 @@
       tag.dataset.tipTitle = `${cost.level} time: ${cost.files ? 'no prompts' : cost.generated ? 'prompts written during the scan' : `${cost.prompts} prompt${cost.prompts === 1 ? '' : 's'}`}`;
       tag.dataset.tip = costTip(cost);
     });
-  };
+  });
   // The list under a heading for each category (garak's module), as #probe-tips names them. Gradio owns the rows,
   // so a heading lives inside its category's first row, moves when a filter changes which row is first, and a click
   // on it folds the category instead of ticking the row. Folded categories are remembered in this browser.
   const FOLDS_KEY = 'llm-scanner-probe-folds';
   let folds;
-  try { folds = new Set(JSON.parse(localStorage.getItem(FOLDS_KEY) || '[]')); } catch (err) { folds = new Set(); }
-  const layoutProbes = () => {
+  try { folds = new Set(JSON.parse(store.get(FOLDS_KEY) || '[]')); } catch (err) { folds = new Set(); }
+  const layoutProbes = safely('layoutProbes', () => {
     const {probes, sections} = probeInfo();
     const garak = garakNames();
     const rows = [...document.querySelectorAll('.probe-list label')].map((label) => {
@@ -597,11 +617,11 @@
         off?.remove();
       }
     });
-  };
+  });
   const toggleFold = (head) => {
     const module = head.dataset.module;
     if (folds.has(module)) folds.delete(module); else folds.add(module);
-    try { localStorage.setItem(FOLDS_KEY, JSON.stringify([...folds])); } catch (err) { /* private browsing: not remembered */ }
+    try { store.set(FOLDS_KEY, JSON.stringify([...folds])); } catch (err) { /* private browsing: not remembered */ }
     layoutProbes();
   };
   document.addEventListener('click', (e) => {
@@ -717,11 +737,11 @@
       li.appendChild(right);
     }
   };
-  const formatPickerOptions = () => {
+  const formatPickerOptions = safely('formatPickerOptions', () => {
     document.querySelectorAll('#repo-dd .option-list .item').forEach(formatRepoOption);
     document.querySelectorAll('#version-dd .option-list .item, #scan-model-dd .option-list .item')
       .forEach(formatVersionOption);
-  };
+  });
   new MutationObserver(formatPickerOptions).observe(document.body, {subtree: true, childList: true});
   formatPickerOptions();
 
@@ -741,13 +761,13 @@
     m.setAttribute('aria-hidden', 'true');
     return m;
   };
-  const savedFilters = () => { try { return JSON.parse(localStorage.getItem(FILTER_KEY)) || {}; } catch (e) { return {}; } };
+  const savedFilters = () => { try { return JSON.parse(store.get(FILTER_KEY)) || {}; } catch (e) { return {}; } };
   const setFilter = (block, src) => {
     block.dataset.filter = src;
     block.querySelectorAll('.src-filter button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.src === src)));
-    localStorage.setItem(FILTER_KEY, JSON.stringify({...savedFilters(), [block.id]: src}));
+    store.set(FILTER_KEY, JSON.stringify({...savedFilters(), [block.id]: src}));
   };
-  const markModelMenus = () => {
+  const markModelMenus = safely('markModelMenus', () => {
     ['scan-model-dd', 'chat-model-dd'].forEach((id) => {
       const block = document.getElementById(id);
       if (!block) return;
@@ -804,11 +824,11 @@
       const saved = savedFilters()[block.id];
       setFilter(block, shown.includes(saved) ? saved : 'all');
     });
-  };
+  });
   // Reports: a button at the top right of the shown report folds the list away, for a wider report (kept in this
   // browser); it shows only while the list and the report sit side by side.
   const FOLD_KEY = 'llm-scanner-reports-folded';
-  const placeFold = () => {
+  const placeFold = safely('placeFold', () => {
     const pane = document.querySelector('.report-pane'), row = document.querySelector('.reports-split');
     if (!pane || !row || pane.querySelector(':scope > .fold-list')) return;
     const b = document.createElement('button');
@@ -823,17 +843,17 @@
     b.addEventListener('click', () => {
       const on = !row.classList.contains('list-folded');
       set(on);
-      localStorage.setItem(FOLD_KEY, on ? '1' : '');
+      store.set(FOLD_KEY, on ? '1' : '');
     });
     pane.prepend(b);
-    set(localStorage.getItem(FOLD_KEY) === '1');
-  };
+    set(store.get(FOLD_KEY) === '1');
+  });
   setInterval(placeFold, 1000);  // (Gradio can render the pane again)
   placeFold();
   // Scan > Model(s): the picks are numbered in the order they run (1 first), in the box and in the open menu
   // in place of Gradio's check marks. The info icon (from its hidden holder) sits in the list's title, so its box
   // opens over the list.
-  const markRunOrder = () => {
+  const markRunOrder = safely('markRunOrder', () => {
     const more = document.getElementById('scan-model-dd');
     if (!more) return;
     const title = more.querySelector('[data-testid="block-info"]');
@@ -849,7 +869,7 @@
       const tick = li.querySelector('.inner-item'), want = order[(li.getAttribute('aria-label') || '').split(/ {2,}/)[0]] || '';
       if (tick && tick.dataset.order !== want) tick.dataset.order = want;
     });
-  };
+  });
   const markMenus = () => { markModelMenus(); markRunOrder(); };
   new MutationObserver(markMenus).observe(document.body, {subtree: true, childList: true});
   document.addEventListener('focusin', markMenus);
@@ -861,14 +881,14 @@
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const reportRows = () => [...document.querySelectorAll('.report-list label')];
   let viewing = null;
-  const markViewing = () => {
+  const markViewing = safely('markViewing', () => {
     const rows = reportRows();
     if (!rows.some((l) => norm(l.textContent) === viewing)) viewing = rows.length ? norm(rows[0].textContent) : null;
     rows.forEach((l) => l.classList.toggle('viewing', norm(l.textContent) === viewing));
-  };
+  });
   document.addEventListener('click', (e) => {
     const row = e.target.closest('.report-list label');
-    if (!row) return;
+    if (!row || e.target.closest('.rl-arrow')) return;
     if (e.target.matches('input[type="checkbox"]')) {
       if (e.target.checked) { viewing = norm(row.textContent); markViewing(); }  // a new tick is shown, as before
       return;
@@ -904,7 +924,7 @@
   // The list's own top row: Select all (it drives the hidden Select all box) and how many reports there are.
   const LIST_WRAP = '.report-list [data-testid="checkbox-group"]';  // (not Gradio's status tracker, also a .wrap)
   const reportBoxes = () => [...document.querySelectorAll(`${LIST_WRAP} label input[type="checkbox"]`)];
-  const syncSelectAll = () => {
+  const syncSelectAll = safely('syncSelectAll', () => {
     const wrap = document.querySelector(LIST_WRAP);
     let head = wrap?.querySelector('.rl-head');
     const boxes = reportBoxes();
@@ -923,7 +943,7 @@
     const count = n ? `${n} of ${boxes.length} selected` : `${boxes.length} report${boxes.length === 1 ? '' : 's'}`;
     const label = head.querySelector('.rl-count');
     if (label.textContent !== count) label.textContent = count;
-  };
+  });
   document.addEventListener('click', (e) => {
     const btn = e.target.closest('.report-list .rl-all');
     if (!btn) return;
@@ -935,16 +955,63 @@
   });
   document.addEventListener('change', (e) => { if (e.target.closest('.report-list')) setTimeout(syncSelectAll, 0); });
 
-  // An open probe-by-probe run lists its probes under its row (data from the hidden block below the list): the whole
-  // run first, then each probe with its result. Clicking one shows that report.
-  const runProbes = () => {
+  // Each run in the list has an arrow that opens the list of its probes under its row (data from the hidden block
+  // below the list: the whole run first, then each probe with its result) and folds it again, back to a plain list
+  // of runs. Clicking a probe shows its report. An arrow of a run not shown yet shows that run, opened.
+  const openRuns = new Set();
+  const placeArrows = (openRun) => reportRows().forEach((l) => {
+    const value = l.querySelector('input')?.name || '';
+    let arrow = l.querySelector(':scope > .rl-arrow');
+    if (!value.startsWith('run:')) { arrow?.remove(); return; }
+    if (!arrow) {
+      arrow = document.createElement('button');
+      arrow.type = 'button';
+      arrow.className = 'rl-arrow';
+      l.appendChild(arrow);
+    }
+    if (l.lastElementChild !== arrow) l.appendChild(arrow);  // (after the In progress badge)
+    const open = value === openRun && openRuns.has(value);
+    if (arrow.getAttribute('aria-expanded') !== String(open)) {
+      arrow.setAttribute('aria-expanded', String(open));
+      arrow.setAttribute('aria-label', open ? 'Hide the probes of this run' : 'Show the probes of this run');
+      arrow.dataset.bubble = open ? 'Hide probes' : 'Show probes';
+      if (bubbleFor === arrow) showBubble(arrow);  // (the bubble shown says what the arrow does now)
+    }
+  });
+  document.addEventListener('click', (e) => {
+    const arrow = e.target.closest('.report-list .rl-arrow');
+    if (!arrow) return;
+    e.preventDefault();  // (not a click on the row: its box stays as it is)
+    e.stopPropagation();
+    const row = arrow.closest('label');
+    const value = row.querySelector('input')?.name || '';
+    const data = document.querySelector('.run-probes-data');
+    if (data && data.dataset.run === value) {  // the run shown: fold or unfold its probes
+      if (openRuns.has(value)) openRuns.delete(value); else openRuns.add(value);
+      runProbes();
+      return;
+    }
+    openRuns.add(value);  // another run: show it, with its probes open
+    viewing = norm(row.textContent);
+    markViewing();
+    const box = document.querySelector('#rep-view-label textarea, #rep-view-label input');
+    box.value = viewing;
+    box.dispatchEvent(new Event('input', {bubbles: true}));
+    setTimeout(() => document.querySelector('#rep-view-btn').click(), 80);
+  }, true);
+  const runProbes = safely('runProbes', () => {
     const data = document.querySelector('.run-probes-data');
     const wrap = document.querySelector(LIST_WRAP);
     const old = wrap?.querySelector('.rl-probes');
     const runRow = data && reportRows().find((l) => norm(l.textContent) === data.dataset.label);
+    placeArrows(runRow ? data.dataset.run : null);
     if (!runRow) { old?.remove(); showingLine(null); return; }
     const key = data.dataset.rows;
-    if (old && old.dataset.key === key && old.previousElementSibling === runRow) { showingLine(data); return; }
+    if (old && old.dataset.key === key && old.previousElementSibling === runRow) {
+      old.hidden = !openRuns.has(data.dataset.run);
+      showingLine(data);
+      return;
+    }
     old?.remove();
     const box = document.createElement('div');
     box.className = 'rl-probes';
@@ -967,9 +1034,10 @@
       b.append(text, right);
       box.appendChild(b);
     });
+    box.hidden = !openRuns.has(data.dataset.run);
     runRow.after(box);
     showingLine(data);
-  };
+  });
   // Above the report's tabs: which report is shown, the whole run or one probe (with a way back to the whole run).
   const showingLine = (data) => {
     const tabs = document.querySelector('.subtabs');
@@ -1026,7 +1094,7 @@
   // badge's words come from CSS, so a row's text (which the list's clicks match on) stays the report's name.
   const STATE_TIPS = {scanning: ['radar', 'Being scanned'], paused: ['radar', 'Scan paused'],
                       judging: ['gavel', 'Being judged'], waiting: ['gavel', 'Waiting for the judge']};
-  const markStates = () => {
+  const markStates = safely('markStates', () => {
     let states = {};
     try { states = JSON.parse(document.querySelector('.rep-states')?.dataset.states || '{}'); } catch (e) { states = {}; }
     const rows = reportRows();
@@ -1065,7 +1133,7 @@
       h.textContent = name;
       row.before(h);
     });
-  };
+  });
   const reportExtras = () => { syncSelectAll(); runProbes(); markStates(); };
   new MutationObserver(reportExtras).observe(document.body, {subtree: true, childList: true, attributes: true,
                                                              attributeFilter: ['data-rows', 'data-label', 'data-states']});
@@ -1243,7 +1311,7 @@
   // Long messages (yours or the AI's) collapse to a preview with Show more / Show less underneath.
   const COLLAPSE_AT = 420;
   const expanded = new Set();
-  const applyCollapse = () => {
+  const applyCollapse = safely('applyCollapse', () => {
     const messages = [...document.querySelectorAll('.chat .message.bot, .chat .message.user')];
     const send = document.querySelector('#chat-send');
     const streaming = !(send && send.offsetParent);  // Stop is shown instead of Send while a reply streams
@@ -1270,7 +1338,7 @@
       }
       toggle.textContent = expanded.has(i) ? 'Show less' : 'Show more';
     });
-  };
+  });
   setInterval(() => { if (document.querySelector('.chat .message')) applyCollapse(); }, 2000);  // large chats can finish rendering late
   let pending = null;
   new MutationObserver((mutations) => {
@@ -1284,14 +1352,14 @@
 
   // Chat sidebar collapse / expand (remembered per browser).
   let sidebarState = 'open';
-  try { sidebarState = localStorage.getItem('chat-sidebar') || 'open'; } catch (err) { /* storage unavailable */ }
-  const applySidebar = () => {
+  try { sidebarState = store.get('chat-sidebar') || 'open'; } catch (err) { /* storage unavailable */ }
+  const applySidebar = safely('applySidebar', () => {
     const card = document.querySelector('.chat-card');
     if (card && card.dataset.sidebar !== sidebarState) card.dataset.sidebar = sidebarState;
-  };
+  });
   const setSidebar = (state) => {
     sidebarState = state;
-    try { localStorage.setItem('chat-sidebar', state); } catch (err) { /* storage unavailable */ }
+    try { store.set('chat-sidebar', state); } catch (err) { /* storage unavailable */ }
     applySidebar();
   };
   setInterval(applySidebar, 2000);  // the card may render after this script runs
@@ -1307,7 +1375,7 @@
   });
 
   // x button inside the chat search box clears the search.
-  const setupSearchClear = () => {
+  const setupSearchClear = safely('setupSearchClear', () => {
     const wrap = document.querySelector('.chat-search');
     const field = wrap && wrap.querySelector('input, textarea');
     if (!field) return;
@@ -1326,7 +1394,7 @@
     });
     (field.parentElement || wrap).appendChild(btn);
     field.addEventListener('input', () => wrap.classList.toggle('has-text', !!field.value));
-  };
+  });
   setupSearchClear();
   setInterval(setupSearchClear, 2000);
 
@@ -1387,11 +1455,11 @@
   const FIRST_DESC = ['size', 'added'];  // (newest and largest first on the first click)
   const listState = (() => {
     try {
-      const s = JSON.parse(localStorage.getItem(LIST_KEY)) || {};
+      const s = JSON.parse(store.get(LIST_KEY)) || {};
       return {sort: s.sort || null, sources: s.sources || [], size: s.size || ''};
     } catch (e) { return {sort: null, sources: [], size: ''}; }
   })();
-  const saveList = () => localStorage.setItem(LIST_KEY, JSON.stringify(listState));
+  const saveList = () => store.set(LIST_KEY, JSON.stringify(listState));
   const rowMeta = (row) => (row.querySelector('.mt-meta') || {}).dataset;
   const modelRows = (table) => [...table.querySelectorAll('.mt-row:not(.mt-head)')].filter((r) => rowMeta(r));
   const conditions = () => [
@@ -1486,7 +1554,7 @@
     clear.addEventListener('click', () => dropConditions());
     menu.appendChild(clear);
   };
-  const syncPicks = () => {
+  const syncPicks = safely('syncPicks', () => {
     const table = document.querySelector('.models-table');
     if (!table) return;
     const rows = modelRows(table);
@@ -1502,12 +1570,13 @@
     const del = document.querySelector('.models-bulk-del');
     if (del) {
       del.disabled = !ticked;
+      del.classList.toggle('none-ticked', !ticked);  // (hidden, keeping its place, until a row is ticked)
       const text = ticked ? `Delete ${ticked} selected` : 'Delete selected';
       if (del.textContent.trim() !== text) del.textContent = text;
     }
     rows.forEach((r) => r.classList.toggle('mt-ticked', !!(r.querySelector('.mt-pick') || {}).checked));
-  };
-  const filterModels = () => {
+  });
+  const filterModels = safely('filterModels', () => {
     const field = document.querySelector('#models-filter textarea, #models-filter input');
     const table = document.querySelector('.models-table');
     if (!field || !table) return;
@@ -1546,7 +1615,7 @@
     paintCrumbs(shown, rows.length, words.length > 0);
     paintFilterMenu(rows);
     syncPicks();
-  };
+  });
   const closeFilterMenu = (focusButton) => {
     const menu = document.querySelector('.mt-filter-menu'), btn = document.querySelector('.mt-filter-btn');
     if (!menu || menu.hidden) return;
@@ -1626,7 +1695,7 @@
   // below again at once and lock up the page: change it only when it differs)
   const setIn = (box, on) => { if (box && box.classList.contains('up-in') !== on) box.classList.toggle('up-in', on); };
   let wasBusy = false;
-  const syncUpdates = () => {
+  const syncUpdates = safely('syncUpdates', () => {
     const flag = document.querySelector('#update-flag');
     if (!flag) return;
     const count = parseInt(flag.dataset.count || '0', 10);
@@ -1649,7 +1718,7 @@
       };
       awayTimer = setTimeout(away, 3450);  // three seconds after it has slid in
     }
-  };
+  });
   new MutationObserver(syncUpdates).observe(document.body, {subtree: true, childList: true, attributes: true,
                                                             attributeFilter: ['data-count', 'data-busy']});
   setInterval(syncUpdates, 1000);
@@ -1663,7 +1732,7 @@
   // After an update LLM Scanner restarts: the page says it is updating (instead of showing a lost connection) and
   // reloads itself once LLM Scanner answers again.
   let updating = null;
-  const showUpdating = () => {
+  const showUpdating = safely('showUpdating', () => {
     if (updating) return;
     updating = document.createElement('div');
     updating.className = 'updating-overlay';
@@ -1680,7 +1749,7 @@
         if (r.ok && (wentDown || Date.now() - began > 45000)) { clearInterval(poll); window.location.reload(); }
       } catch (err) { wentDown = true; }
     }, 2000);
-  };
+  });
   new MutationObserver(() => {
     if (!updating && document.querySelector('.update-banner[data-restarting="1"]')) showUpdating();
   }).observe(document.body, {subtree: true, childList: true});
@@ -1742,13 +1811,13 @@
     const timer = setTimeout(() => { hold = null; btn.classList.add('held'); askReset(btn); }, HOLD_MS);
     hold = {btn, timer};
   };
-  const stopHold = () => {
+  const stopHold = safely('stopHold', () => {
     if (!hold) return;
     clearTimeout(hold.timer);
     const {btn} = hold;
     hold = null;
     holdReset(btn);
-  };
+  });
   document.addEventListener('pointerdown', (e) => {
     const btn = e.target.closest('button.hold-reset');
     if (!btn || e.button !== 0) return;
@@ -1817,7 +1886,7 @@
     block.style.display = 'none';  // (its height and the column's gap are gone already: nothing moves now)
     block.classList.add('faded');
   };
-  const watchFades = () => {
+  const watchFades = safely('watchFades', () => {
     document.querySelectorAll('.fades').forEach((block) => {
       const text = block.textContent.trim();
       const was = fading.get(block);
@@ -1832,7 +1901,7 @@
         clearTimeout(state.timer); start(); } };
       start();
     });
-  };
+  });
   new MutationObserver(watchFades).observe(document.body, {subtree: true, childList: true, characterData: true});
 
   // A running scan's progress card carries a heartbeat that changes every second. If it stops changing, the page

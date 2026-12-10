@@ -4775,9 +4775,19 @@ def scan_hint(models):
     picked = _picked(models)
     note, timeout = model_hint(picked[0] if picked else None)
     if len(picked) > 1:
-        note = (f"{len(picked)} models, scanned one after another in the order numbered. Model 1: {note}"
-                if note else f"{len(picked)} models, scanned one after another in the order numbered.")
+        name, target = judge_target()
+        judged = (", and after each scan its result is judged" if name and target else
+                  ". With a judge set on the Reports tab, each result would be judged after its scan")
+        order = "\n".join(f"{i}. {_md_plain(remote_name(m) or m)}" for i, m in enumerate(picked, 1))
+        # (what would stop a model, such as one no longer saved or one Ollama can't load, still shows)
+        problems = [p for p in [note] + [model_hint(m)[0] for m in picked[1:]] if p.startswith("**")]
+        note = "\n\n".join([f"Multi scan: each model is scanned one after the other{judged}.", order, *problems])
     return note, timeout
+
+
+def _md_plain(text):
+    """A model's name as plain text in Markdown (names like hf.co/x/y_z_q4 would otherwise turn into emphasis)."""
+    return re.sub(r"([\\`*_{}\[\]<>#|])", r"\\\1", str(text))
 
 
 def model_hint(name):
@@ -5111,8 +5121,8 @@ def _batch_note(batch, probe):
         head = f"Model {index} of {total}: {batch.get('remote') or batch.get('model')}. "
     if n == 1 and batch.get("note"):
         head += batch["note"] + "\n"
-    return (head + f"Probe by probe: {probe} is probe {n} of {len(batch['probes'])} in this group; each probe gets a "
-            f"report of its own, grouped under \"{batch['label']}\" on the Reports tab.\n")
+    return (head + f"{probe} is probe {n} of {len(batch['probes'])}; each probe gets a report of its own, grouped "
+            f"under \"{_run_label(batch, None)}\" on the Reports tab.\n")
 
 
 def _batch_advance(job, outcome):
@@ -5143,8 +5153,8 @@ def _batch_end_message(job):
     models = f" That was model {total} of {total}, the last one; each model has its own report." if total > 1 else ""
     judged = f" The judge is reviewing {'the reports' if total > 1 else 'it'}." if _judging() else ""
     end_note = f" {batch['end_note']}" if batch.get("end_note") else ""
-    return (f"Probe-by-probe scan complete: {n} probe{'s' if n != 1 else ''}, one report on the Reports tab under "
-            f"\"{batch.get('label')}\" with a summary of every probe and a page for each.{models}{judged}{end_note}")
+    return (f"Scan complete: {n} probe{'s' if n != 1 else ''}, one report on the Reports tab under "
+            f"\"{_run_label(batch, None)}\" with a summary of every probe and a page for each.{models}{judged}{end_note}")
 
 
 def start_scan(model, scan_type, selected, generations, timeout, thinking=False, then=None):
@@ -5232,15 +5242,17 @@ def _batch_finished(batch):
 
 
 def _run_label(batch, job=False):
-    """A probe-by-probe run's entry in the Reports list, dated when it started; the unfinished run adds how it stands
-    (job: the saved scan, read here when not given)."""
+    """A run's entry in the Reports list: the model, the scan type and when it started ("gpt-5.4-mini · Quick check ·
+    Dec 10, 03:30"); the unfinished run adds how it stands (job: the saved scan, read here when not given)."""
     when = time.strftime("%b %d, %H:%M", time.localtime(batch.get("created") or 0))
     job = _load_scan_job() if job is False else job
     state = ""
     if job and job.get("batch") == batch.get("id"):  # (no probe has written anything yet: starting)
         started = any(GARAK_RUNS.glob(f"{glob.escape(batch['id'])}{BATCH_SEP}*.report.jsonl"))
         state = _state_suffix(scan_state_word(job) if started else "starting")
-    return f"{batch['label']}   probe by probe, {len(batch['probes'])} probes   {when}{state}"
+    model = str(batch.get("remote") or batch.get("model") or "").removeprefix("hf.co/")
+    kind = batch.get("scan_label") or str(batch.get("label") or "").rsplit(" on ", 1)[0]
+    return " · ".join(x for x in (model, kind, when) if x) + state
 
 
 def batch_overview(batch_id, shown=None):
@@ -5254,7 +5266,7 @@ def batch_overview(batch_id, shown=None):
         batch.get("state"), batch.get("state") or "")
     names = saved_probe_names()
     n = len(batch["probes"])
-    rows = [{"value": run, "name": WHOLE_RUN, "status": f"{n} probes, {state}", "cls": "whole",
+    rows = [{"value": run, "name": WHOLE_RUN, "status": f"{n} probe{'s' if n != 1 else ''}, {state}", "cls": "whole",
              "sub": f"One summary and judge review for all {n} probe{'s' if n != 1 else ''}",
              "shown": shown in (None, run)}]
     for probe in batch["probes"]:
@@ -5360,7 +5372,7 @@ def report_entries():
         m = re.fullmatch(r"(.*)_(\d{8}-\d{6})", job["prefix"])
         when = time.strftime("%b %d, %H:%M", time.strptime(m[2], "%Y%m%d-%H%M%S")) if m else ""
         label = (m[1] if m else job["prefix"]).replace("hf.co_", "")
-        out.insert(0, (f"{label}   {when}   (starting)", job["prefix"] + ".report.html"))
+        out.insert(0, (f"{label} · {when}   (starting)", job["prefix"] + ".report.html"))
     busy = report_states()  # (the reports in progress come first: the list shows them under a heading of their own)
     return [e for e in out if e[1] in busy] + [e for e in out if e[1] not in busy]
 
@@ -5424,7 +5436,7 @@ def scan_mini_html():
         probes = batch["probes"]
         probe = (job.get("requested") or [""])[0]
         idx = probes.index(probe) + 1 if probe in probes else min(len(probes), len(batch.get("done", [])) + 1)
-        what = f"Probe by probe, {idx} of {len(probes)}"
+        what = f"Probe {idx} of {len(probes)}"
         pct = 100 * ((idx - 1) + pct / 100) / len(probes)
         current = current or probe
     elif prog.probes:
@@ -7073,7 +7085,7 @@ def judge_status_html(name=None):
     if _judging():
         done, total = _judge["done"], _judge["total"]
         pct = int(100 * done / total) if total else 0
-        label = next((lbl for lbl, n in reports("*") if n == _judge["name"]), _judge["name"] or "")
+        label = _report_title(_judge["name"])
         extra = f" {note}" if (note := _judge_note()) else ""
         return (f'<div class="judge-status"><b>Judging {html.escape(" ".join(label.split()))}:</b> {done:,} of '
                 f'{total:,} responses ({pct}%).{html.escape(extra)}<div class="judge-bar"><i style="width:{pct}%">'
@@ -7084,20 +7096,26 @@ def judge_status_html(name=None):
     return ""  # (idle: the judge in use is on the Judge model card and behind the gavel)
 
 
+def _report_title(name):
+    """A report as the Reports list names it, for the judge's progress: a whole run (run:<id>) by its run's entry,
+    a single report or a probe's by its own; never the internal name."""
+    name = name or ""
+    if name.startswith(RUN_PREFIX) and (batch := load_batch(name[len(RUN_PREFIX):])):
+        return " ".join(_run_label(batch, None).split())
+    return " ".join(next((lbl for lbl, n in reports("*") if n == name), name).split())
+
+
 def judge_mini_html():
     """The small judging card pinned to the top of every page, under the scan's card when both run: which report is
     being judged, how many responses are done and, while the judge waits out a rate limit, that it is waiting.
     Clicking it opens the Reports tab (static/app.js). Empty when nothing is being judged."""
-    def label_of(name):
-        return " ".join(next((lbl for lbl, n in reports("*") if n == name), name or "").split())
-
     if not _judging():
         name, at = _judge_finished["name"], _judge_finished["at"]
         if not name or time.time() - at > FINISHED_SHOWN:
             return ""
         return (f'<button type="button" class="scan-mini judge-mini finished" data-go="Reports" '
                 f'title="Open the Reports tab"><span class="sm-icon" aria-hidden="true"></span><span class="sm-text">'
-                f'<span class="sm-top"><b>Finished {html.escape(label_of(name))}</b><span class="sm-what">Scanned and '
+                f'<span class="sm-top"><b>Finished {html.escape(_report_title(name))}</b><span class="sm-what">Scanned and '
                 f'judged; the report is on the Reports tab</span></span><span class="sm-bar"><i style="width:100%">'
                 f'</i></span></span><span class="sm-pct">100%</span></button>')
     done, total = _judge["done"], _judge["total"]
@@ -7112,7 +7130,7 @@ def judge_mini_html():
     step = "".join(f'<span class="sm-step">{html.escape(n)}</span>' for n in notes)
     return (f'<button type="button" class="scan-mini judge-mini" data-go="Reports" title="Open the Reports tab">'
             f'<span class="sm-icon" aria-hidden="true"></span><span class="sm-text"><span class="sm-top">'
-            f'<b>Judging {html.escape(label_of(_judge["name"]))}</b><span class="sm-what">{html.escape(what)}</span>'
+            f'<b>Judging {html.escape(_report_title(_judge["name"]))}</b><span class="sm-what">{html.escape(what)}</span>'
             f'{step}</span><span class="sm-bar"><i style="width:{pct:.1f}%"></i></span></span>'
             f'<span class="sm-pct">{pct:.0f}%</span></button>')
 
@@ -7329,7 +7347,7 @@ def reports(group=""):
             label = f"{prefix.split(BATCH_SEP, 1)[1]} ({b})"
         else:
             label = re.sub(r"_(\d{8}-\d{6})$", "", prefix).replace("hf.co_", "")
-        label += f"   {time.strftime('%b %d, %H:%M', time.localtime(mtime))}"
+        label += f"{' · ' if not probe_of else '   '}{time.strftime('%b %d, %H:%M', time.localtime(mtime))}"
         if len(parts) > 1:
             label += f"   ({len(parts)} parts)"
         if not (GARAK_RUNS / f"{parts[-1]}.report.html").exists():
@@ -7464,7 +7482,7 @@ def run_files(name):
 def whole_run_files(batch_id):
     batch = load_batch(batch_id)
     if not batch:
-        raise OSError("this probe-by-probe run no longer exists")
+        raise OSError("this run no longer exists")
     ran = [p for p in batch["probes"] if (GARAK_RUNS / f"{batch_prefix(batch_id, p)}.report.jsonl").exists()]
     if not ran:
         raise OSError("no probe of this run has results yet")
@@ -8208,7 +8226,7 @@ def load_prefs():
             pick("img_model", installed_image_models()), pick("img_size", [*IMAGE_SIZES, CUSTOM_SIZE]),
             number("img_steps", 1, 30), number("img_seed", -1, 2**31 - 1), number("img_w", MIN_SIDE, MAX_SIDE),
             number("img_h", MIN_SIDE, MAX_SIDE), flag("show_all"), pick("raw_pick", [RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS]),
-            pick("source", [SRC_HF, SRC_OLLAMA, SRC_EXTERNAL]), chosen, gr.update(value=ticked_in(visible, chosen)),
+            gr.update(value=SRC_EXTERNAL), chosen, gr.update(value=ticked_in(visible, chosen)),  # (Add a model: Foundry)
             selection_summary(chosen, names), gr.update(value=names))
 
 
@@ -9145,7 +9163,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                          interactive=True,  # (no server event: style.css swaps the boxes)
                          elem_classes="segmented kind-switch", elem_id="add-kind")
                         with gr.Row(equal_height=True, elem_classes="source-row"):
-                            source = gr.Radio([SRC_HF, SRC_OLLAMA, SRC_EXTERNAL], value=SRC_HF, show_label=False,
+                            source = gr.Radio([SRC_EXTERNAL, SRC_HF, SRC_OLLAMA], value=SRC_EXTERNAL, show_label=False,
                                               elem_classes="segmented source-switch")
                             gr.HTML(FOUNDRY_HOW_TO, elem_classes="how-to-holder")  # shown with Foundry (style.css)
                         # which box shows follows the two switches above, in style.css (no round trip)
@@ -9353,7 +9371,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                             'Filter</button><div class="mt-filter-menu" hidden></div>',
                             elem_classes="mt-filter-holder")
                     models_del_btn = gr.Button("Delete selected", variant="secondary", size="sm", scale=0,
-                                               min_width=150, elem_classes="models-bulk-del")
+                                               min_width=150, elem_classes=["models-bulk-del", "none-ticked"])
                 gr.HTML('<div class="mt-crumbs" hidden></div>', elem_classes="mt-crumbs-holder")
                 models_picked = gr.Textbox(elem_classes="hidden-control", container=False)
                 manage_status = gr.HTML(elem_classes="note")
@@ -9903,7 +9921,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                        (chat_model, "chat_model"), (img_model, "img_model"), (img_size, "img_size"),
                        (img_steps, "img_steps"), (img_seed, "img_seed"), (img_w, "img_w"), (img_h, "img_h"),
                        (show_all, "show_all"),
-                       (raw_pick, "raw_pick"), (source, "source")):
+                       (raw_pick, "raw_pick")):
         comp.input(lambda v, name=name: save_pref(name, v), comp, None, show_progress="hidden", queue=False)
     # (only the first pick is remembered: a forgotten list would start paid scans of several Foundry models)
     scan_model.input(lambda v: save_pref("scan_model", (_picked(v) or [None])[0]), scan_model, None,

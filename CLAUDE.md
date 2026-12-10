@@ -49,7 +49,8 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   (unslop-ui's top tells), no glow.
 - Severity keeps its own colors (Radix step 11 as text, step 9 as fills), never the accent, so risk still reads as
   risk. Add a model's sources wear their own, softened colors (Hugging Face `#ecd37a`, Ollama white, External
-  `#655aa8` with the Azure AI Foundry mark), the user's choice.
+  `#655aa8` with the Azure AI Foundry mark), the user's choice. The source switch is styled by each radio's value
+  (`--src-fill`, the glider's color), never by position, and lists Foundry, Hugging Face, Ollama in that order.
 - Light and dark: every color in `static/style.css` is a variable with a dark value (`:root`) and a light one
   (`body:not(.dark)`). `static/app.js` sets `.dark` on the body. Add a color as a variable, never as a literal,
   and check it in both modes. A `body:not(.dark) X` override also needs a `body:not(.dark) .gradio-container
@@ -83,7 +84,8 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   (updates keep `data/`), `load_prefs` puts them back on page load. Write settings through `update_settings` or
   `save_pref` (one lock), never a bare read-modify-write. New installs start on Baseline assessment, which is the
   user's 38-probe "Assessment" list; the other presets are Quick check, Full scan, OWASP Top 10 and the NIST ones
-  only, and a user's own groups are never touched.
+  only, and a user's own groups are never touched. One exception, the user's choice: Add a model's source is not
+  saved and opens on Foundry on every page load and whenever the Models page is shown again.
 - Foundry models work everywhere a model does: scan, judge (typed-in details or a saved model) and chat
   (`remote_chat_stream`, streamed, no max_tokens). Multi add takes each name's route on its own (Claude at
   `/anthropic`, the rest at `/openai/v1`) and reports a reason per name. Test and add reads the service's model lists
@@ -96,11 +98,15 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   beside the probe folders as "Whole report ..." (`organized_report_paths`), hard links to garak's runs folder
   (`sync_reports_folder`; the real files never move, since garak and the app expect one flat folder), and only what
   its `.links.json` lists is ever removed. The list's top row is Select all
-  (app.js, driving the hidden `rep_all`), and an open probe-by-probe run lists its probes under its row, from the
+  (app.js, driving the hidden `rep_all`). A run is named "model · scan type · date" (`_run_label`; status cards
+  name a report through `_report_title`, never as `run:<id>`), and the words "probe by probe" are gone from the UI.
+  Each run's row has an arrow (app.js `placeArrows`, `.rl-arrow`) that opens or folds its probes, folded by default;
+  an open run lists its probes under its row, from the
   hidden `rep_batch` block's data (`batch_overview`); a probe's row sends the report name through `rep_view_label`.
 - Lists follow ServiceNow, the user's reference. The Models list's headings sort (natural order, reversed, off) by the
   hidden `.mt-meta` data of each row, through CSS `order` (never by moving rows Gradio owns); Filter picks sources and
-  a size band, shown as removable conditions above the list; ticked rows go in one Delete selected (`delete_models`).
+  a size band, shown as removable conditions above the list; ticked rows go in one Delete selected (`delete_models`),
+  hidden (`none-ticked`, visibility only) until a row is ticked.
   The Probes list names probes in words (`probe_title`: rules, and `PROBE_TITLES` where they read wrong; a test keeps
   every name unique) under a heading per garak module (`MODULE_TITLES`: a new module needs one, a test says so).
   app.js puts each heading inside its category's first row, and a click on it folds the category instead of ticking.
@@ -140,6 +146,12 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   in install.sh).
 
 ## Gotchas
+
+- `static/app.js` is one function of independent parts: every top-level setup function is wrapped in `safely(name, fn)`
+  (a test fails on a bare `const X = () => {`), pages are named (`data-page`, which the sidebar icons need) before
+  anything else runs, and localStorage is reached only through `store`, since a browser that refuses site storage
+  throws on every access. One failing part logs "LLM Scanner: <name> failed" in the console and the rest still run;
+  a sidebar tab without `data-page` hides its icon rather than showing a plain box.
 
 - `static/style.css` is read once at startup: restart the app after editing it.
 - Gradio silently drops `@container` rules and `container-type` from custom CSS; use flex-wrap instead.

@@ -192,6 +192,14 @@ def seed_data(data, runs, sd):
     """What a used install has: two reports, a chat, an image, a probe group and an installed image model."""
     write_run(runs, "hf.co_x_tiny_20260917-100000")
     write_run(runs, "tiny_20260917-110000", complete=False)
+    run = "gpt-5_20260917-120000"  # a scan of a Foundry model: one run of two probes, each with its report
+    for probe in ("test-Test", "test-Blank"):
+        write_run(runs, f"{run}__{probe}")
+    (runs / f"{run}.batch.json").write_text(json.dumps({
+        "id": run, "label": "Quick check on gpt-5", "scan_label": "Quick check", "scan_type": "Quick check",
+        "model": "remote:gpt-5", "remote": "gpt-5", "probes": ["test.Test", "test.Blank"],
+        "done": ["test.Test", "test.Blank"], "outcomes": {"test.Test": "done", "test.Blank": "done"},
+        "created": time.mktime((2026, 9, 17, 12, 0, 0, 0, 0, -1)), "state": "done"}))
     (sd / "sd-cli").write_text(FAKE_ENGINE)
     (sd / "sd-cli").chmod(0o755)
     for rel in ("image-models/z-image-turbo/z_image_turbo-Q4_K.gguf",
@@ -577,6 +585,117 @@ class Interactions(AppInBrowser):
         self.assertReadable(page, "text", dialog)
         page.locator(".confirm-cancel").click()
         self.assertEqual(page.locator(".confirm-box").count(), 0, "Cancel closes it")
+
+    # What broke once and must keep working: the sidebar's icons, the numbered Model(s) picks and their Clear button,
+    # Add a model's sources, the Models list's select all, the Reports list's runs.
+
+    def test_sidebar_icons_show_and_never_a_plain_box(self):
+        page = self.fresh()
+        tabs = page.evaluate("""() => [...document.querySelectorAll('.main-tabs [role=tab]')].map((t) => [t.dataset.page,
+            getComputedStyle(t, '::after').maskImage || getComputedStyle(t, '::after').webkitMaskImage])""")
+        self.assertEqual([p for p, _ in tabs], ["models", "probes", "scan", "reports", "red-team-tools", "settings"])
+        self.assertTrue(all(m.startswith('url("data:image/svg+xml') for _, m in tabs), tabs)
+        hidden = page.evaluate("""() => { const t = document.querySelector('.main-tabs [role=tab]');
+            t.removeAttribute('data-page'); return getComputedStyle(t, '::after').visibility; }""")
+        self.assertEqual(hidden, "hidden", "a page not named yet shows no icon rather than a solid square")
+        page.wait_for_function("document.querySelector('.main-tabs [role=tab]').dataset.page === 'models'")
+
+    def test_the_page_works_when_the_browser_refuses_its_storage(self):
+        ctx = self.browser.new_context(viewport={"width": 1366, "height": 768})
+        self.addCleanup(ctx.close)
+        ctx.add_init_script("Object.defineProperty(window, 'localStorage', {get() { throw new DOMException("
+                            "'The operation is insecure.', 'SecurityError'); }});")
+        page = ctx.new_page()
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(self.url)
+        page.wait_for_function("document.querySelectorAll('.mt-row').length > 1", timeout=30000)
+        page.wait_for_timeout(1500)
+        page.keyboard.press("Escape")  # (with nothing remembered, the fresh install's tour starts)
+        self.assertEqual(errors, [])
+        self.assertEqual(page.locator(".main-tabs [role=tab][data-page]").count(), 6)
+        self.assertEqual(page.locator(".source-switch .wrap > .glider").count(), 1, "the sliding highlight is there")
+
+    def test_add_a_model_opens_on_foundry_in_its_color_every_time(self):
+        page = self.fresh()
+        state = """() => { const w = document.querySelector('.source-switch .wrap:has(> label)');
+            return [[...w.querySelectorAll('label')].map((l) => l.textContent.trim()), w.querySelector('input:checked').value,
+                    getComputedStyle(w.querySelector(':scope > .glider')).backgroundColor]; }"""
+        self.assertEqual(page.evaluate(state), [["Foundry", "Hugging Face", "Ollama"], "Foundry", "rgb(101, 90, 168)"])
+        page.locator(".source-switch label", has_text="Hugging Face").click()
+        page.wait_for_timeout(500)
+        self.assertEqual(page.evaluate(state)[1:], ["Hugging Face", "rgb(236, 211, 122)"])
+        self.open_tab(page, "Scan")
+        self.open_tab(page, "Models")
+        page.wait_for_timeout(800)
+        self.assertEqual(page.evaluate(state)[1], "Foundry", "back on the page: Foundry again")
+        page.reload()
+        page.wait_for_function("document.querySelectorAll('.mt-row').length > 1", timeout=30000)
+        page.wait_for_timeout(1500)
+        self.assertEqual(page.evaluate(state)[1], "Foundry", "and after a reload")
+
+    def test_select_all_ticks_every_model_and_delete_selected_shows_only_then(self):
+        page = self.fresh()
+        delete = page.locator("button.models-bulk-del")
+        self.assertEqual(delete.evaluate("(e) => getComputedStyle(e).visibility"), "hidden")
+        page.locator(".mt-pick-all").click()
+        boxes = page.locator(".models-table .mt-pick")
+        self.assertEqual(boxes.evaluate_all("(b) => b.filter((x) => !x.checked).length"), 0)
+        self.assertEqual(delete.evaluate("(e) => getComputedStyle(e).visibility"), "visible")
+        self.assertIn(f"Delete {boxes.count()} selected", delete.inner_text())
+        page.locator(".mt-pick-all").click()
+        self.assertEqual(delete.evaluate("(e) => getComputedStyle(e).visibility"), "hidden")
+
+    def test_models_picked_for_a_scan_are_numbered_with_the_order_listed(self):
+        page = self.fresh()
+        self.open_tab(page, "Scan")
+        for t in page.locator("#scan-model-dd .token .token-remove").all():
+            t.click()
+        page.locator("#scan-model-dd input").click()
+        for name in ("tiny-GGUF", "tiny:latest"):
+            page.locator("#scan-model-dd .options .item", has_text=name).first.click()
+            page.wait_for_timeout(300)
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(1200)
+        tokens = page.locator("#scan-model-dd .token").evaluate_all(
+            "(t) => t.map((x) => x.dataset.order + ' ' + x.textContent.trim())")
+        self.assertEqual(tokens, ["1 hf.co/x/tiny-GGUF:Q4_K_M", "2 tiny:latest"])
+        note = page.locator(".prose.model-note")
+        self.assertIn("Multi scan: each model is scanned one after the other", note.inner_text())
+        self.assertEqual(note.locator("ol li").all_inner_texts(), ["hf.co/x/tiny-GGUF:Q4_K_M", "tiny:latest"])
+        clear, arrow = page.evaluate("""() => ['.remove-all', '.icon-wrap'].map((s) =>
+            document.querySelector('#scan-model-dd ' + s).getBoundingClientRect().toJSON())""")
+        self.assertLessEqual(clear["right"], arrow["left"], "Clear sits beside the arrow, not over it")
+        for scheme in SCHEMES:
+            page = self.fresh(scheme)
+            self.open_tab(page, "Scan")
+            self.assertReadable(page, "button", ".scan-card")
+
+    def test_a_run_in_the_reports_list_opens_and_folds_its_probes(self):
+        page = self.fresh()
+        self.open_tab(page, "Reports")
+        row = page.locator(".report-list label", has_text="gpt-5")
+        self.assertEqual(" ".join(row.inner_text().split()), "gpt-5 · Quick check · Sep 17, 12:00")
+        arrow = row.locator(".rl-arrow")
+        self.assertEqual(arrow.get_attribute("aria-expanded"), "false")
+        self.assertEqual(page.locator(".report-list label .rl-arrow").count(), 1, "only a run has probes to list")
+        arrow.click()
+        page.wait_for_selector(".rl-probes:not([hidden])", timeout=15000)
+        self.assertEqual(arrow.get_attribute("aria-expanded"), "true")
+        probes = page.locator(".rl-probes .rl-probe .rl-name").all_inner_texts()
+        self.assertEqual(probes[0], "Whole run")
+        self.assertEqual(len(probes), 3)
+        self.assertEqual(page.locator(".report-list label input:checked").count(), 0, "the arrow ticks nothing")
+        for scheme in SCHEMES:
+            if scheme == "light":
+                page.locator(".theme-toggle").first.click()
+                page.wait_for_timeout(400)
+            self.assertReadable(page, "text", ".report-list")
+            self.assertReadable(page, "button", ".report-list")
+        arrow.click()
+        page.wait_for_selector(".rl-probes[hidden]", state="attached", timeout=5000)
+        self.assertEqual(arrow.get_attribute("aria-expanded"), "false")
+        self.assertNotIn("probe by probe", page.locator(".reports-card").inner_text().lower())
 
 
 @unittest.skipIf(sync_playwright is None, "needs Playwright")

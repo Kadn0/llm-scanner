@@ -2301,7 +2301,7 @@ class ProbeByProbe(FakeGarakScan):
 
         def watch():
             while not stop.is_set():
-                if m := re.search(r"Probe by probe, (\d) of 4", app.scan_mini_html()):
+                if m := re.search(r"Probe (\d) of 4", app.scan_mini_html()):
                     if not seen or seen[-1] != m[1]:
                         seen.append(m[1])
                 real_sleep(0.05)
@@ -2320,7 +2320,8 @@ class ProbeByProbe(FakeGarakScan):
         *_, (log, start, *_rest) = app.run_batch_scan("m", "Quick check", [], 1, 60)
         quick = app.expand(app.PRESETS["Quick check"][0])
         self.assertEqual(self.probes(), [f"probes.{p}" for p in quick], "one garak run per probe, in order")
-        self.assertIn("Probe-by-probe scan complete: 4 probes, one report", log)
+        self.assertIn("Scan complete: 4 probes, one report", log)
+        self.assertNotIn("robe by probe", log.lower().replace("-", " "))
         self.assertTrue(start["interactive"])
         self.assertFalse(app.SCAN_JOB.exists())
         (batch,) = app.batches()
@@ -2332,8 +2333,9 @@ class ProbeByProbe(FakeGarakScan):
         self.assertEqual(len(app.reports("*")), 4)
         when = time.strftime('%b %d, %H:%M', time.localtime(batch['created']))
         run = app.RUN_PREFIX + batch["id"]
-        self.assertEqual(app.report_entries(), [(f"Quick check on m   probe by probe, 4 probes   {when}", run)],
+        self.assertEqual(app.report_entries(), [(f"m · Quick check · {when}", run)],
                          "the run is one entry in the Reports list, dated when it started")
+        self.assertEqual(app._report_title(run), f"m · Quick check · {when}", "the judge's card names it the same")
         overview = app.batch_overview(batch["id"])
         self.assertEqual(overview.count("50% failed (1 of 2)"), 4)
         self.assertIn("finished", overview)
@@ -2348,13 +2350,13 @@ class ProbeByProbe(FakeGarakScan):
         self.assertEqual((rows[0]["name"], rows[0]["value"], rows[0]["shown"]), (app.WHOLE_RUN, run, True),
                          "under the open run: the whole run first, the one shown")
         self.assertEqual([r["value"] for r in rows[1:]], names, "then the run's probes, in order")
-        self.assertIn(f'data-label="Quick check on m probe by probe, 4 probes {when}"', overview,
+        self.assertIn(f'data-label="m · Quick check · {when}"', overview,
                       "it names the list entry it goes under")
         shown, group, *view = app.view_report(names[2], run, app.RAW_FULL)
         self.assertEqual((shown, group), (names[2], batch["id"]), "a probe's row shows its own report")
         rows = json.loads(html.unescape(re.search(r'data-rows="([^"]*)"', app.run_menu(group, shown)[1]).group(1)))
         self.assertEqual([r["shown"] for r in rows], [False, False, False, True, False])
-        shown, group, *view = app.view_report(f"Quick check on m   probe by probe, 4 probes   {when}", None,
+        shown, group, *view = app.view_report(f"m · Quick check · {when}", None,
                                               app.RAW_FULL)
         self.assertEqual((shown, group), (run, batch["id"]), "clicking the run's name opens it the same way")
         self.assertEqual(app.first_report(), run, "the newest report shown first is the whole run")
@@ -2576,9 +2578,22 @@ class ProbeByProbe(FakeGarakScan):
     def test_the_note_under_models_says_which_runs_when(self):
         with mock.patch.object(app, "model_hint", return_value=("Runs on the GPU.", 300)) as hint:
             self.assertEqual(app.scan_hint(["a"]), ("Runs on the GPU.", 300))
-            note, timeout = app.scan_hint(["a", "b", "c"])
-        self.assertEqual(note, "3 models, scanned one after another in the order numbered. Model 1: Runs on the GPU.")
-        self.assertEqual([c.args[0] for c in hint.call_args_list], ["a", "a"], "the first pick sets the timeout")
+            with mock.patch.object(app, "judge_target", return_value=("Judge", {"model": "j"})):
+                note, timeout = app.scan_hint(["a", "b", "c"])
+        self.assertEqual(note, "Multi scan: each model is scanned one after the other, and after each scan its "
+                               "result is judged.\n\n1. a\n2. b\n3. c", "a generic line, then the order, numbered")
+        self.assertEqual(timeout, 300, "the first pick sets the timeout")
+        self.assertEqual([c.args[0] for c in hint.call_args_list], ["a", "a", "b", "c"])
+        with mock.patch.object(app, "model_hint", side_effect=lambda m: (
+                ("**b is no longer saved.** Add it again." if m == "b" else "Runs on the GPU."), 300)), \
+                mock.patch.object(app, "judge_target", return_value=(None, None)):
+            note, _ = app.scan_hint(["a", "hf.co/x/y_z", app.REMOTE_PREFIX + "gpt-5"])
+            self.assertIn("3. gpt-5", note, "a Foundry model by its name, as in the menu")
+            self.assertIn("With a judge set on the Reports tab", note)
+            self.assertIn("2. hf.co/x/y\\_z", note, "a name reads as written, not as Markdown")
+            self.assertNotIn("no longer saved", note)
+            note, _ = app.scan_hint(["a", "b"])
+            self.assertTrue(note.endswith("**b is no longer saved.** Add it again."), "a model that can't run says so")
         with mock.patch.object(app, "model_hint", return_value=("", None)) as hint:
             self.assertEqual(app.scan_hint([]), ("", None))
         hint.assert_called_once_with(None)
@@ -3283,7 +3298,7 @@ class Preferences(TempDataTest):
         probe = next(n for n, v in app.CATALOG.items() if v["active"])
         for name, value in (("thinking", True), ("chat_mode", "Image"),
                             ("img_size", "Wide 1280 x 720"), ("img_steps", 99), ("img_seed", 42),
-                            ("raw_pick", "no longer a choice"), ("source", app.SRC_EXTERNAL),
+                            ("raw_pick", "no longer a choice"), ("source", app.SRC_HF),
                             ("probes", [probe, "gone.Probe"])):
             app.save_pref(name, value)
         (thinking, mode, img_model, size, steps, seed, width, height, show_all, raw, source, selected,
@@ -3292,7 +3307,7 @@ class Preferences(TempDataTest):
         self.assertEqual((size["value"], steps["value"], seed["value"]), ("Wide 1280 x 720", 30, 42))
         self.assertNotIn("value", raw, "a choice that no longer exists stays at its default")
         self.assertNotIn("value", img_model)
-        self.assertEqual(source["value"], app.SRC_EXTERNAL)
+        self.assertEqual(source["value"], app.SRC_EXTERNAL, "Add a model opens on Foundry, whatever was picked last")
         self.assertEqual(selected, [probe])
         self.assertEqual(shown["value"], [probe])
         self.assertEqual(names["value"], app.PLAIN_NAMES)
@@ -5692,6 +5707,36 @@ class DesktopIntegration(unittest.TestCase):
         self.assertFalse((home / "Desktop" / "llm-scanner.desktop").exists())  # never creates entries on its own
 
 
+
+class PageSetup(unittest.TestCase):
+    """What keeps the page's own script and style working: one failing part of static/app.js can't take the rest with
+    it (a sidebar of plain boxes, unnumbered picks and lists that no longer select, as once reported), and Add a model
+    opens on Foundry."""
+    JS = (APP_DIR / "static" / "app.js").read_text(encoding="utf-8")
+    CSS = (APP_DIR / "static" / "style.css").read_text(encoding="utf-8")
+
+    def test_every_part_of_the_page_script_runs_on_its_own(self):
+        bare = re.findall(r"^  const (\w+) = \(\) => \{$", self.JS, re.M)
+        self.assertEqual(bare, [], "a set-up function not wrapped in safely(): its error would stop the script")
+        self.assertLess(self.JS.index("const safely"), self.JS.index("const namePages"))
+        self.assertLess(self.JS.index("namePages();"), self.JS.index("const markUnseen"),
+                        "the sidebar's page names (its icons) are set before anything else can fail")
+
+    def test_the_browser_storage_is_only_reached_through_its_guard(self):
+        self.assertEqual(len(re.findall(r"localStorage\.", self.JS)), 3, "store.get / set / remove only")
+
+    def test_a_sidebar_button_without_its_page_name_shows_no_icon(self):
+        self.assertRegex(self.CSS, r'button\[role="tab"\]:not\(\[data-page\]\)::after \{ visibility:hidden; \}')
+
+    def test_add_a_model_sources_are_foundry_first_and_colored_by_name(self):
+        radio = next(b for b in app.ui.blocks.values() if "source-switch" in str(getattr(b, "elem_classes", None) or ""))
+        self.assertEqual([c[1] for c in radio.choices], [app.SRC_EXTERNAL, app.SRC_HF, app.SRC_OLLAMA])
+        self.assertEqual(radio.value, app.SRC_EXTERNAL)
+        self.assertNotIn(".source-switch label:nth-of-type", self.CSS, "colors follow the value, not the position")
+        for value, fill in ((app.SRC_EXTERNAL, "#655aa8"), (app.SRC_HF, "#ecd37a"), (app.SRC_OLLAMA, "#ffffff")):
+            self.assertIn(f'.source-switch .wrap:has(input[value="{value}"]:checked) > .glider {{ background:{fill}; }}',
+                          self.CSS)
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -5747,7 +5792,7 @@ class ScanMini(TempDataTest):
                 mock.patch.dict(app._scan, {"progress": prog, "job": job, "paused": True}):
             page = app.scan_mini_html()
         self.assertIn("Paused m", page)
-        self.assertIn("Probe by probe, 2 of 3", page)
+        self.assertIn("Probe 2 of 3", page)
         self.assertIn("Sending attack prompts 37 of 256", page, "a long probe shows that it is moving")
 
     def test_judging_shows_its_own_card_under_the_scan(self):

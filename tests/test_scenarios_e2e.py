@@ -984,9 +984,9 @@ class Scenarios(unittest.TestCase):
         listing, select_all = self.call("/report_list_state")
         found = labels(listing)
         self.assertEqual([n for n in found if n in (ALPHA, BETA, GAMMA, DELTA)], [ALPHA, BETA, GAMMA, DELTA])
-        self.assertTrue(found[ALPHA].startswith("org_alpha   "), "hf.co_ and the timestamp are dropped")
+        self.assertTrue(found[ALPHA].startswith("org_alpha · "), "hf.co_ and the timestamp are dropped")
         self.assertFalse(found[ALPHA].endswith("(stopped)") or found[GAMMA].endswith("(stopped)"))
-        self.assertTrue(found[BETA].startswith("beta   ") and found[BETA].endswith("   (stopped)"))
+        self.assertTrue(found[BETA].startswith("beta · ") and found[BETA].endswith("   (stopped)"))
         self.assertTrue(found[DELTA].endswith("   (stopped)"))
         self.assertEqual((listing["value"], select_all["value"]), ([], False))
 

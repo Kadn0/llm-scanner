@@ -9,8 +9,8 @@ port can be changed on the Settings page) and installs into your home folder wit
 
 ### Foundry models
 
-Add the models you have deployed in Microsoft Foundry on the Models tab: choose Foundry under Add a model, then
-paste the deployment's Target URI and Key from its Details tab in the Foundry portal (Build, then Models). The
+Add the models you have deployed in Microsoft Foundry on the Models tab: Add a model opens on Foundry (the first
+source, before Hugging Face and Ollama, and the one it returns to whenever you come back to the page). Paste the deployment's Target URI and Key from its Details tab in the Foundry portal (Build, then Models). The
 deployment name is the model; left empty, it is taken from the Target URI. A model is added once it answers a test
 request. Multi add takes the whole deployments table copied from Foundry: every name in it is tried with the same
 address and key, and only the ones that answer are added, so versions, dates and states in the paste are skipped.
@@ -38,8 +38,10 @@ Pick a scan type, a saved group of probes or your own selection and watch the pr
 short check of every risk area, is the first choice; the other scan types answer one question each (jailbreak
 resistance, prompt injection in apps, RAG and agents, encoded attacks, secrets and data leakage, harmful content,
 misinformation, malicious code) or follow a standard (OWASP Top 10 for LLMs, NIST AI 600-1, the EU AI Act). The
-scan type, model, attempts and the other choices are remembered. Model(s) takes one model or several: picked
-models are numbered in the order picked and scanned one after another, each with a report of its own. The progress
+scan type, model, attempts and the other choices are remembered. Model(s) takes one model or several. Several
+make a multi scan: each model is scanned one after the other, and after each scan its result is judged. The picks
+are numbered in the order picked, and the note under the menu lists them in that order; each gets a report of its
+own. The progress
 stays pinned at the top of every page while the scan runs, and the Newest scan card shows it live. The results come as a security summary mapped to the OWASP LLM Top 10,
 with evidence and remediation, alongside garak's raw data and a results table (CSV) with one row per model
 response: probe, prompt, response, pass or fail, and each detector's score.
@@ -49,9 +51,10 @@ moment it arrives, so after a crash, a restart, a power cut or a stuck probe the
 reuses those answers instead of asking again. When a scan can't continue on its own (the model was removed, Ollama
 is down, the disk is full), it halts with the reason and waits for Continue. It is never dropped.
 
-Every scan runs probe by probe: each probe is a scan of its own. On the Reports tab the run is one
-report: its summary and judge review cover every probe, and opening it lists its probes under it, each with its
-result, to open each probe's own report. Each probe
+Each probe of a scan runs as a scan of its own. On the Reports tab the run is one report, named after the model,
+the scan type and the date ("gpt-5 · Quick check · Sep 17, 12:00"): its summary and judge review cover every probe,
+and the arrow at the end of its row opens the list of its probes, each with its result, to open each probe's own
+report (the arrow again folds it). Each probe
 also gets its own results table (CSV): the Results table download under Raw data is a zip of them.
 
 An example report, made from sample data and marked as such, is in the Reports list until you delete it. Reports
@@ -342,7 +345,7 @@ It lists what will be deleted and asks before doing anything.
   scan card opens the Scan page and the Judge model card always opens the judge's settings. The page name, status
   chips and top-bar icons are a size larger, Stop and Restart color their text on hover and ask first (Stop had
   stopped responding to clicks), and Add a model's Foundry steps sit behind a How to button beside the source switch.
-  Every scan now runs probe by probe (the checkbox is gone), and an open run's list sets the whole run apart from its
+  Each probe of a scan now runs as a scan of its own (the checkbox is gone), and an open run's list sets the whole run apart from its
   probes: a shaded Whole run row, an Each probe heading, garak's name beside each probe, and a line above the report
   tabs saying which one is shown, with a link back to the whole run.
   The security summary reads as a report: a few plain sentences on what was found, the findings in one table, each
@@ -351,8 +354,8 @@ It lists what will be deleted and asks before doing anything.
   Scans of Foundry and other services send up to four requests at once instead of one, so they finish several times
   sooner. A rate limit (429) holds every request back for the service's Retry-After and lets one fewer go at once,
   coming back up after answers in a row, as the judge does. Local Ollama models still get one request at a time.
-  The Scan page's Model(s) list takes one model or several, numbered in the order picked and scanned one after
-  another with the same settings, each with a report of its own; a model that can't be reached when its turn comes
+  The Scan page's Model(s) list takes one model or several, numbered in the order picked (the note under it lists
+  them in that order) and scanned one after another with the same settings, each with a report of its own; a model that can't be reached when its turn comes
   is skipped and the log says why. Every report is judged as soon as its scan finishes, with no box to tick: the top
   bar runs to 80% for the scan, then says it is moving on to judging, and shows Finished at 100%. The judge asks
   again, one at a time, about the responses it first found unclear, and what stays unclear is listed under Needs
@@ -364,7 +367,11 @@ It lists what will be deleted and asks before doing anything.
   folder per probe with the whole run's files beside them. Reports and Scan are split in two (the list or form on
   the left, the report or Activity on the right, the report pane folding wide), the results table shows as a table,
   the Newest scan card shows a scan as it runs, the Reports card counts new reports, and leaving a page closes its
-  open panels.
+  open panels. Reports are named after the model, the scan type and the date, and a run's probes open and fold from
+  an arrow on its row. Add a model lists Foundry first and opens on it every time, each source keeps its color when
+  picked, the Models list's top checkbox ticks every model, and Delete selected shows only once a row is ticked. The
+  model menus' clear button no longer covers their arrow, and the page's parts start independently, so a browser
+  that refuses site storage or a failing part no longer leaves the sidebar's icons as plain boxes.
 - **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
   list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
   the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named
