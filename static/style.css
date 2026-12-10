@@ -1425,8 +1425,8 @@ body.reduce-motion .judge-prompt-box { transition:none !important; transform:non
 /* the Models list's tools, after ServiceNow's lists (static/app.js): search, Filter (a menu of conditions, named on
    the line under it), Delete selected at the row's end (disabled until a row is ticked), a tick box column with one
    that ticks every row shown, and column names that sort, the arrow showing which way */
-.models-tools { align-items:center !important; gap:8px !important; flex-wrap:nowrap !important; margin-bottom:2px; }
-.models-tools > .models-filter { flex:1 1 auto !important; }
+.models-tools { align-items:center !important; gap:8px !important; flex-wrap:wrap !important; margin-bottom:2px; }
+.models-tools > .models-filter { flex:1 1 200px !important; }
 .mt-filter-holder { flex:0 0 auto !important; width:auto !important; min-width:0 !important; position:relative; overflow:visible !important; }
 .mt-filter-holder .html-container, .mt-filter-holder .prose { overflow:visible !important; }
 .mt-filter-btn { display:inline-flex; align-items:center; gap:7px; height:36px; padding:0 12px; border-radius:8px;
