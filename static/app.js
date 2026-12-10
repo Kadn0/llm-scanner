@@ -48,7 +48,7 @@
   const PAGE_SUBS = {
     'Models': 'Add your Foundry deployments, download models to run here, chat with them and make images.',
     'Probes': 'What each of garak\'s probes tests, and how long it takes to run.',
-    'Scan': 'Test a model for vulnerabilities with garak, as one scan or probe by probe.',
+    'Scan': 'Test a model for vulnerabilities with garak, probe by probe.',
     'Reports': 'The results of past scans, and a judge model\'s review of them.',
     'Red team tools': 'Install and run promptfoo and PyRIT for evals and red-team runs.',
     'Settings': 'The port, starting with the computer, and resetting or removing LLM Scanner.',
@@ -148,7 +148,7 @@
     {sel: '.kpis', page: 'Models', title: 'At a glance',
      text: 'Your models, your reports, how the newest scan went and which judge is set. Click a card to open its page.'},
     {sel: '.scan-card', page: 'Scan', title: 'Run a scan',
-     text: 'Pick a model and a scan type, then Start scan. Tick Scan by probe to run each probe as a scan of its own. Scans keep going in the background.'},
+     text: 'Pick a model and a scan type, then Start scan. Each probe runs as a scan of its own, and the run is one report. Scans keep going in the background.'},
     {sel: '.reports-card', page: 'Reports', title: 'Read the results',
      text: 'Every scan is listed here with a security summary. Judge results has a second model check what garak flagged and drop its false alarms; set the judge once with the gear.'},
     {sel: '.main-tabs > .tab-wrapper > [role="tablist"] > button[role="tab"][data-page="settings"]', page: 'Settings', title: 'Settings',
@@ -837,30 +837,76 @@
     const wrap = document.querySelector(LIST_WRAP);
     const old = wrap?.querySelector('.rl-probes');
     const runRow = data && reportRows().find((l) => norm(l.textContent) === data.dataset.label);
-    if (!runRow) { old?.remove(); return; }
+    if (!runRow) { old?.remove(); showingLine(null); return; }
     const key = data.dataset.rows;
-    if (old && old.dataset.key === key && old.previousElementSibling === runRow) return;
+    if (old && old.dataset.key === key && old.previousElementSibling === runRow) { showingLine(data); return; }
     old?.remove();
     const box = document.createElement('div');
     box.className = 'rl-probes';
     box.dataset.key = key;
-    for (const row of JSON.parse(key || '[]')) {
+    const span = (cls, text) => { const el = document.createElement('span'); el.className = cls; el.textContent = text; return el; };
+    JSON.parse(key || '[]').forEach((row, i) => {
+      if (i === 1) box.appendChild(span('rl-group-head', 'Each probe'));  // (the whole run first, then its probes)
       const b = document.createElement('button');
       b.type = 'button';
       b.className = `rl-probe rl-${row.cls}` + (row.shown ? ' viewing' : '');
       b.dataset.value = row.value;
       b.disabled = !row.value;
-      const name = document.createElement('span');
-      name.className = 'rl-name';
-      name.textContent = row.name;
-      const status = document.createElement('span');
-      status.className = 'rl-status';
-      status.textContent = row.status;
-      b.append(name, status);
+      const text = span('rl-text', '');
+      text.append(span('rl-name', row.name));
+      if (row.sub) text.append(span('rl-sub', row.sub));
+      if (row.garak && row.garak !== row.name) text.append(span('rl-garak', row.garak));
+      const right = span('rl-right', '');
+      if (row.shown) right.append(span('rl-showing', 'Showing'));
+      right.append(span('rl-status', row.status));
+      b.append(text, right);
       box.appendChild(b);
-    }
+    });
     runRow.after(box);
+    showingLine(data);
   };
+  // Above the report's tabs: which report is shown, the whole run or one probe (with a way back to the whole run).
+  const showingLine = (data) => {
+    const tabs = document.querySelector('.subtabs');
+    if (!tabs) return;
+    let line = tabs.parentElement.querySelector(':scope > .rep-showing');
+    const rows = data ? JSON.parse(data.dataset.rows || '[]') : [];
+    const shown = rows.find((r) => r.shown);
+    if (!shown) { line?.remove(); return; }
+    if (!line) {
+      line = document.createElement('div');
+      line.className = 'rep-showing';
+      tabs.before(line);
+    }
+    const whole = shown.cls === 'whole';
+    const key = `${data.dataset.label}|${shown.value}`;
+    if (line.dataset.key === key) return;
+    line.dataset.key = key;
+    line.replaceChildren();
+    const what = document.createElement('span');
+    what.className = 'rs-what';
+    what.textContent = whole ? 'Whole run' : 'One probe';
+    const name = document.createElement('span');
+    name.className = 'rs-name';
+    name.textContent = whole ? data.dataset.label : `${shown.name} (${data.dataset.label})`;
+    line.append(what, name);
+    if (!whole) {
+      const back = document.createElement('button');
+      back.type = 'button';
+      back.className = 'rs-back';
+      back.textContent = 'Show the whole run';
+      back.dataset.value = rows[0].value;
+      line.append(back);
+    }
+  };
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('.rep-showing .rs-back');
+    if (!b) return;
+    const box = document.querySelector('#rep-view-label textarea, #rep-view-label input');
+    box.value = b.dataset.value;
+    box.dispatchEvent(new Event('input', {bubbles: true}));
+    setTimeout(() => document.querySelector('#rep-view-btn').click(), 80);
+  });
   document.addEventListener('click', (e) => {
     const b = e.target.closest('.report-list .rl-probe');
     if (!b || b.disabled) return;

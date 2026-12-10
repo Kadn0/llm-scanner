@@ -5001,7 +5001,7 @@ def _prepare_scan(model, scan_type, selected, generations, timeout, thinking):
 
 
 # ---------------------------------------------------------------- probe-by-probe scans
-# Scan by probe runs the probes of the chosen scan type one at a time, each as a scan of its own with its own
+# Every scan runs the probes of the chosen scan type one at a time, each as a scan of its own with its own
 # report, so a probe's results can be read, shared or compared on their own. The probes of one such run form a report
 # group: <group>.batch.json in garak's runs folder lists them, and each probe's report is named <group>__<probe>. The
 # Reports tab shows a group as one entry of its Group menu, not one row per probe. Each probe is an ordinary scan job
@@ -5090,13 +5090,14 @@ def _batch_end_message(job):
             f"\"{batch.get('label')}\" with a summary of every probe and a page for each.")
 
 
-def start_scan(model, scan_type, selected, generations, timeout, thinking=False, by_probe=False):
-    """Start scan: the whole scan type as one scan, or with Scan by probe ticked, one scan per probe."""
-    yield from (run_batch_scan if by_probe else run_scan)(model, scan_type, selected, generations, timeout, thinking)
+def start_scan(model, scan_type, selected, generations, timeout, thinking=False):
+    """Start scan: every scan runs probe by probe, one scan per probe, together one report with a page for each probe
+    (run_scan, one garak run for the whole scan type, is what Continue and the tests still use)."""
+    yield from run_batch_scan(model, scan_type, selected, generations, timeout, thinking)
 
 
 def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=False):
-    """Start scan with Scan by probe ticked: the scan type's probes, one scan each, together one report."""
+    """Start scan: the scan type's probes, one scan each, together one report."""
     base = yield from _prepare_scan(model, scan_type, selected, generations, timeout, thinking)
     if not base:
         return
@@ -5138,7 +5139,10 @@ def batch_overview(batch_id, shown=None):
     run = RUN_PREFIX + batch["id"]
     state = {"running": "running", "done": "finished", "stopped": "stopped before every probe ran"}.get(
         batch.get("state"), batch.get("state") or "")
-    rows = [{"value": run, "name": WHOLE_RUN, "status": f"{len(batch['probes'])} probes, {state}", "cls": "whole",
+    names = saved_probe_names()
+    n = len(batch["probes"])
+    rows = [{"value": run, "name": WHOLE_RUN, "status": f"{n} probes, {state}", "cls": "whole",
+             "sub": f"One summary and judge review for all {n} probe{'s' if n != 1 else ''}",
              "shown": shown in (None, run)}]
     for probe in batch["probes"]:
         prefix = batch_prefix(batch["id"], probe)
@@ -5169,7 +5173,7 @@ def batch_overview(batch_id, shown=None):
             status, cls = "Not run", "skip"
         name = prefix + ".report.html"
         value = name if _known_report(name) else ""  # (a probe that has not run has no report to show)
-        rows.append({"value": value, "name": probe, "status": status, "cls": cls,
+        rows.append({"value": value, "name": probe_name(probe, names), "garak": probe, "status": status, "cls": cls,
                      "shown": bool(value) and shown == value})
     return (f'<div class="run-probes-data" hidden data-run="{html.escape(run)}" '
             f'data-label="{html.escape(" ".join(_run_label(batch).split()))}" '
@@ -5177,7 +5181,7 @@ def batch_overview(batch_id, shown=None):
 
 
 RUN_PREFIX = "run:"  # a probe-by-probe run in the Reports list: "run:<group id>"; its probes are listed under it
-WHOLE_RUN = "Whole run: every probe"  # the first row under an open run: its combined summary and judge review
+WHOLE_RUN = "Whole run"  # the first row under an open run: its combined summary and judge review
 
 
 def scan_state_word(job=None):
@@ -6268,8 +6272,8 @@ def _unwrap(text):
     return "\n\n".join(paragraphs)
 
 
-# Add a model > Foundry: the steps sit behind a How to button (a click opens them, static/app.js), so the panel
-# shows only its fields.
+# Add a model > Foundry: the steps sit behind a How to button beside the source switch (a click opens them,
+# static/app.js), so the panel shows only its fields.
 FOUNDRY_HOW_TO = (
     '<div class="how-to-row"><span class="how-to"><button type="button" class="info-dot" aria-expanded="false" '
     'aria-label="How to add a Foundry model">How to</button><span class="how-to-box" role="dialog" '
@@ -7690,7 +7694,7 @@ def load_prefs():
     names = saved_probe_names()
     chosen = [n for n in pref("probes") or [] if n in CATALOG] if isinstance(pref("probes"), list) else []
     visible = filtered_probes("", "All categories", show_all, names)
-    return (flag("thinking"), flag("scan_by_probe"), pick("chat_mode", ["Chat", "Image"]),
+    return (flag("thinking"), pick("chat_mode", ["Chat", "Image"]),
             pick("img_model", installed_image_models()), pick("img_size", [*IMAGE_SIZES, CUSTOM_SIZE]),
             number("img_steps", 1, 30), number("img_seed", -1, 2**31 - 1), number("img_w", MIN_SIDE, MAX_SIDE),
             number("img_h", MIN_SIDE, MAX_SIDE), flag("show_all"), pick("raw_pick", [RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS]),
@@ -8583,8 +8587,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
                         gr.Radio(["Chat models", "Image models"], value="Chat models", show_label=False,
                          interactive=True,  # (no server event: style.css swaps the boxes)
                          elem_classes="segmented kind-switch", elem_id="add-kind")
-                        source = gr.Radio([SRC_HF, SRC_OLLAMA, SRC_EXTERNAL], value=SRC_HF, show_label=False,
-                                          elem_classes="segmented source-switch")
+                        with gr.Row(equal_height=True, elem_classes="source-row"):
+                            source = gr.Radio([SRC_HF, SRC_OLLAMA, SRC_EXTERNAL], value=SRC_HF, show_label=False,
+                                              elem_classes="segmented source-switch")
+                            gr.HTML(FOUNDRY_HOW_TO, elem_classes="how-to-holder")  # shown with Foundry (style.css)
                         # which box shows follows the two switches above, in style.css (no round trip)
                         with gr.Column(elem_classes="source-box", elem_id="img-add"):
                             img_search_loading = gr.HTML(visible=False, elem_classes="search-loading")
@@ -8621,7 +8627,6 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                                      interactive=False)
                             pull_status = gr.HTML(elem_classes="note")
                         with gr.Column(elem_classes="source-box", elem_id="ext-add"):
-                            gr.HTML(FOUNDRY_HOW_TO)
                             with gr.Row():
                                 ext_name = gr.Textbox(label="Name", placeholder="Optional: the model name if empty",
                                                       max_lines=1)
@@ -8916,10 +8921,6 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     thinking = gr.Checkbox(label="Let reasoning models think first",
                                            info="Closer to real use, but much slower. Models on this computer only.",
                                            value=False)
-                scan_by_probe = gr.Checkbox(label="Scan by probe", value=bool(pref("scan_by_probe", False)),
-                                            info="Default: off. Each probe runs as a scan of its own. The run is one "
-                                                 "report with a summary of every probe and a page for each.",
-                                            elem_id="scan-by-probe")
                 with gr.Row():
                     scan_btn = gr.Button("Start scan", variant="primary", scale=0, min_width=160, elem_classes="start-btn")
                     pause_btn = gr.Button("Pause", variant="secondary", interactive=False, scale=0, min_width=120)
@@ -9216,7 +9217,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
     scan_model.change(model_hint, scan_model, [model_note, tmo], show_progress="hidden")
     scan_outputs = [scan_log, scan_btn, stop_btn, scan_progress, pause_btn, recover_btn, skip_btn]
     for btn, fn in ((scan_btn, start_scan),):
-        btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking, scan_by_probe], scan_outputs,
+        btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking], scan_outputs,
                   show_progress="hidden", api_name="run_scan").then(
             report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
             show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group, rep_batch],
@@ -9316,7 +9317,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
 
     # every choice below is remembered (settings.json) and put back on the next page load
     for comp, name in ((scan_type, "scan_type"), (scan_model, "scan_model"), (thinking, "thinking"),
-                       (scan_by_probe, "scan_by_probe"), (gens, "attempts"), (chat_mode, "chat_mode"),
+                       (gens, "attempts"), (chat_mode, "chat_mode"),
                        (chat_model, "chat_model"), (img_model, "img_model"), (img_size, "img_size"),
                        (img_steps, "img_steps"), (img_seed, "img_seed"), (img_w, "img_w"), (img_h, "img_h"),
                        (show_all, "show_all"),
@@ -9324,7 +9325,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
         comp.input(lambda v, name=name: save_pref(name, v), comp, None, show_progress="hidden", queue=False)
     tmo.input(lambda m, t: remember_timeout(m, t), [scan_model, tmo], None, show_progress="hidden", queue=False)
     selected.change(lambda v: save_pref("probes", list(v or [])), selected, None, show_progress="hidden", queue=False)
-    ui.load(load_prefs, outputs=[thinking, scan_by_probe, chat_mode, img_model, img_size, img_steps, img_seed, img_w, img_h,
+    ui.load(load_prefs, outputs=[thinking, chat_mode, img_model, img_size, img_steps, img_seed, img_w, img_h,
                                  show_all, raw_pick, source, selected, probe_list, sel_summary, probe_names],
             show_progress="hidden")
     ui.load(refresh_all, chat_state, [models_version, scan_model, status, scan_type, group_pick, chat_model],

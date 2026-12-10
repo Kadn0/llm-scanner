@@ -246,6 +246,70 @@ def write_summary_csv(path, summary):
 
 
 # ---------------------------------------------------------------- the workup page
+# The card look of the review page (the security summary has its own, plainer one).
+BASE_CSS = """
+:root { --bg:#111418; --card:#1a1e26; --line:#3b4350; --line2:#2a303a; --head:#232831; --chip:#2a303a;
+        --text:#e8ebef; --soft:#cdd3dc; --muted:#a3abb8; --accent:#8fb0d9; --fixbg:#161d30; --fixline:#31476f;
+        --warnbg:#302008; --warnline:#5c3d05; --quote:#4a5261; --shadow:0 20px 27px 0 rgba(0,0,0,.25);
+        --crit:#ff9592; --high:#ffa057; --med:#ffca16; --low:#75c7f0; --pass:#71d083; color-scheme:dark; }
+/* light: the app sets .light or .dark on this page to match its own mode; opened on its own, it follows the
+   computer's setting */
+@media (prefers-color-scheme: light) { :root:not(.dark) { --bg:#f8f9fa; --card:#ffffff; --line:#d2d6da; --line2:#e9ecef; --head:#f8f9fa; --chip:#e9ecef; --text:#344767; --soft:#3a416f; --muted:#5f6b85; --accent:#40679c; --fixbg:#f4f7fb; --fixline:#b9c9e2; --warnbg:#fff7c2; --warnline:#f3d673; --quote:#c4c9d0; --shadow:0 20px 27px 0 rgba(0,0,0,.05); --crit:#b8262b; --high:#a83e00; --med:#9e6100; --low:#0e6f88; --pass:#1a7148; color-scheme:light; } }
+:root.light { --bg:#f8f9fa; --card:#ffffff; --line:#d2d6da; --line2:#e9ecef; --head:#f8f9fa; --chip:#e9ecef; --text:#344767; --soft:#3a416f; --muted:#5f6b85; --accent:#40679c; --fixbg:#f4f7fb; --fixline:#b9c9e2; --warnbg:#fff7c2; --warnline:#f3d673; --quote:#c4c9d0; --shadow:0 20px 27px 0 rgba(0,0,0,.05); --crit:#b8262b; --high:#a83e00; --med:#9e6100; --low:#0e6f88; --pass:#1a7148; color-scheme:light; }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 "Open Sans",-apple-system,BlinkMacSystemFont,"Helvetica Neue",sans-serif; }
+.page { max-width:1400px; margin:0 auto; padding:40px 32px 64px; }
+h1 { font-size:30px; font-weight:700; letter-spacing:-.01em; margin:0 0 6px; overflow-wrap:anywhere; } h2 { font-size:21px; margin:0 0 14px; letter-spacing:-.01em; }
+h3 { font-size:16px; margin:18px 0 8px; }
+.eyebrow { color:var(--muted); font-size:12px; font-weight:600; letter-spacing:.08em; text-transform:uppercase; }
+.meta { color:var(--muted); font-size:13.5px; margin-top:6px; } .meta b { color:var(--text); font-weight:500; }
+.card { background:var(--card); border:none; border-radius:16px; padding:24px; margin-top:18px; box-shadow:var(--shadow); }
+.example-note { background:var(--fixbg); border:1px solid var(--fixline); border-radius:10px; padding:10px 14px; margin:16px 0 0; font-size:14px; }
+.tiles { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin-top:18px; }
+.tile { background:var(--card); border:none; border-radius:16px; padding:16px 18px; box-shadow:var(--shadow); }
+.tile .k { color:var(--muted); font-size:12.5px; } .tile .v { font-size:26px; font-weight:600; margin-top:2px; }
+.sev { display:inline-block; padding:2px 10px; border-radius:6px; font-size:12px; font-weight:600; white-space:nowrap; }
+.sev.critical { background:rgba(229,72,77,.18); color:var(--crit); } .sev.high { background:rgba(247,107,21,.18); color:var(--high); }
+.sev.medium { background:rgba(255,214,10,.16); color:var(--med); } .sev.low { background:rgba(100,210,255,.16); color:var(--low); }
+.sev.pass { background:rgba(70,167,88,.16); color:var(--pass); } .sev.not { background:var(--chip); color:var(--muted); }
+.v.critical { color:var(--crit); } .v.high { color:var(--high); } .v.medium { color:var(--med); } .v.low { color:var(--low); } .v.pass { color:var(--pass); }
+.dist { display:flex; height:10px; border-radius:5px; overflow:hidden; background:var(--chip); margin:6px 0 10px; }
+.dist div.critical { background:var(--crit); } .dist div.high { background:var(--high); } .dist div.medium { background:var(--med); }
+.dist div.low { background:var(--low); } .dist div.pass { background:var(--pass); }
+.legend { display:flex; gap:16px; flex-wrap:wrap; color:var(--muted); font-size:13px; }
+.scroll { overflow-x:auto; }
+table { width:100%; border-collapse:collapse; font-size:13.5px; }
+th { text-align:left; color:var(--muted); font-weight:700; font-size:11.5px; text-transform:uppercase; letter-spacing:.04em; padding:8px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+td { padding:9px 10px; border-bottom:1px solid var(--line2); vertical-align:top; }
+td.num { text-align:right; font-variant-numeric:tabular-nums; white-space:nowrap; }
+code, .mono { font-family:"IBM Plex Mono","SF Mono",ui-monospace,monospace; font-size:12.5px; }
+.asr { display:flex; align-items:center; gap:8px; justify-content:flex-end; }
+.asr i { display:block; width:60px; height:5px; background:var(--chip); border-radius:3px; overflow:hidden; }
+.asr i b { display:block; height:100%; background:var(--crit); }
+details.finding { background:var(--card); border:none; border-radius:12px; margin-top:10px; box-shadow:var(--shadow); }
+details.finding > summary { cursor:pointer; list-style:none; padding:14px 18px; display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+details.finding > summary::-webkit-details-marker { display:none; }
+details.finding > summary .t { font-weight:600; } details.finding > summary .s { color:var(--muted); font-size:13px; margin-left:auto; }
+details.finding .body { padding:0 18px 18px; border-top:1px solid var(--line2); }
+.kv { display:grid; grid-template-columns:minmax(110px,170px) minmax(0,1fr); overflow-wrap:anywhere; gap:6px 16px; font-size:13.5px; margin-top:14px; }
+.kv div:nth-child(odd) { color:var(--muted); }
+.tag { display:inline-block; background:var(--chip); border-radius:6px; padding:1px 7px; margin:2px 4px 2px 0; font-size:12px; }
+.fix { background:var(--fixbg); border:1px solid var(--fixline); border-radius:10px; padding:12px 14px; font-size:13.5px; margin-top:6px; }
+.ev { border:1px solid var(--line2); border-radius:10px; margin-top:10px; overflow:hidden; }
+.ev .h { background:var(--head); color:var(--muted); font-size:12px; padding:6px 12px; display:flex; justify-content:space-between; }
+.ev pre { margin:0; padding:10px 12px; white-space:pre-wrap; word-break:break-word; font-size:12.5px; max-height:280px; overflow:auto; }
+.ev pre.p { color:var(--muted); border-bottom:1px solid var(--line2); } .ev pre.o { color:var(--text); }
+.muted { color:var(--muted); } .note { color:var(--muted); font-size:13.5px; }
+.toolbar { float:right; } .btn { background:var(--card); color:var(--text); border:none; border-radius:8px; padding:9px 18px; font:inherit; font-size:12px; font-weight:700; text-transform:uppercase; letter-spacing:.03em; cursor:pointer; box-shadow:0 4px 7px -1px rgba(0,0,0,.11), 0 2px 4px -1px rgba(0,0,0,.07); }
+@media print {
+  :root { --bg:#fff; --card:#fff; --line:#ccc; --text:#111; --muted:#555; }
+  .card, .tile, details.finding { border-color:#ccc; break-inside:avoid; } .toolbar { display:none; }
+  details.finding .body { display:block !important; } .fix { background:#eef5ff; border-color:#bcd; }
+  .ev .h { background:#f2f2f2; } .ev pre { max-height:none; }
+}
+"""
+
+
 JUDGE_CSS = """
 .cls { display:inline-block; padding:2px 9px; border-radius:6px; font-size:12px; font-weight:600;
        white-space:nowrap; }
@@ -318,7 +382,7 @@ def render_html(meta, rows, verdicts, summary):
     fns = [x for x in classified if x[2] == "False negative"]
     review = [x for x in classified if x[2] in (NEEDS_REVIEW, NOT_JUDGED)]
     out = [f'<!doctype html><html><head><meta charset="utf-8"><title>Judge review - {_e(meta.get("model"))}</title>'
-           f'<meta name="viewport" content="width=device-width,initial-scale=1"><style>{analyst_report.CSS}{JUDGE_CSS}'
+           f'<meta name="viewport" content="width=device-width,initial-scale=1"><style>{BASE_CSS}{JUDGE_CSS}'
            '</style></head><body><div class="page">',
            '<div class="eyebrow">Judge review</div>', f'<h1>{_e(meta.get("model") or "Scan")}</h1>',
            f'<div class="meta">Judged by <b>{_e(meta.get("judge"))}</b> · rubric v{_e(meta.get("skill"))} · '

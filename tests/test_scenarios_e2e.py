@@ -1009,7 +1009,7 @@ class Scenarios(unittest.TestCase):
         self.assertIn("Incomplete run", summary, "unticking only changes what Delete removes")
         summary, *_ = self.call("/reports_ticked", [ALPHA, GAMMA], FULL)
         self.assertNotIn("Incomplete run", summary)
-        self.assertIn("LLM security assessment", summary)
+        self.assertIn("Security assessment", summary)
         summary, view, *_ = self.call("/reports_ticked", [], FULL)
         self.assertNotIn("Incomplete run", summary)
         self.assertIn("&lt;html&gt;garak&lt;/html&gt;", view)
@@ -1047,7 +1047,7 @@ class Scenarios(unittest.TestCase):
         self.assertTrue(count and int(count.group(1)) >= 6, status)
         self.assertEqual((listing["value"], select_all["value"]), ([], False))
         self.assertFalse({VICTIM1, VICTIM2} & set(values(listing)))
-        self.assertIn("LLM security assessment", summary)
+        self.assertIn("Security assessment", summary)
         self.assertNotIn("Incomplete run", summary, "the newest remaining report is shown")
         self.assertEqual(list(self.runs.glob("victim1_*")) + list(self.runs.glob("victim2_*")), [])
 

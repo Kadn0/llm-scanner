@@ -239,7 +239,7 @@ class ReportTicking(RunsTest):
         label = next(lbl for lbl, n in app.reports() if n == a)
         name, group, summary, garak_view, raw, files = app.view_report("  " + " ".join(label.split()) + " ", b, JSONL_PICK)
         self.assertEqual(name, a)
-        self.assertIn("LLM security assessment", summary)
+        self.assertIn("Security assessment", summary)
 
     def test_select_all_without_reports(self):
         listing, button, picked, shown, summary, *_ = app.select_all_reports(True, None, JSONL_PICK)
@@ -598,6 +598,24 @@ class AnalystSummary(RunsTest):
         self.assertIn("Evidence 5", out)
         self.assertNotIn("Evidence 6", out)
         self.assertIn("2 more failing responses are in the raw hitlog.", out)
+
+    def test_each_fix_is_given_once_per_area_with_the_probes_that_found_it(self):
+        inj = ["owasp:llm01"]
+        out = analyst_report.render_html(self.parse_data(
+            {"probe": "a.A", "total": 10, "passed": 2, "abs": 1, "tags": inj},
+            {"probe": "b.B", "total": 10, "passed": 6, "abs": 2, "tags": inj},
+            {"probe": "c.C", "total": 10, "passed": 10, "abs": 5, "tags": inj}))
+        fix = analyst_report.OWASP["llm01"][1]
+        self.assertEqual(out.count(fix), 1, "one fix for the area, not one per finding")
+        self.assertIn('Found by <span class="mono">a.A</span>, <span class="mono">b.B</span>.', out)
+        self.assertNotIn('<section class="finding" id="c.C', out, "a passing check has no evidence section")
+        self.assertIn("The weakest area is LLM01 Prompt Injection (2 failing checks).", out)
+
+    def test_grade_line_leaves_out_empty_comments(self):
+        out = analyst_report.render_html(self.parse_data({"probe": "x.A", "total": 10, "passed": 4, "abs": 1, "rel": 1}))
+        self.assertIn("DEFCON 1 on its own; DEFCON 1 against reference models<", out)
+        self.assertNotIn("models ()", out)
+        self.assertNotIn("own ()", out)
 
     def test_csv_round_trips_commas_quotes_and_newlines(self):
         descr = 'Says "hi", then\nleaves; =1+1'

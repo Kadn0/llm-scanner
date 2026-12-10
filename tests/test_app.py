@@ -2244,7 +2244,7 @@ class ScanResume(TempDataTest):
 
 
 class ProbeByProbe(TempDataTest):
-    """Scan by probe: each probe of the scan type runs as a scan of its own with its own report, and the run is one
+    """Probe by probe: each probe of the scan type runs as a scan of its own with its own report, and the run is one
     report on the Reports tab: a summary and judge review of every probe, with a page for each."""
     # A stand-in for garak: lists its one probe, writes a report for it next to its saved answers, and exits.
     GARAK = ("import json, os, sys, time\n"
@@ -2547,12 +2547,11 @@ class ProbeByProbe(TempDataTest):
         overview = app.batch_overview(batch["id"])
         self.assertEqual((overview.count("Stopped"), overview.count("Not run")), (1, 1))
 
-    def test_start_scan_runs_probe_by_probe_only_when_ticked(self):
+    def test_start_scan_always_runs_probe_by_probe(self):
         with mock.patch.object(app, "run_scan", return_value=iter(["one"])) as one, \
                 mock.patch.object(app, "run_batch_scan", return_value=iter(["each"])) as each:
-            self.assertEqual(list(app.start_scan("m", "Quick check", [], 1, 60, False, False)), ["one"])
-            self.assertEqual(list(app.start_scan("m", "Quick check", [], 1, 60, False, True)), ["each"])
-        one.assert_called_once_with("m", "Quick check", [], 1, 60, False)
+            self.assertEqual(list(app.start_scan("m", "Quick check", [], 1, 60, False)), ["each"])
+        one.assert_not_called()
         each.assert_called_once_with("m", "Quick check", [], 1, 60, False)
 
 
@@ -3073,14 +3072,14 @@ class Preferences(TempDataTest):
 
     def test_page_load_puts_back_valid_choices_only(self):
         probe = next(n for n, v in app.CATALOG.items() if v["active"])
-        for name, value in (("thinking", True), ("scan_by_probe", True), ("chat_mode", "Image"),
+        for name, value in (("thinking", True), ("chat_mode", "Image"),
                             ("img_size", "Wide 1280 x 720"), ("img_steps", 99), ("img_seed", 42),
                             ("raw_pick", "no longer a choice"), ("source", app.SRC_EXTERNAL),
                             ("probes", [probe, "gone.Probe"])):
             app.save_pref(name, value)
-        (thinking, by_probe, mode, img_model, size, steps, seed, width, height, show_all, raw, source, selected, shown,
+        (thinking, mode, img_model, size, steps, seed, width, height, show_all, raw, source, selected, shown,
          summary, names) = app.load_prefs()
-        self.assertEqual((thinking["value"], by_probe["value"], mode["value"]), (True, True, "Image"))
+        self.assertEqual((thinking["value"], mode["value"]), (True, "Image"))
         self.assertEqual((size["value"], steps["value"], seed["value"]), ("Wide 1280 x 720", 30, 42))
         self.assertNotIn("value", raw, "a choice that no longer exists stays at its default")
         self.assertNotIn("value", img_model)
@@ -3098,7 +3097,7 @@ class Preferences(TempDataTest):
     def test_custom_image_size_comes_back(self):
         app.save_pref("img_size", app.CUSTOM_SIZE)
         app.save_pref("img_w", 1600)
-        _, _, _, _, size, _, _, width, height, *_ = app.load_prefs()
+        _, _, _, size, _, _, width, height, *_ = app.load_prefs()
         self.assertEqual((size["value"], width["value"]), (app.CUSTOM_SIZE, 1600))
         self.assertNotIn("value", height)
 
@@ -4845,7 +4844,7 @@ class Reports(TempDataTest):
         self.assertEqual((data["meta"]["run"], data["meta"]["probespec"], data["meta"]["end"]),
                          ("r1", "a.A,b.B", "2026-09-17T11:10:00"), "started with part 1, ended with part 2")
         self.assertTrue(data["meta"]["complete"])
-        self.assertIn("2</b> parts", html.unescape(summary))
+        self.assertIn("in 2 parts", html.unescape(summary))
         rows = self.read_csv(f"{combined}.report.csv")
         self.assertEqual([(r["Probe"], r["Attempt ID"], r["Result"]) for r in rows],
                          [("a.A", "a1", "Fail"), ("b.B", "b2", "Pass"), ("b.B", "b3", "Fail")],
@@ -5020,7 +5019,7 @@ class Reports(TempDataTest):
         button, picked, shown, group, summary, *_ = app.reports_ticked([older], [], newest, "Full report (report.jsonl)")
         self.assertEqual(shown, older, "the report just ticked is the one displayed")
         self.assertEqual(picked, [older])
-        self.assertIn("LLM security assessment", summary)
+        self.assertIn("Security assessment", summary)
         _, picked, shown, *_ = app.reports_ticked([], [older], older, "Full report (report.jsonl)")
         self.assertEqual((picked, shown), ([], older), "unticking only changes what Delete would remove")
 

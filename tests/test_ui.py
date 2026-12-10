@@ -364,7 +364,7 @@ class AppPages(unittest.TestCase):
         complete, stopped = "hf.co_x_tiny_20260917-100000.report.html", "tiny_20260917-110000.report.html"
 
         summary, garak_view, raw, files = self.call("/reports_ticked", [complete], full)
-        self.assertIn("LLM security assessment", summary)  # ticking a report also shows it
+        self.assertIn("Security assessment", summary)  # ticking a report also shows it
         self.assertIn("iframe", garak_view)
         self.assertIn("start_run setup", raw)
         # Download all results: summary, findings CSV, garak HTML, JSONL + CSV + text copy, hitlog + CSV, in one zip

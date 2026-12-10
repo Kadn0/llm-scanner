@@ -48,7 +48,7 @@ moment it arrives, so after a crash, a restart, a power cut or a stuck probe the
 reuses those answers instead of asking again. When a scan can't continue on its own (the model was removed, Ollama
 is down, the disk is full), it halts with the reason and waits for Continue. It is never dropped.
 
-Tick Scan by probe (off by default) to run each probe as a scan of its own. On the Reports tab the run is one
+Every scan runs probe by probe: each probe is a scan of its own. On the Reports tab the run is one
 report: its summary and judge review cover every probe, and opening it lists its probes under it, each with its
 result, to open each probe's own report. Each probe
 also gets its own results table (CSV): the Results table download under Raw data is a zip of them.
@@ -332,7 +332,13 @@ It lists what will be deleted and asks before doing anything.
   reports the list says so, and the report tabs under it no longer collapse into a "..." button and a dot. The Newest
   scan card opens the Scan page and the Judge model card always opens the judge's settings. The page name, status
   chips and top-bar icons are a size larger, Stop and Restart color their text on hover and ask first (Stop had
-  stopped responding to clicks), and Add a model's Foundry steps sit behind a How to button.
+  stopped responding to clicks), and Add a model's Foundry steps sit behind a How to button beside the source switch.
+  Every scan now runs probe by probe (the checkbox is gone), and an open run's list sets the whole run apart from its
+  probes: a shaded Whole run row, an Each probe heading, garak's name beside each probe, and a line above the report
+  tabs saying which one is shown, with a link back to the whole run.
+  The security summary reads as a report: a few plain sentences on what was found, the findings in one table, each
+  fix given once per risk area with the probes that found it, then the evidence, without the colored tiles and
+  badges. Printed to PDF it no longer leaves blank pages or cuts the findings table off at the right edge.
 - **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
   list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
   the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named
