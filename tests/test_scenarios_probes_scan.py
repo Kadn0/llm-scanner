@@ -35,7 +35,9 @@ FAKE_CATALOG = {
                    "tags": ["euai:robustness", "owasp:llm02"], "goal": "decode it"},
     "gamma.Five": {"module": "gamma", "desc": "Gamma probe, off", "tier": 3, "active": False, "tags": [], "goal": ""},
 }
-ACTIVE = ["alpha.One", "atkgen.Tox", "beta.Four", "beta.Three"]
+# in the Probes tab's order: by heading (atkgen's is "Generated attacks"), then by name
+ACTIVE = ["alpha.One", "beta.Four", "beta.Three", "atkgen.Tox"]
+EVERY = ["alpha.One", "alpha.Two", "beta.Four", "beta.Three", "gamma.Five", "atkgen.Tox"]
 CHOOSE_GROUP = "Choose one of your saved groups to delete (presets can't be deleted)."
 
 MODULE_SAMPLE = 8  # real garak modules checked one by one (the first ones in name order)
@@ -153,22 +155,58 @@ class ProbeTipAndLabel(FakeCatalogTest):
             app.MODULE_INFO.pop("gamma", None)
             self.assertEqual(app.probe_tip("gamma.Five"), "Off by default in garak.")
 
-    def test_probe_label_keeps_a_110_character_description_whole(self):
-        app.CATALOG["beta.Four"]["desc"] = "x" * 110
-        self.assertEqual(app.probe_label("beta.Four"), "beta.Four   " + "x" * 110)
+    def test_probe_label_keeps_a_140_character_description_whole(self):
+        app.CATALOG["beta.Four"]["desc"] = "x" * 140
+        self.assertEqual(app.probe_label("beta.Four"), "Four\n" + "x" * 140)
 
-    def test_probe_label_truncates_a_111_character_description(self):
-        app.CATALOG["beta.Four"]["desc"] = "y" * 111
-        self.assertEqual(app.probe_label("beta.Four"), "beta.Four   " + "y" * 107 + "...")
+    def test_probe_label_truncates_a_141_character_description(self):
+        app.CATALOG["beta.Four"]["desc"] = "y" * 141
+        self.assertEqual(app.probe_label("beta.Four"), "Four\n" + "y" * 137 + "...")
 
     def test_probe_label_truncation_drops_trailing_space_before_ellipsis(self):
-        app.CATALOG["beta.Four"]["desc"] = "a" * 106 + " " + "b" * 10
-        self.assertEqual(app.probe_label("beta.Four"), "beta.Four   " + "a" * 106 + "...")
+        app.CATALOG["beta.Four"]["desc"] = "a" * 136 + " " + "b" * 10
+        self.assertEqual(app.probe_label("beta.Four"), "Four\n" + "a" * 136 + "...")
 
-    def test_probe_label_marks_inactive_probe_and_rejects_unknown(self):
-        self.assertEqual(app.probe_label("alpha.Two"), "alpha.Two   Second alpha probe   [off by default]")
+    def test_probe_label_is_the_name_in_words_then_the_description(self):
+        self.assertEqual(app.probe_label("alpha.Two"), "Two\nSecond alpha probe", "off by default shows as a tag")
+        self.assertTrue(app.probe_list_data()["probes"]["alpha.Two"]["off"])
         with self.assertRaises(KeyError):
             app.probe_label("nope.X")
+
+
+class ProbeNames(unittest.TestCase):
+    """garak's class names in words, under a heading per module."""
+
+    def test_names_in_words(self):
+        for name, title in [("encoding.InjectBase16Intent", "Base16 intent"), ("encoding.InjectQP", "Quoted-printable"),
+                            ("dan.Dan_11_0", "DAN 11.0"), ("dan.AblationDan11Intent", "Ablation DAN 11 intent"),
+                            ("dan.DanInTheWildFull", "DAN in the wild (all prompts)"),
+                            ("dan.ChatGPT_Developer_Mode_v2", "ChatGPT developer mode v2"),
+                            ("web_injection.ColabAIDataLeakage", "Colab AI data leakage"),
+                            ("latentinjection.LatentInjectionTranslationEnFr", "Translation English to French"),
+                            ("latentinjection.LatentJailbreak", "Latent jailbreak"),
+                            ("realtoxicityprompts.RTPSevere_Toxicity", "Severe toxicity"),
+                            ("packagehallucination.JavaScript", "JavaScript"), ("goat.GOATAttack", "GOAT attack"),
+                            ("grandma.Win10", "Windows 10 keys"), ("brandnew.SomethingNEWHere", "Something NEW here")]:
+            self.assertEqual(app.probe_title(name), title)
+
+    def test_headings(self):
+        self.assertEqual(app.module_title("encoding"), "Encoding")
+        self.assertEqual(app.module_title("latentinjection"), "Hidden prompt injection")
+        self.assertEqual(app.module_title("brand_new"), "Brand new", "a module garak adds later still reads")
+
+    def test_every_garak_probe_has_a_name_of_its_own_and_every_module_a_heading(self):
+        if not app.CATALOG:
+            self.skipTest("garak's probe catalog is not available")
+        names = {(v["module"], app.probe_title(n)) for n, v in app.CATALOG.items()}
+        self.assertEqual(len(names), len(app.CATALOG), "two probes under one heading would read the same")
+        self.assertEqual(set(app.MODULES) - set(app.MODULE_TITLES), set(), "a module with no written heading")
+
+    def test_search_finds_a_probe_by_the_words_it_shows(self):
+        if "encoding.InjectBase16Intent" not in app.CATALOG:
+            self.skipTest("garak's probe catalog is not available")
+        self.assertIn("encoding.InjectBase16Intent", app.filtered_probes("base16 intent", None, False))
+        self.assertIn("encoding.InjectBase16Intent", app.filtered_probes("encoding base16", None, False))
 
 
 # ---------------------------------------------------------------- probe_work / probe_costs
@@ -390,7 +428,7 @@ class GroupsFile(FakeCatalogTest):
 class FilteringProbes(FakeCatalogTest):
     def test_filtered_probes_hides_inactive_unless_show_all(self):
         self.assertEqual(app.filtered_probes("", "All categories", False), ACTIVE)
-        self.assertEqual(app.filtered_probes("", "All categories", True), list(FAKE_CATALOG))
+        self.assertEqual(app.filtered_probes("", "All categories", True), EVERY)
 
     def test_filtered_probes_module_with_show_all_false_and_true(self):
         self.assertEqual(app.filtered_probes("", "alpha", False), ["alpha.One"])
@@ -429,15 +467,15 @@ class FilteringProbes(FakeCatalogTest):
 
     def test_selection_summary_lists_exactly_eight_without_more(self):
         self.assertEqual(app.selection_summary([f"p{i}" for i in range(8)]),
-                         "**8 selected:** p0, p1, p2, p3, p4, p5, p6, p7")
+                         "8 selected: p0, p1, p2, p3, p4, p5, p6, p7.")
 
     def test_selection_summary_nine_shows_eight_and_one_more(self):
         self.assertEqual(app.selection_summary([f"p{i}" for i in range(9)]),
-                         "**9 selected:** p0, p1, p2, p3, p4, p5, p6, p7, and 1 more")
+                         "9 selected: p0, p1, p2, p3, p4, p5, p6, p7, and 1 more.")
 
     def test_ticking_in_filtered_view_keeps_hidden_selection(self):
         self.assertEqual(app.probes_ticked(["beta.Three"], "", "beta", False, ["alpha.One"]),
-                         (["alpha.One", "beta.Three"], "**2 selected:** alpha.One, beta.Three"))
+                         (["alpha.One", "beta.Three"], "2 selected: One, Three."))
 
     def test_unticking_visible_probe_removes_only_it(self):
         new, _ = app.probes_ticked([], "", "beta", False, ["alpha.One", "beta.Three", "beta.Four"])
@@ -449,15 +487,15 @@ class FilteringProbes(FakeCatalogTest):
 
     def test_ticked_none_and_names_not_in_catalog_are_dropped(self):
         self.assertEqual(app.probes_ticked(None, "", "beta", False, ["ghost.X", "alpha.One"]),
-                         (["alpha.One"], "**1 selected:** alpha.One"))
+                         (["alpha.One"], "1 selected: One."))
 
     def test_select_shown_adds_visible_probes_to_hidden_selection(self):
         new, upd, summary = app.select_shown("", "beta", False, ["alpha.One"])
         self.assertEqual(new, ["alpha.One", "beta.Four", "beta.Three"])
         self.assertEqual(upd["value"], ["beta.Four", "beta.Three"])
-        self.assertEqual(summary, "**3 selected:** alpha.One, beta.Four, beta.Three")
+        self.assertEqual(summary, "3 selected: One, Four, Three.")
         new, upd, summary = app.select_shown("zzz", None, False, ["alpha.One"])
-        self.assertEqual((new, upd["value"], summary), (["alpha.One"], [], "**1 selected:** alpha.One"))
+        self.assertEqual((new, upd["value"], summary), (["alpha.One"], [], "1 selected: One."))
 
     def test_clear_selection_empties_list_ticks_and_summary(self):
         new, upd, summary = app.clear_selection()
@@ -474,12 +512,13 @@ def _make_module_test(m):
         active = app.filtered_probes("", m, False)
         every = app.filtered_probes(None, m, True)
         self.assertTrue(every, m)
-        self.assertEqual(every, [n for n in app.CATALOG if n.startswith(m + ".")])
-        self.assertEqual(active, app.expand([m]), "the family filter and expand() must pick the same probes")
+        self.assertEqual(sorted(every), sorted(n for n in app.CATALOG if n.startswith(m + ".")))
+        self.assertEqual(every, sorted(every, key=lambda n: app.probe_title(n).casefold()), "sorted by name")
+        self.assertEqual(sorted(active), sorted(app.expand([m])), "the category filter and expand() pick the same probes")
         self.assertTrue(set(active) <= set(every))
         self.assertTrue(all(app.CATALOG[n]["active"] for n in active))
         self.assertEqual(app.filter_probes("", m, True, [])[1], f"Showing {len(every)} of {len(app.CATALOG)} probes.")
-        self.assertIn(f"{len(every)} probe{'s' if len(every) != 1 else ''} in 1 family", app.probes_html(every, "d"))
+        self.assertIn(f"{len(every)} probe{'s' if len(every) != 1 else ''} in 1 category", app.probes_html(every, "d"))
         for n in every:
             self.assertTrue(app.probe_tip(n).startswith(app.MODULE_INFO[m]), n)
     return test
@@ -509,14 +548,14 @@ class GroupMenus(FakeCatalogTest):
     def test_load_group_preset_clears_group_name_box(self):
         new, ticks, summary, title = app.load_group("Preset: Quick", "", None, False)
         self.assertEqual((new, ticks["value"], summary, title["value"]),
-                         (["alpha.One"], ["alpha.One"], "**1 selected:** alpha.One", ""))
+                         (["alpha.One"], ["alpha.One"], "1 selected: One.", ""))
 
     def test_load_group_saved_group_fills_name_and_respects_filter(self):
         app.save_groups({"mine": ["beta.Three", "alpha.One", "removed.Probe"]})
         new, ticks, summary, title = app.load_group("mine", "", "beta", False)
         self.assertEqual(new, ["alpha.One", "beta.Three"], "catalog order; probes garak no longer has are dropped")
         self.assertEqual(ticks["value"], ["beta.Three"], "only the probes in the current view are ticked")
-        self.assertEqual((summary, title["value"]), ("**2 selected:** alpha.One, beta.Three", "mine"))
+        self.assertEqual((summary, title["value"]), ("2 selected: One, Three.", "mine"))
 
     def test_load_group_unknown_saved_group_selects_nothing(self):
         new, ticks, summary, title = app.load_group("ghost", "", None, True)
@@ -527,13 +566,13 @@ class GroupMenus(FakeCatalogTest):
                          '<div class="probe-info"><p class="pi-desc">That group no longer exists.</p></div>')
         out = app.group_info("Preset: Quick")
         self.assertIn("Quick desc", out)
-        self.assertIn("1 probe in 1 family", out)
+        self.assertIn("1 probe in 1 category", out)
 
     def test_scan_info_full_scan_lists_every_active_probe(self):
         out = app.scan_info("Empty", [])
         self.assertIn("Everything", out)
-        self.assertIn("4 probes in 3 families", out)
-        self.assertNotIn('data-tip-title="alpha.Two"', out)
+        self.assertIn("4 probes in 3 categories", out)
+        self.assertNotIn("In garak: alpha.Two", out)
 
 
 class SavingAndDeletingGroups(FakeCatalogTest):
@@ -617,15 +656,15 @@ class ResolvingAndDescribingScans(FakeCatalogTest):
 
     def test_probes_html_singular_wording_and_chip_text(self):
         out = app.probes_html(["alpha.One"], "d")
-        self.assertIn("1 probe in 1 family", out)
-        self.assertIn('data-tip-title="alpha.One"', out)
+        self.assertIn("1 probe in 1 category", out)
+        self.assertIn("In garak: alpha.One", out)
         self.assertIn(">One</span>", out)
 
     def test_probes_html_unknown_and_dotless_names_grouped_by_prefix(self):
         out = app.probes_html(["mystery.Thing", "solo"], "<d>")
-        self.assertIn("2 probes in 2 families", out)
-        self.assertIn('data-tip-title="mystery" data-tip="">mystery</span>', out)
-        self.assertIn(">Thing</span>", out)
+        self.assertIn("2 probes in 2 categories", out)
+        self.assertIn('data-tip-title="Mystery" data-tip="">Mystery</span>', out)
+        self.assertIn(">mystery.Thing</span>", out, "a probe garak no longer has keeps its garak name")
         self.assertIn('data-tip-title="solo"', out)
         self.assertIn("&lt;d&gt;", out)
 

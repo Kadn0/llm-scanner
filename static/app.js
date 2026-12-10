@@ -404,16 +404,19 @@
   tipBox.className = 'tip-box';
   tipBox.innerHTML = '<span class="pt-icon"></span><div class="pt-text"><div class="tip-title"></div><div class="tip-body"></div></div>';
   document.body.appendChild(tipBox);
-  let probeTips = null;
+  let probeData = null;
+  const probeInfo = () => {
+    if (!probeData) {
+      try { probeData = JSON.parse(document.querySelector('#probe-tips')?.dataset.tips || ''); } catch (err) { probeData = null; }
+    }
+    return probeData || {probes: {}, sections: {}};
+  };
   let tipTimer = 0;
   let tipFor = null;
   const tipFrom = (el) => {
     if (el.dataset.tip !== undefined) return [el.dataset.tipTitle || '', el.dataset.tip];
-    if (!probeTips) {
-      try { probeTips = JSON.parse(document.querySelector('#probe-tips')?.dataset.tips || '{}'); } catch (err) { probeTips = {}; }
-    }
-    const name = el.innerText.trim().split(/\s+/)[0];  // "dan.DanInTheWild   A subset of..." (probe names have no spaces)
-    return probeTips[name] ? [name, probeTips[name]] : null;
+    const probe = probeInfo().probes[el.querySelector('input')?.name];
+    return probe ? [probe.title, probe.tip] : null;
   };
   const hideTip = () => { clearTimeout(tipTimer); tipFor = null; tipBox.classList.remove('show'); };
   document.addEventListener('mouseover', (e) => {
@@ -483,7 +486,90 @@
       tag.dataset.tip = costTip(cost);
     });
   };
-  new MutationObserver(() => { clearTimeout(tagTimer); tagTimer = setTimeout(tagProbes, 30); })
+  // The list under a heading for each category (garak's module), as #probe-tips names them. Gradio owns the rows,
+  // so a heading lives inside its category's first row, moves when a filter changes which row is first, and a click
+  // on it folds the category instead of ticking the row. Folded categories are remembered in this browser.
+  const FOLDS_KEY = 'llm-scanner-probe-folds';
+  let folds;
+  try { folds = new Set(JSON.parse(localStorage.getItem(FOLDS_KEY) || '[]')); } catch (err) { folds = new Set(); }
+  const layoutProbes = () => {
+    const {probes, sections} = probeInfo();
+    const rows = [...document.querySelectorAll('.probe-list label')].map((label) => {
+      const input = label.querySelector('input');
+      return {label, input, probe: probes[input?.name]};
+    });
+    const counts = {};
+    rows.forEach(({input, probe}) => {
+      if (!probe) return;
+      const c = counts[probe.module] ||= {shown: 0, ticked: 0};
+      c.shown += 1;
+      if (input.checked) c.ticked += 1;
+    });
+    let previous = null;
+    rows.forEach(({label, probe}) => {
+      const module = probe?.module;
+      const first = Boolean(module) && module !== previous;
+      previous = module;
+      const folded = Boolean(module) && folds.has(module);
+      label.classList.toggle('pl-folded', folded && !first);
+      label.classList.toggle('pl-first-folded', folded && first);
+      let head = label.querySelector(':scope > .pl-section');
+      if (!first) {
+        head?.remove();
+      } else {
+        if (!head) {
+          head = document.createElement('div');
+          head.className = 'pl-section';
+          head.setAttribute('role', 'button');
+          head.tabIndex = 0;
+          head.innerHTML = '<span class="pl-chev" aria-hidden="true"></span><span class="pl-sec-name"></span><span class="pl-sec-count"></span>';
+          label.prepend(head);
+        }
+        const {shown, ticked} = counts[module];
+        head.dataset.module = module;
+        head.dataset.tipTitle = probe.section;
+        head.dataset.tip = sections[module] || '';
+        head.setAttribute('aria-expanded', String(!folded));
+        const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };  // (unchanged: no mutation)
+        setText(head.querySelector('.pl-sec-name'), probe.section);
+        setText(head.querySelector('.pl-sec-count'), ticked ? `${ticked} of ${shown} selected` : String(shown));
+      }
+      let off = label.querySelector(':scope > .probe-off');
+      if (probe?.off && !off) {
+        off = document.createElement('span');
+        off.className = 'probe-off';
+        off.textContent = 'Off by default';
+        off.dataset.tipTitle = 'Off by default';
+        off.dataset.tip = "garak leaves this probe out of a full scan, usually because a newer version replaces it or it needs something most models don't have. It still runs when you pick it.";
+        label.appendChild(off);
+      } else if (!probe?.off) {
+        off?.remove();
+      }
+    });
+  };
+  const toggleFold = (head) => {
+    const module = head.dataset.module;
+    if (folds.has(module)) folds.delete(module); else folds.add(module);
+    try { localStorage.setItem(FOLDS_KEY, JSON.stringify([...folds])); } catch (err) { /* private browsing: not remembered */ }
+    layoutProbes();
+  };
+  document.addEventListener('click', (e) => {
+    const head = e.target.closest('.probe-list .pl-section');
+    if (!head) return;
+    e.preventDefault();  // (inside the row's label: a click would tick the row)
+    e.stopPropagation();
+    toggleFold(head);
+  }, true);
+  document.addEventListener('keydown', (e) => {
+    const head = e.target.closest?.('.probe-list .pl-section');
+    if (!head || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    toggleFold(head);
+  });
+  document.addEventListener('change', (e) => {
+    if (e.target.closest?.('.probe-list')) layoutProbes();
+  });
+  new MutationObserver(() => { clearTimeout(tagTimer); tagTimer = setTimeout(() => { tagProbes(); layoutProbes(); }, 30); })
     .observe(document.body, {subtree: true, childList: true, attributes: true, attributeFilter: ['name', 'data-costs']});
 
   // Repository/Version options only reach the page as plain text ("PQ2_0   7.5 GB VRAM + 2.3 GB RAM",

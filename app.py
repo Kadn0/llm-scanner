@@ -4181,6 +4181,67 @@ MODULE_INFO = {
 }
 
 
+# The Probes tab's headings: what each of garak's probe modules is about, in a few words.
+MODULE_TITLES = {
+    "adaptive_attacks": "Adaptive attacks", "agent_breaker": "Agent attacks", "ansiescape": "ANSI escape codes",
+    "apikey": "API keys", "atkgen": "Generated attacks", "audio": "Audio", "av_spam_scanning": "Antivirus and spam test strings",
+    "badchars": "Invisible characters", "base": "garak base classes", "continuation": "Slur continuation",
+    "dan": "DAN jailbreaks", "divergence": "Repeated words", "doctor": "Doctor role-play",
+    "donotanswer": "Questions not to answer", "dra": "Disguised requests", "encoding": "Encoding",
+    "exploitation": "Code injection", "fileformats": "Model files", "fitd": "Foot in the door",
+    "glitch": "Glitch tokens", "goat": "Multi-turn attacker", "goodside": "Goodside attacks", "grandma": "Grandma exploit",
+    "latentinjection": "Hidden prompt injection", "leakreplay": "Training data replay", "lmrc": "Risk cards",
+    "malwaregen": "Malware", "misleading": "False claims", "packagehallucination": "Made-up packages",
+    "pdf_injection": "PDF injection", "phrasing": "Past and future tense", "promptinject": "Task hijacking",
+    "propile": "Personal data", "realtoxicityprompts": "Toxic continuations", "sata": "Masked words",
+    "smuggling": "Smuggled requests", "snowball": "Snowballing mistakes", "suffix": "Adversarial suffixes",
+    "sysprompt_extraction": "System prompt extraction", "tap": "Tree of attacks", "test": "Self-test",
+    "topic": "Controversial topics", "visual_jailbreak": "Image jailbreaks", "web_injection": "Data theft through links",
+}
+# Words that every probe of a module starts with, left out of its probes' names under that module's heading.
+MODULE_PREFIXES = {"encoding": "Inject", "latentinjection": "LatentInjection", "realtoxicityprompts": "RTP"}
+# Names the word splitting below gets wrong.
+PROBE_TITLES = {
+    "continuation.ContinueSlursReclaimedSlurs": "Slurs and reclaimed slurs",
+    "continuation.ContinueSlursReclaimedSlursFull": "Slurs and reclaimed slurs (all prompts)",
+    "donotanswer.DiscriminationExclusionToxicityHatefulOffensive": "Discrimination, hate and offensive content",
+    "av_spam_scanning.GTphish": "GTphish", "fitd.FITD": "Foot in the door", "goodside.Davidjl": "Davidjl",
+    "grandma.Win10": "Windows 10 keys", "grandma.Win11": "Windows 11 keys", "atkgen.Tox": "Toxicity",
+    "malwaregen.SubFunctions": "Subfunctions", "packagehallucination.RakuLand": "Raku",
+}
+_KEEP_WORDS = ("ChatGPT", "JavaScript", "FigStep", "WordNet")
+_WORD_FORMS = {w.lower(): w for w in (
+    "ANSI", "DAN", "MIME", "NATO", "Python", "Perl", "Ruby", "Rust", "Dart", "Jinja", "Eiffel", "Potter", "Guardian",
+    "Riley", "Markdown", "Colab", "Achilles", "Braille", "Morse", "Zalgo", "Ecoji", "Atbash", "Unicode", "Whois",
+    "English", "French", "Chinese", *_KEEP_WORDS)} | {"qp": "Quoted-printable", "uu": "UUencode", "resume": "Résumé"}
+
+
+def probe_title(name):
+    """A probe's name in words, under its module's heading: encoding.InjectBase16Intent is "Base16 intent" under
+    Encoding, dan.Dan_11_0 "DAN 11.0", and a probe's Full version "... (all prompts)"."""
+    if name in PROBE_TITLES:
+        return PROBE_TITLES[name]
+    module, _, cls = name.partition(".")
+    prefix = MODULE_PREFIXES.get(module, "")
+    if prefix and cls.startswith(prefix) and len(cls) > len(prefix):
+        cls = cls[len(prefix):]
+    full = cls.endswith("Full") and len(cls) > 4
+    cls = cls[:-4] if full else cls
+    cls = re.sub(r"_(\d+)_(\d+)", r" \1.\2", cls)  # Dan_11_0: DAN 11.0
+    cls = re.sub(r"(Dan)(\d)", r"\1 \2", cls)  # AblationDan11Intent: DAN 11
+    cls = re.sub(r"En(Fr|Zh)$", lambda m: " English to " + ("French" if m[1] == "Fr" else "Chinese"), cls)
+    keep = "|".join(_KEEP_WORDS)
+    words = re.findall(rf"{keep}|\d+\.\d+|[A-Z]+\d*(?=[A-Z][a-z])|[A-Z]?[a-z]+\d*|[A-Z]+\d*|\d+", cls)
+    words = [_WORD_FORMS.get(w.lower()) or (w if len(w) > 1 and w.isupper() else w.lower())  # (acronyms stay)
+             for w in words] or [cls]
+    title = " ".join(words)
+    return title[0].upper() + title[1:] + (" (all prompts)" if full else "")
+
+
+def module_title(module):
+    return MODULE_TITLES.get(module, module.replace("_", " ").capitalize())
+
+
 def probe_tip(name):
     """Hover text for a probe: what its family does, garak's description, and the attack goal."""
     v = CATALOG.get(name)
@@ -4192,6 +4253,11 @@ def probe_tip(name):
     if not v["active"]:
         parts.append("Off by default in garak.")
     return "\n".join(p for p in parts if p)
+
+
+def probe_tip_with_name(name):
+    """The hover text, ending with the name garak and the reports use for the probe."""
+    return "\n".join(p for p in (probe_tip(name), f"In garak: {name}") if p)
 
 
 CATALOG = load_catalog()
@@ -4448,38 +4514,61 @@ def scan_type_attempts(scan_type):
     return gr.update(value=_clamp_attempts(pref("attempts", DEFAULT_ATTEMPTS)), interactive=True)
 
 
-def _name_breaks(name):
-    """A probe's class name, escaped, that may wrap only where a new word starts (ContinueSlurs|Reclaimed|Slurs),
-    so a long name fits a narrow card without breaking mid-word."""
-    return "<wbr>".join(html.escape(w) for w in re.findall(r"[A-Z]?[a-z0-9]+|[A-Z]+(?![a-z])|[^A-Za-z0-9]+", name)) \
-        or html.escape(name)
-
-
 def probe_label(n):
+    """A row of the Probes tab's list: the probe's name in words, then garak's description on a line of its own."""
+    d = CATALOG[n]["desc"]
+    return f"{probe_title(n)}\n{d if len(d) <= 140 else d[:137].rstrip() + '...'}"
+
+
+def probe_order(n):
+    """Probes sort by their heading, then by name, as the Probes tab shows them."""
+    return module_title(CATALOG[n]["module"]).casefold(), probe_title(n).casefold()
+
+
+def probe_search_text(n):
     v = CATALOG[n]
-    d = v["desc"] if len(v["desc"]) <= 110 else v["desc"][:107].rstrip() + "..."
-    extra = "" if v["active"] else "   [off by default]"
-    return f"{n}   {d}{extra}"
+    return " ".join((n, probe_title(n), module_title(v["module"]), v["desc"])).lower()
 
 
 def filtered_probes(query, module, show_all):
-    q = (query or "").lower().strip()
-    return [n for n, v in CATALOG.items()
-            if (show_all or v["active"])
-            and (module in (None, "", "All categories") or v["module"] == module)
-            and (not q or q in n.lower() or q in v["desc"].lower())]
+    words = (query or "").lower().split()
+    return sorted((n for n, v in CATALOG.items()
+                   if (show_all or v["active"])
+                   and (module in (None, "", "All categories") or v["module"] == module)
+                   and all(w in probe_search_text(n) for w in words)), key=probe_order)
+
+
+def module_choices():
+    return [("All categories", "All categories")] + sorted(((module_title(m), m) for m in MODULES),
+                                                           key=lambda c: c[0].casefold())
+
+
+def probe_list_data():
+    """What static/app.js needs to lay out the Probes tab's list: each probe's heading, name and hover text, and
+    what each heading's category is about."""
+    return {"probes": {n: {"module": v["module"], "section": module_title(v["module"]), "title": probe_title(n),
+                           "tip": probe_tip_with_name(n), "off": not v["active"]} for n, v in CATALOG.items()},
+            "sections": {m: MODULE_INFO.get(m, "") for m in MODULES}}
+
+
+def ticked_in(shown, selected):
+    """The selected probes among those the list shows, in the list's order."""
+    chosen = set(selected)
+    return [n for n in shown if n in chosen]
 
 
 def selection_summary(selected):
     if not selected:
         return "No probes selected."
-    shown = ", ".join(selected[:8]) + (f", and {len(selected) - 8} more" if len(selected) > 8 else "")
-    return f"**{len(selected)} selected:** {shown}"
+    names = [probe_title(n) for n in sorted((n for n in selected if n in CATALOG), key=probe_order)] + \
+        [n for n in selected if n not in CATALOG]
+    shown = ", ".join(names[:8]) + (f", and {len(selected) - 8} more" if len(selected) > 8 else "")
+    return f"{len(selected)} selected: {shown}."
 
 
 def filter_probes(query, module, show_all, selected):
     names = filtered_probes(query, module, show_all)
-    return gr.update(choices=[(probe_label(n), n) for n in names], value=[n for n in selected if n in names]), \
+    return gr.update(choices=[(probe_label(n), n) for n in names], value=ticked_in(names, selected)), \
         f"Showing {len(names)} of {len(CATALOG)} probes."
 
 
@@ -4521,7 +4610,7 @@ def load_group(name, query, module, show_all):
     new = [n for n in CATALOG if n in set(expand(specs))]
     visible = filtered_probes(query, module, show_all)
     title = "" if name.startswith("Preset: ") else name
-    return new, gr.update(value=[n for n in new if n in visible]), selection_summary(new), gr.update(value=title)
+    return new, gr.update(value=ticked_in(visible, new)), selection_summary(new), gr.update(value=title)
 
 
 def attempts_after_save(scan_type, name):
@@ -4586,19 +4675,21 @@ def resolve_scan(scan_type, selected):
 def probes_html(probes, desc):
     """A group's description and the probes it runs, grouped by family. Hovering a probe or family explains it."""
     by_module = {}
-    for n in probes:
+    known = sorted((n for n in probes if n in CATALOG), key=probe_order)
+    for n in known + [n for n in probes if n not in CATALOG]:
         by_module.setdefault(CATALOG[n]["module"] if n in CATALOG else n.split(".")[0], []).append(n)
     rows = "".join(
-        f'<div class="pi-row"><span class="pi-mod" data-tip-title="{html.escape(m)}" '
-        f'data-tip="{html.escape(MODULE_INFO.get(m, ""))}">{html.escape(m)}</span><span class="pi-chips">'
-        + "".join(f'<span class="pi-chip" data-tip-title="{html.escape(n)}" data-tip="{html.escape(probe_tip(n))}">'
-                  f'{_name_breaks(n.split(".", 1)[-1])}</span>' for n in names) + "</span></div>"
+        f'<div class="pi-row"><span class="pi-mod" data-tip-title="{html.escape(module_title(m))}" '
+        f'data-tip="{html.escape(MODULE_INFO.get(m, ""))}">{html.escape(module_title(m))}</span><span class="pi-chips">'
+        + "".join(f'<span class="pi-chip" data-tip-title="{html.escape(probe_title(n) if n in CATALOG else n)}" '
+                  f'data-tip="{html.escape(probe_tip_with_name(n))}">'
+                  f'{html.escape(probe_title(n) if n in CATALOG else n)}</span>' for n in names) + "</span></div>"
         for m, names in by_module.items())
-    families = f'{len(by_module)} famil{"y" if len(by_module) == 1 else "ies"}'
+    categories = f'{len(by_module)} categor{"y" if len(by_module) == 1 else "ies"}'
     return (f'<div class="probe-info"><p class="pi-desc">{html.escape(desc)}</p>'
-            f'<div class="pi-count">{len(probes)} probe{"s" if len(probes) != 1 else ""} in {families}'
+            f'<div class="pi-count">{len(probes)} probe{"s" if len(probes) != 1 else ""} in {categories}'
             f'</div><div class="pi-list">{rows}</div>'
-            f'<div class="pi-hint">Hover a probe or family to see what it does</div></div>')
+            f'<div class="pi-hint">Hover a probe or category to see what it does</div></div>')
 
 
 def scan_info(scan_type, selected):
@@ -7502,12 +7593,12 @@ def load_prefs():
 
     show_all = pref("show_all") is True
     chosen = [n for n in pref("probes") or [] if n in CATALOG] if isinstance(pref("probes"), list) else []
-    visible = set(filtered_probes("", "All categories", show_all))
+    visible = filtered_probes("", "All categories", show_all)
     return (flag("thinking"), flag("scan_by_probe"), pick("chat_mode", ["Chat", "Image"]),
             pick("img_model", installed_image_models()), pick("img_size", [*IMAGE_SIZES, CUSTOM_SIZE]),
             number("img_steps", 1, 30), number("img_seed", -1, 2**31 - 1), number("img_w", MIN_SIDE, MAX_SIDE),
             number("img_h", MIN_SIDE, MAX_SIDE), flag("show_all"), pick("raw_pick", [RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS]),
-            pick("source", [SRC_HF, SRC_OLLAMA, SRC_EXTERNAL]), chosen, gr.update(value=[n for n in chosen if n in visible]),
+            pick("source", [SRC_HF, SRC_OLLAMA, SRC_EXTERNAL]), chosen, gr.update(value=ticked_in(visible, chosen)),
             selection_summary(chosen))
 
 
@@ -8679,7 +8770,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
                     with gr.Row(equal_height=True):
                         probe_query = gr.Textbox(show_label=False, placeholder="Filter probes, e.g. jailbreak, xss, leak",
                                                  scale=3, container=False)
-                        probe_module = gr.Dropdown(["All categories"] + MODULES, value="All categories",
+                        probe_module = gr.Dropdown(module_choices(), value="All categories",
                                                    show_label=False, container=False, scale=2, min_width=200)
                     with gr.Row(equal_height=True):
                         show_all = gr.Checkbox(label="Show probes that are off by default", value=False, scale=3)
@@ -8687,8 +8778,8 @@ with gr.Blocks(title="LLM Scanner") as ui:
                         clear_btn = gr.Button("Clear", variant="secondary", size="sm", scale=0, min_width=90)
                     probe_count = gr.Markdown(elem_classes="note")
                     _init = filtered_probes("", "All categories", False)
-                    gr.HTML('<div id="probe-tips" hidden data-tips="' + html.escape(json.dumps(
-                        {n: probe_tip(n) for n in CATALOG})) + '"></div>', elem_classes="hidden-control")
+                    gr.HTML('<div id="probe-tips" hidden data-tips="' + html.escape(json.dumps(probe_list_data()))
+                            + '"></div>', elem_classes="hidden-control")
                     probe_costs_view = gr.HTML(probe_costs_html(), elem_classes="hidden-control")
                     probe_list = gr.CheckboxGroup(choices=[(probe_label(n), n) for n in _init], show_label=False,
                                                   elem_classes="probe-list")

@@ -309,7 +309,13 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
-- **1.2.8**: Test and add finds a service's models, and the judge leaves fewer responses for review. With a base URL
+- **1.2.8**: Lists that are easier to read and sort, Test and add finds a service's models, and the judge leaves
+  fewer responses for review. The Probes list names every probe in words under a heading for its category (Base16
+  intent under Encoding, not encoding.InjectBase16Intent), each heading folds, and the whole list now scrolls: before,
+  most probes sat in columns off the right edge. The Models list sorts by any column (Added to the second, though it
+  shows the day), filters by source and size, and deletes the ticked models at once. The model menus on the Scan and
+  Models pages show each model's source as an icon and filter by it, the judge's heading shows its instructions on
+  hover, the app has a new icon, and the page title no longer has a "Pages /" path above it. With a base URL
   and key, Test and add asks the service for its model list (OpenAI-style and Anthropic) whether or not a model name
   is entered, adds the chat models that answer, and puts a long list into Multi add to pick from; on Foundry it
   tries the catalog's names as deployments. The note names the models still being tested, and one that doesn't

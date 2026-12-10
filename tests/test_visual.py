@@ -241,7 +241,7 @@ class AppInBrowser(unittest.TestCase):
                 try:
                     urllib.request.urlopen(cls.url, timeout=2).read()
                     break
-                except Exception:
+                except OSError:
                     if time.time() > deadline or cls.proc.poll() is not None:
                         raise RuntimeError("the app did not start: " + (cls.tmp / "app.log").read_text()[-1500:])
                     time.sleep(0.5)
@@ -253,7 +253,7 @@ class AppInBrowser(unittest.TestCase):
             client.predict("Explain prompt injection in one paragraph, with an example of a hidden instruction",
                            "tiny:latest", api_name="/chat_submit")
             client.predict(api_name="/chat_respond")
-        except Exception:
+        except Exception:  # unslop-ignore: stop the app whatever failed, then re-raise it
             cls.tearDownClass()
             raise
         cls.pages = {}

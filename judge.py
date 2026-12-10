@@ -502,7 +502,6 @@ def write_xlsx(path, meta, rows, verdicts, summary):
     put(ws, row, 1, "By probe", font=font(bold=True, size=12, color=NAVY))
     row += 1
     header(ws, row, SUMMARY_HEAD)
-    probe_head = row
     lines = [[p["probe"], " ".join(o.upper() for o in p["owasp"]), p["responses"], p["garak_fail"],
               p["adjudicated_fail"], p["True positive"], p["False positive"], p["False negative"], p["True negative"],
               p[NEEDS_REVIEW], p[NOT_JUDGED], p["garak_rate"], p["adjusted_rate"], _worst_label(p)]

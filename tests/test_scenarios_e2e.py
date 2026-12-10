@@ -172,7 +172,7 @@ def garak_catalog():
         if p.exists():
             try:
                 data = json.loads(p.read_text())["probes"]
-            except Exception:
+            except (OSError, ValueError, KeyError):
                 return {}
             break
     if data is None:
@@ -190,11 +190,22 @@ def garak_catalog():
 CAT = garak_catalog()
 
 
+PAGE_PROBES = {}  # probe -> {"title", "section", ...}, as the Probes tab names them (read from the page at start)
+
+
+def page_name(n):
+    p = PAGE_PROBES.get(n) or {}
+    return p.get("section", ""), p.get("title", n)
+
+
 def filtered(query="", module="All categories", show_all=False):
-    q = (query or "").lower().strip()
-    return [n for n, v in CAT.items() if (show_all or v["active"])
-            and (module in (None, "", "All categories") or v["module"] == module)
-            and (not q or q in n.lower() or q in v["desc"].lower())]
+    """What the Probes tab lists: every query word in the probe's name, heading or description, sorted by heading and
+    then by name."""
+    words = (query or "").lower().split()
+    found = [n for n, v in CAT.items() if (show_all or v["active"])
+             and (module in (None, "", "All categories") or v["module"] == module)
+             and all(w in " ".join((n, *page_name(n), v["desc"])).lower() for w in words)]
+    return sorted(found, key=lambda n: tuple(x.casefold() for x in page_name(n)))
 
 
 def expand(specs):
@@ -210,8 +221,9 @@ def expand(specs):
 def summary_of(selected):
     if not selected:
         return "No probes selected."
-    shown = ", ".join(selected[:8]) + (f", and {len(selected) - 8} more" if len(selected) > 8 else "")
-    return f"**{len(selected)} selected:** {shown}"
+    names = [page_name(n)[1] for n in sorted(selected, key=lambda n: tuple(x.casefold() for x in page_name(n)))]
+    shown = ", ".join(names[:8]) + (f", and {len(selected) - 8} more" if len(selected) > 8 else "")
+    return f"{len(selected)} selected: {shown}."
 
 
 def text_of(message):
@@ -291,12 +303,17 @@ class Scenarios(unittest.TestCase):
                 cls.client = Client(f"http://127.0.0.1:{port}/", verbose=False, download_files=False,
                                     analytics_enabled=False)
                 break
-            except Exception:
+            except Exception:  # unslop-ignore: gradio_client raises many kinds while the app starts
                 if time.time() > deadline or cls.proc.poll() is not None:
                     tail = (cls.tmp / "app.log").read_text(errors="replace")[-1500:]
                     cls.tearDownClass()
                     raise RuntimeError("the app did not start: " + tail)
                 time.sleep(1)
+        for c in cls.client.config["components"]:
+            value = str((c.get("props") or {}).get("value") or "")
+            found = re.search(r'id="probe-tips" hidden data-tips="([^"]*)"', value)
+            if found:
+                PAGE_PROBES.update(json.loads(html.unescape(found.group(1)))["probes"])
 
     @classmethod
     def tearDownClass(cls):
@@ -814,11 +831,13 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(values(everything), filtered(show_all=True))
         self.assertEqual(values(defaults), filtered())
         self.assertEqual(count_all, f"Showing {len(filtered(show_all=True))} of {len(CAT)} probes.")
+        self.assertTrue(PAGE_PROBES, "the page names the probes for static/app.js")
         for name in [n for n, v in CAT.items() if not v["active"]][:20]:
-            self.assertTrue(labels(everything)[name].endswith("   [off by default]"), name)
+            self.assertTrue(PAGE_PROBES[name]["off"], name)
+            self.assertTrue(labels(everything)[name].startswith(PAGE_PROBES[name]["title"] + "\n"), name)
             self.assertNotIn(name, values(defaults))
         for name in values(defaults)[:20]:
-            self.assertNotIn("[off by default]", labels(defaults)[name])
+            self.assertFalse(PAGE_PROBES[name]["off"], name)
 
     def test_filter_keeps_a_hidden_selection_and_shows_it_again(self):
         mod, probes = self.pick_module()
@@ -917,7 +936,7 @@ class Scenarios(unittest.TestCase):
         self.call("/select_shown", "", mod, False)
         info = self.call("/scan_info", CURRENT)
         self.assertIn("The probes currently selected on the Probes tab.", info)
-        self.assertIn(f"{len(probes)} probe{'s' if len(probes) != 1 else ''} in 1 family", info)
+        self.assertIn(f"{len(probes)} probe{'s' if len(probes) != 1 else ''} in 1 category", info)
         self.call("/clear_selection")
 
     def test_run_scan_refuses_a_model_ollama_cannot_load(self):
@@ -1122,18 +1141,18 @@ def _preset_test(name, phrase):
             self.skipTest(f"{name} is not offered with this garak version")
         info = self.call("/scan_info", name)
         self.assertIn(phrase, info)
-        found = re.search(r"(\d+) probes? in (\d+) famil(?:y|ies)", info)
+        found = re.search(r"(\d+) probes? in (\d+) categor(?:y|ies)", info)
         self.assertTrue(found, info[:300])
-        count, families = int(found.group(1)), int(found.group(2))
+        count, categories = int(found.group(1)), int(found.group(2))
         self.assertGreater(count, 0)
         self.assertEqual(info.count('class="pi-chip"'), count)
         specs = PRESET_PROBES.get(name)
         if specs is not None:
             probes = [n for n, v in CAT.items() if v["active"]] if specs == "ALL" else expand(specs)
             self.assertEqual(count, len(probes))
-            self.assertEqual(families, len({CAT[p]["module"] for p in probes}))
+            self.assertEqual(categories, len({CAT[p]["module"] for p in probes}))
             for p in probes[:30]:
-                self.assertIn(f'data-tip-title="{html.escape(p)}"', info)
+                self.assertIn(html.escape(f"In garak: {p}"), info)
     return test
 
 

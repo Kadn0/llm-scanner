@@ -95,6 +95,15 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   and the app expect one flat folder), and only what its `.links.json` lists is ever removed. The list's top row is Select all
   (app.js, driving the hidden `rep_all`), and an open probe-by-probe run lists its probes under its row, from the
   hidden `rep_batch` block's data (`batch_overview`); a probe's row sends the report name through `rep_view_label`.
+- Lists follow ServiceNow, the user's reference. The Models list's headings sort (natural order, reversed, off) by the
+  hidden `.mt-meta` data of each row, through CSS `order` (never by moving rows Gradio owns); Filter picks sources and
+  a size band, shown as removable conditions above the list; ticked rows go in one Delete selected (`delete_models`).
+  The Probes list names probes in words (`probe_title`: rules, and `PROBE_TITLES` where they read wrong; a test keeps
+  every name unique) under a heading per garak module (`MODULE_TITLES`: a new module needs one, a test says so).
+  app.js puts each heading inside its category's first row, and a click on it folds the category instead of ticking.
+  garak's own names stay in the hover text, reports and saved groups. Both lists remember their state in the browser.
+- The Scan and chat model menus show each model's source as an icon and filter by it. The browser tells sources apart
+  by name (`hf.co/` is Hugging Face, a colon Ollama, anything else Foundry), so an added model's name never has a colon.
 - The judge never gives up on a busy or rate-limited service: `JudgeGate` holds every worker for Retry-After or a
   used-up window's reset (`rate_limit_wait`), drops one worker per 429 and adds one back after `JUDGE_RAMP` answers.
   Only Stop, a refused key or a missing model end a run.
@@ -112,6 +121,8 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
 
 - `static/style.css` is read once at startup: restart the app after editing it.
 - Gradio silently drops `@container` rules and `container-type` from custom CSS; use flex-wrap instead.
+- A CheckboxGroup's `.wrap` is `flex-wrap:wrap`: laid out as a column with a max height it needs `flex-wrap:nowrap`,
+  or the rows past that height move into columns off the right edge.
 - Gradio keeps top-level custom CSS rules as written, but inside `@media` only a copy prefixed with
   `.gradio-container ... .contain`: there, style only elements inside `.contain` (not `body` or `.gradio-container`)
   and take light/dark colors from variables.

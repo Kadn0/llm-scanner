@@ -189,7 +189,7 @@ class AppPages(unittest.TestCase):
             try:
                 cls.client = Client(f"http://127.0.0.1:{port}/", verbose=False)
                 break
-            except Exception:
+            except Exception:  # unslop-ignore: gradio_client raises many kinds while the app starts
                 if time.time() > deadline or cls.proc.poll() is not None:
                     cls.tearDownClass()
                     raise RuntimeError("the app did not start: " + (cls.tmp / "app.log").read_text()[-1500:])
