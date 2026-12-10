@@ -342,6 +342,10 @@ It lists what will be deleted and asks before doing anything.
   Scans of Foundry and other services send up to four requests at once instead of one, so they finish several times
   sooner. A rate limit (429) holds every request back for the service's Retry-After and lets one fewer go at once,
   coming back up after answers in a row, as the judge does. Local Ollama models still get one request at a time.
+  Then scan on the Scan page picks more models to scan after the first, one after another with the same scan type
+  and settings, each with its own report; a model that can't be reached when its turn comes is skipped and the log
+  says why. Judge each report when its scan finishes has the judge review each report as soon as its scan ends,
+  one after another, while the next model is scanned. How it works beside them explains both.
 - **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
   list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
   the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named

@@ -2244,9 +2244,8 @@ class ScanResume(TempDataTest):
         self.assertFalse(app.SCAN_JOB.exists())
 
 
-class ProbeByProbe(TempDataTest):
-    """Probe by probe: each probe of the scan type runs as a scan of its own with its own report, and the run is one
-    report on the Reports tab: a summary and judge review of every probe, with a page for each."""
+class FakeGarakScan(TempDataTest):
+    """Scans run by a stand-in for garak (for the probe-by-probe tests below; no tests of its own)."""
     # A stand-in for garak: lists its one probe, writes a report for it next to its saved answers, and exits.
     GARAK = ("import json, os, sys, time\n"
              "from pathlib import Path\n"
@@ -2288,6 +2287,13 @@ class ProbeByProbe(TempDataTest):
 
     def probes(self):
         return [c[c.index("--spec") + 1] for c in self.cmds]
+
+    BASE = {"model": "m", "scan_type": "Quick check", "generations": 1, "timeout": 60, "thinking": False}
+
+
+class ProbeByProbe(FakeGarakScan):
+    """Probe by probe: each probe of the scan type runs as a scan of its own with its own report, and the run is one
+    report on the Reports tab: a summary and judge review of every probe, with a page for each."""
 
     def test_the_pinned_progress_counts_up_through_the_run(self):
         self.fake_garak("time.sleep(1.2)")
@@ -2458,8 +2464,6 @@ class ProbeByProbe(TempDataTest):
         app._save_batch(batch)
         return batch
 
-    BASE = {"model": "m", "scan_type": "Quick check", "generations": 1, "timeout": 60, "thinking": False}
-
     def test_an_auto_skipped_last_probe_never_relaunches_garak_without_probes(self):
         self.fake_garak()
         batch = self.group()
@@ -2551,9 +2555,136 @@ class ProbeByProbe(TempDataTest):
     def test_start_scan_always_runs_probe_by_probe(self):
         with mock.patch.object(app, "run_scan", return_value=iter(["one"])) as one, \
                 mock.patch.object(app, "run_batch_scan", return_value=iter(["each"])) as each:
-            self.assertEqual(list(app.start_scan("m", "Quick check", [], 1, 60, False)), ["each"])
+            self.assertEqual(list(app.start_scan("m", "Quick check", [], 1, 60, False, ["m2"], True)), ["each"])
         one.assert_not_called()
-        each.assert_called_once_with("m", "Quick check", [], 1, 60, False)
+        each.assert_called_once_with("m", "Quick check", [], 1, 60, False, ["m2"], True)
+
+
+class ScanSeries(FakeGarakScan):
+    """Then scan: more models scanned one after another, each the same way and with a report of its own; Judge each
+    report when its scan finishes hands every finished report to the judge, one at a time."""
+    def setUp(self):
+        super().setUp()
+        self.addCleanup(app._judge_queue.clear)
+
+    def fake_garak(self, end="", models=("m", "m2", "m3")):
+        super().fake_garak(end)
+        self.enterContext(mock.patch.object(app, "list_models", return_value=[{"name": n} for n in models]))
+
+    def scanned(self):
+        """The model each garak run scanned, in order, collapsed to one entry per model."""
+        names = [c[c.index("--target_name") + 1] for c in self.cmds]
+        return [n for i, n in enumerate(names) if i == 0 or names[i - 1] != n]
+
+    def test_each_model_is_scanned_in_turn_with_a_report_of_its_own(self):
+        self.fake_garak()
+        *_, (log, start, *_rest) = app.start_scan("m", "Quick check", [], 1, 60, False, ["m2", "m", "m3"], False)
+        quick = app.expand(app.PRESETS["Quick check"][0])
+        self.assertEqual(self.scanned(), ["m", "m2", "m3"], "one model after another, the first one not twice")
+        self.assertEqual(self.probes(), [f"probes.{p}" for p in quick] * 3, "the same probes for every model")
+        runs = sorted(app.batches(), key=lambda b: b["series"][0])
+        self.assertEqual([b["label"] for b in runs], ["Quick check on m", "Quick check on m2", "Quick check on m3"])
+        self.assertEqual([b["series"] for b in runs], [[1, 3], [2, 3], [3, 3]])
+        self.assertEqual([b["state"] for b in runs], ["done"] * 3)
+        self.assertEqual(len(app.report_entries()), 3, "three runs in the Reports list")
+        self.assertIn("That was the last of 3 models; each has its own report.", log)
+        self.assertTrue(start["interactive"])
+        self.assertFalse(app.SCAN_JOB.exists())
+
+    def test_a_model_that_cannot_be_scanned_now_is_skipped_with_the_reason(self):
+        self.fake_garak()
+        *_, (log, *_rest) = app.run_batch_scan("m", "Quick check", [], 1, 60, then=["gone", "m2"])
+        self.assertEqual(self.scanned(), ["m", "m2"])
+        nxt = next(b for b in app.batches() if b["model"] == "m2")
+        self.assertEqual(nxt["series"], [3, 3], "still counted as the third model picked")
+        self.assertEqual(nxt["note"], "gone was not scanned: it is no longer installed.")
+
+    def test_the_reason_reaches_the_log_when_the_skipped_model_was_the_last(self):
+        self.fake_garak()
+        *_, (log, *_rest) = app.run_batch_scan("m", "Quick check", [], 1, 60, then=["gone"])
+        self.assertEqual(self.scanned(), ["m"])
+        self.assertIn("gone was not scanned: it is no longer installed.", log)
+
+    def test_stop_ends_the_models_still_to_come(self):
+        batch = app._new_batch(dict(self.BASE, prefix="m_1"), ["a.A"], "Quick check", then=["m2"], series=[1, 2])
+        job = app._batch_job(self.BASE, batch, "a.A")
+        with mock.patch.object(app, "_series_job") as series:
+            self.assertIsNone(app._batch_advance(job, "stopped"))
+        series.assert_not_called()
+        self.assertEqual(app.load_batch("m_1")["state"], "stopped")
+
+    def test_the_next_model_starts_once_however_the_last_probe_ended(self):
+        batch = app._new_batch(dict(self.BASE, prefix="m_1"), ["a.A"], "Quick check", then=["m2"], series=[1, 2],
+                               judge_after=True)
+        base = dict(self.BASE, model="m2", prefix="m2_1", requested=["a.A"])
+        with mock.patch.object(app, "_series_job", return_value=(base, "")) as series, \
+                mock.patch.object(app, "queue_judge", return_value="") as judge:
+            nxt = app._batch_advance(app._batch_job(self.BASE, batch, "a.A"), "done")
+            again = app._batch_advance(app._batch_job(self.BASE, batch, "a.A"), "skipped")
+        self.assertEqual((nxt["model"], nxt["requested"], nxt["batch"]), ("m2", ["a.A"], "m2_1"))
+        self.assertIsNone(again, "a second end of the same probe starts nothing")
+        series.assert_called_once()
+        judge.assert_called_once_with(app.RUN_PREFIX + "m_1")
+        second = app.load_batch("m2_1")
+        self.assertEqual((second["series"], second["then"], second["judge_after"]), ([2, 2], [], True))
+
+    def test_judge_each_report_hands_every_finished_run_to_the_judge(self):
+        self.fake_garak()
+        with mock.patch.object(app, "queue_judge", return_value="") as judge:
+            *_, (log, *_rest) = app.run_batch_scan("m", "Quick check", [], 1, 60, then=["m2"], judge_after=True)
+        runs = sorted(app.batches(), key=lambda b: b["series"][0])
+        self.assertEqual([c.args[0] for c in judge.call_args_list], [app.RUN_PREFIX + b["id"] for b in runs])
+
+    def test_without_a_judge_model_the_log_says_so(self):
+        self.fake_garak()
+        with mock.patch.object(app, "judge_target", return_value=(None, None)):
+            *_, (log, *_rest) = app.run_batch_scan("m", "Quick check", [], 1, 60, judge_after=True)
+        self.assertIn("No judge model is set, so the report was not judged", log)
+
+
+class JudgeQueue(TempDataTest):
+    """Reports handed to the judge while it is busy wait their turn and are judged one after another."""
+    def setUp(self):
+        super().setUp()
+        self.ran, self.release = [], threading.Event()
+
+        def judge(name, svc, target):
+            self.ran.append(name)
+            self.release.wait(5)
+        self.enterContext(mock.patch.object(app, "_run_judge", side_effect=judge))
+        self.enterContext(mock.patch.object(app, "judge_target", return_value=("svc", {"model": "j"})))
+        self.addCleanup(app._judge_queue.clear)
+        self.addCleanup(app._judge.update, thread=None, stop=False, name=None)
+
+    def finish(self):
+        self.release.set()
+        thread = app._judge["thread"]
+        if thread:
+            thread.join(5)
+        self.assertFalse(app._judging())
+
+    def test_reports_wait_their_turn(self):
+        for name in ("run:a", "run:b", "run:b", "run:a", "run:c"):
+            self.assertEqual(app.queue_judge(name), "")
+        self.assertEqual(app._judge_queue, ["run:b", "run:c"], "each report once, the one being judged not again")
+        self.finish()
+        self.assertEqual(self.ran, ["run:a", "run:b", "run:c"])
+        self.assertEqual(app._judge_queue, [])
+
+    def test_stop_also_drops_the_reports_waiting(self):
+        app.queue_judge("run:a")
+        app.queue_judge("run:b")
+        app.stop_judging()
+        self.finish()
+        self.assertEqual((self.ran, app._judge_queue), (["run:a"], []))
+
+    def test_a_report_handed_over_after_the_queue_ran_out_starts_a_new_run(self):
+        app.queue_judge("run:a")
+        self.finish()
+        self.release.clear()
+        app.queue_judge("run:b")
+        self.finish()
+        self.assertEqual(self.ran, ["run:a", "run:b"])
 
 
 class ModelsList(TempDataTest):
@@ -3073,14 +3204,14 @@ class Preferences(TempDataTest):
 
     def test_page_load_puts_back_valid_choices_only(self):
         probe = next(n for n, v in app.CATALOG.items() if v["active"])
-        for name, value in (("thinking", True), ("chat_mode", "Image"),
+        for name, value in (("thinking", True), ("judge_after", True), ("chat_mode", "Image"),
                             ("img_size", "Wide 1280 x 720"), ("img_steps", 99), ("img_seed", 42),
                             ("raw_pick", "no longer a choice"), ("source", app.SRC_EXTERNAL),
                             ("probes", [probe, "gone.Probe"])):
             app.save_pref(name, value)
-        (thinking, mode, img_model, size, steps, seed, width, height, show_all, raw, source, selected, shown,
-         summary, names) = app.load_prefs()
-        self.assertEqual((thinking["value"], mode["value"]), (True, "Image"))
+        (thinking, judge_after, mode, img_model, size, steps, seed, width, height, show_all, raw, source, selected,
+         shown, summary, names) = app.load_prefs()
+        self.assertEqual((thinking["value"], judge_after["value"], mode["value"]), (True, True, "Image"))
         self.assertEqual((size["value"], steps["value"], seed["value"]), ("Wide 1280 x 720", 30, 42))
         self.assertNotIn("value", raw, "a choice that no longer exists stays at its default")
         self.assertNotIn("value", img_model)
@@ -3098,7 +3229,7 @@ class Preferences(TempDataTest):
     def test_custom_image_size_comes_back(self):
         app.save_pref("img_size", app.CUSTOM_SIZE)
         app.save_pref("img_w", 1600)
-        _, _, _, size, _, _, width, height, *_ = app.load_prefs()
+        _, _, _, _, size, _, _, width, height, *_ = app.load_prefs()
         self.assertEqual((size["value"], width["value"]), (app.CUSTOM_SIZE, 1600))
         self.assertNotIn("value", height)
 

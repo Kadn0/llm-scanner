@@ -705,7 +705,7 @@
     localStorage.setItem(FILTER_KEY, JSON.stringify({...savedFilters(), [block.id]: src}));
   };
   const markModelMenus = () => {
-    ['scan-model-dd', 'chat-model-dd'].forEach((id) => {
+    ['scan-model-dd', 'scan-more-dd', 'chat-model-dd'].forEach((id) => {
       const block = document.getElementById(id);
       if (!block) return;
       block.classList.add('model-dd');

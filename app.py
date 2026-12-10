@@ -4989,6 +4989,10 @@ def _prepare_scan(model, scan_type, selected, generations, timeout, thinking):
             yield f"Can't scan {remote}: {problem}", *_UNCHANGED
             return
         target = checked
+    return _new_scan_job(model, remote, target, scan_type, probes, generations, timeout, thinking)
+
+
+def _new_scan_job(model, remote, target, scan_type, probes, generations, timeout, thinking):
     safe = re.sub(r"[^A-Za-z0-9._-]+", "_", remote if target else model)
     job = {"model": target["model"] if target else model, "scan_type": scan_type, "requested": probes or [],
            "queue": [], "done": [], "failed": [], "skipped": [], "generations": int(generations),
@@ -4999,6 +5003,35 @@ def _prepare_scan(model, scan_type, selected, generations, timeout, thinking):
         job.update(remote=remote, remote_url=target["url"], remote_suppressed=target.get("suppressed") or [],
                    remote_extra=target.get("extra") or {}, remote_max_tokens=target.get("max_tokens"))
     return job
+
+
+def _series_job(model, batch):
+    """The scan job for the next model of a series, with the run's scan type and settings: (job, "") or (None, why
+    it can't be scanned now). Run while the scan's watcher holds the lock, so it asks nothing of the page."""
+    remote = remote_name(model)
+    target = remote_target(remote) if remote is not None else None
+    if remote is not None and not target:
+        return None, "it is no longer saved on the Models tab"
+    if remote is None:
+        if not ollama_up():
+            return None, "Ollama is not running"
+        found = next((m for m in list_models() if m["name"] == model), None)
+        if not found:
+            return None, "it is no longer installed"
+        if problem := load_problem(found):
+            return None, f"Ollama can't load it ({problem})"
+    if problem := _disk_problem():
+        return None, problem.split(". ")[0]
+    if target:
+        checked, problem, _ = check_remote(target)
+        if problem:
+            return None, problem
+        if checked != target and remote_target(remote):
+            _write_remote_targets({**remote_targets(), remote: checked})
+        target = checked
+    timeout = saved_timeout(model, REMOTE_TIMEOUT if target else batch.get("timeout") or 300)
+    return _new_scan_job(model, remote, target, batch["scan_type"], batch["probes"], batch.get("generations") or 1,
+                         timeout, batch.get("thinking")), ""
 
 
 # ---------------------------------------------------------------- probe-by-probe scans
@@ -5061,8 +5094,14 @@ def _batch_job(base, batch, probe):
 def _batch_note(batch, probe):
     batch = batch or {"probes": [], "label": "", "done": []}  # (the group's file unreadable: say less, still run)
     n = batch["probes"].index(probe) + 1 if probe in batch["probes"] else len(batch.get("done", [])) + 1
-    return (f"Probe by probe: {probe} is probe {n} of {len(batch['probes'])} in this group; each probe gets a report "
-            f"of its own, grouped under \"{batch['label']}\" on the Reports tab.\n")
+    index, total = batch.get("series") or [1, 1]
+    head = ""
+    if n == 1 and total > 1:
+        head = f"Model {index} of {total}: {batch.get('remote') or batch.get('model')}. "
+    if n == 1 and batch.get("note"):
+        head += batch["note"] + "\n"
+    return (head + f"Probe by probe: {probe} is probe {n} of {len(batch['probes'])} in this group; each probe gets a "
+            f"report of its own, grouped under \"{batch['label']}\" on the Reports tab.\n")
 
 
 def _batch_advance(job, outcome):
@@ -5079,26 +5118,33 @@ def _batch_advance(job, outcome):
     left = [p for p in batch["probes"] if p not in batch["done"]]
     batch["state"] = "stopped" if outcome == "stopped" else "running" if left else "done"
     _save_batch(batch)
-    if outcome == "stopped" or not left:
+    if outcome == "stopped":  # (Stop also ends the models still to come)
         return None
+    if not left:
+        return _batch_finished(batch)
     return _batch_job(job, batch, left[0])
 
 
 def _batch_end_message(job):
     batch = load_batch(job.get("batch") or "") or {}
     n = len(batch.get("done", []))
+    index, total = batch.get("series") or [1, 1]
+    models = f" That was the last of {total} models; each has its own report." if total > 1 else ""
+    judged = " The judge is reviewing it." if batch.get("judge_after") and _judging() else ""
+    end_note = f" {batch['end_note']}" if batch.get("end_note") else ""
     return (f"Probe-by-probe scan complete: {n} probe{'s' if n != 1 else ''}, one report on the Reports tab under "
-            f"\"{batch.get('label')}\" with a summary of every probe and a page for each.")
+            f"\"{batch.get('label')}\" with a summary of every probe and a page for each.{models}{judged}{end_note}")
 
 
-def start_scan(model, scan_type, selected, generations, timeout, thinking=False):
+def start_scan(model, scan_type, selected, generations, timeout, thinking=False, then=None, judge_after=False):
     """Start scan: every scan runs probe by probe, one scan per probe, together one report with a page for each probe
     (run_scan, one garak run for the whole scan type, is what Continue and the tests still use)."""
-    yield from run_batch_scan(model, scan_type, selected, generations, timeout, thinking)
+    yield from run_batch_scan(model, scan_type, selected, generations, timeout, thinking, then, judge_after)
 
 
-def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=False):
-    """Start scan: the scan type's probes, one scan each, together one report."""
+def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=False, then=None, judge_after=False):
+    """Start scan: the scan type's probes, one scan each, together one report. then: more models to scan the same way
+    once this one is done, one after another; judge_after: the judge reviews each model's report when its scan ends."""
     base = yield from _prepare_scan(model, scan_type, selected, generations, timeout, thinking)
     if not base:
         return
@@ -5108,15 +5154,50 @@ def run_batch_scan(model, scan_type, selected, generations, timeout, thinking=Fa
         return
     label = scan_type.removeprefix(GROUP_PREFIX) if scan_type.startswith(GROUP_PREFIX) else \
         "Selected probes" if scan_type == CURRENT else scan_type
-    batch = {"id": base["prefix"], "label": f"{label} on {base.get('remote') or base['model']}", "scan_type": scan_type,
-             "model": base["model"], "remote": base.get("remote"), "probes": probes, "done": [], "outcomes": {},
-             "created": time.time(), "state": "running"}
-    GARAK_RUNS.mkdir(parents=True, exist_ok=True)
-    _save_batch(batch)
+    then = [m for m in dict.fromkeys(then or []) if m and m != model]
+    batch = _new_batch(base, probes, label, then=then, judge_after=bool(judge_after), series=[1, 1 + len(then)],
+                       generations=base["generations"], timeout=base["timeout"], thinking=bool(thinking))
     job = _batch_job(base, batch, probes[0])
     _save_scan_job(job)
     _launch_scan(job, _batch_note(batch, probes[0]))
     yield from follow_scan()
+
+
+def _new_batch(base, probes, label, **extra):
+    batch = {"id": base["prefix"], "label": f"{label} on {base.get('remote') or base['model']}",
+             "scan_label": label, "scan_type": base["scan_type"], "model": base["model"], "remote": base.get("remote"),
+             "probes": probes, "done": [], "outcomes": {}, "created": time.time(), "state": "running", **extra}
+    GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+    _save_batch(batch)
+    return batch
+
+
+def _batch_finished(batch):
+    """Every probe of a run has finished. Judge its report if that was asked for, then start the run of the next model
+    picked under Then scan, skipping one that can't be scanned now (saying why). Returns that run's first job, or
+    None at the end of the series."""
+    if batch.get("followed"):  # (once, however the last probe ended)
+        return None
+    batch["followed"] = True
+    notes = []
+    if batch.get("judge_after"):
+        notes.append(queue_judge(RUN_PREFIX + batch["id"]))
+    then, (index, total) = list(batch.get("then") or []), batch.get("series") or [1, 1]
+    while then:
+        model, index = then.pop(0), index + 1
+        base, problem = _series_job(model, batch)
+        if problem:
+            notes.append(f"{remote_name(model) or model} was not scanned: {problem}.")
+            continue
+        nxt = _new_batch(base, batch["probes"], batch.get("scan_label") or batch["scan_type"], then=then,
+                         judge_after=batch.get("judge_after"), series=[index, total], note=" ".join(filter(None, notes)),
+                         generations=batch.get("generations"), timeout=batch.get("timeout"),
+                         thinking=batch.get("thinking"))
+        _save_batch(batch)
+        return _batch_job(base, nxt, nxt["probes"][0])
+    batch["end_note"] = " ".join(filter(None, notes))
+    _save_batch(batch)
+    return None
 
 
 def _run_label(batch, job=False):
@@ -6221,6 +6302,7 @@ JUDGE_RAMP = 8  # answers in a row before one more request may go to a judge tha
 _judge = {"thread": None, "name": None, "done": 0, "total": 0, "stop": False, "msg": "", "error": "",
           "started": 0.0}
 _judge_lock = threading.Lock()
+_judge_queue = []  # reports to judge once the run in progress is done (Judge each report when its scan finishes)
 
 
 class JudgeError(Exception):
@@ -6287,6 +6369,20 @@ FOUNDRY_HOW_TO = (
     'asks the service for its models and adds the ones that answer.</li><li>Click Test and add.</li></ol>'
     '<span class="jp-foot">The model is added once it answers a test request, and the service\'s other models are '
     'looked for too. Claude deployments work the same way. To add many deployments at once, use Multi add.</span>'
+    '</span></span></div>')
+
+
+SERIES_HOW_TO = (  # the How it works button beside Then scan (the same box as Add a model's How to)
+    '<div class="how-to-row"><span class="how-to"><button type="button" class="info-dot" aria-expanded="false" '
+    'aria-label="How scanning several models works">How it works</button><span class="how-to-box" role="dialog" '
+    'aria-label="How scanning several models works"><span class="jp-head">Scanning several models</span>'
+    '<ol class="foundry-steps"><li>Pick the first model under Model and the others under Then scan.</li>'
+    '<li>Start scan runs the first model. When it is done, the next one starts by itself, with the same scan type '
+    'and settings, until every model is scanned.</li><li>Each model gets its own report on the Reports tab.</li>'
+    '<li>With Judge each report ticked, the judge model reviews each report as soon as its scan ends, while the next '
+    'model is scanned. A report waits its turn if the judge is busy.</li></ol>'
+    '<span class="jp-foot">Stop ends the scan and the models after it. A model that can\'t be reached when its turn '
+    'comes is skipped, and the log says why. Judging uses the judge set on the Reports tab.</span>'
     '</span></span></div>')
 
 
@@ -6802,17 +6898,51 @@ def judge_results(name):
         return
     with _judge_lock:
         if not _judging():
+            _start_judge(name, svc, target)
+    yield from follow_judge(name)
+
+
+def queue_judge(name):
+    """Judge a report without the page (Judge each report when its scan finishes): now, or once the judge run in
+    progress is done. Returns a note for the scan's log when it can't."""
+    svc, target = judge_target()
+    if not target:
+        return "No judge model is set, so the report was not judged; set one on the Reports tab and click Judge results."
+    with _judge_lock:
+        if not _judging():
+            _start_judge(name, svc, target)
+        elif name != _judge["name"] and name not in _judge_queue:
+            _judge_queue.append(name)
+    return ""
+
+
+def _start_judge(name, svc, target):
+    """(Under _judge_lock.) One thread judges this report, then the ones queued behind it."""
+    _judge.update(name=name, done=0, total=0, stop=False, msg="Reading the results...", error="", started=time.time())
+    _judge["thread"] = threading.Thread(target=_judge_then_next, args=(name, svc, target), daemon=True)
+    _judge["thread"].start()
+
+
+def _judge_then_next(name, svc, target):
+    while True:
+        _run_judge(name, svc, target)
+        with _judge_lock:
+            svc, target = judge_target()
+            if _judge["stop"] or not _judge_queue or not target:
+                _judge_queue.clear()
+                _judge["thread"] = None  # (under the lock: a report queued from now on starts a run of its own)
+                return
+            name = _judge_queue.pop(0)
             _judge.update(name=name, done=0, total=0, stop=False, msg="Reading the results...", error="",
                           started=time.time())
-            _judge["thread"] = threading.Thread(target=_run_judge, args=(name, svc, target), daemon=True)
-            _judge["thread"].start()
-    yield from follow_judge(name)
 
 
 def stop_judging():
     if _judging():
         _judge["stop"] = True
         _judge["msg"] = "Stopping after the requests already sent..."
+    with _judge_lock:
+        _judge_queue.clear()  # (Stop also ends the reports waiting their turn)
     return judge_status_html()
 
 
@@ -7697,7 +7827,7 @@ def load_prefs():
     names = saved_probe_names()
     chosen = [n for n in pref("probes") or [] if n in CATALOG] if isinstance(pref("probes"), list) else []
     visible = filtered_probes("", "All categories", show_all, names)
-    return (flag("thinking"), pick("chat_mode", ["Chat", "Image"]),
+    return (flag("thinking"), flag("judge_after"), pick("chat_mode", ["Chat", "Image"]),
             pick("img_model", installed_image_models()), pick("img_size", [*IMAGE_SIZES, CUSTOM_SIZE]),
             number("img_steps", 1, 30), number("img_seed", -1, 2**31 - 1), number("img_w", MIN_SIDE, MAX_SIDE),
             number("img_h", MIN_SIDE, MAX_SIDE), flag("show_all"), pick("raw_pick", [RAW_FULL, RAW_TABLE, RAW_HITLOG, RAW_HITS]),
@@ -8912,6 +9042,14 @@ with gr.Blocks(title="LLM Scanner") as ui:
                                              elem_id="scan-model-dd")
                     scan_type = gr.Dropdown(label="Scan type", choices=scan_choices(), value=saved_scan_type(),
                                             scale=1, min_width=280)
+                with gr.Row(equal_height=True, elem_classes="series-row"):
+                    scan_more = gr.Dropdown(label="Then scan", choices=scan_model_choices()[0], value=[],
+                                            multiselect=True, scale=1, min_width=280, elem_id="scan-more-dd",
+                                            info="More models, scanned one after another the same way.")
+                    with gr.Column(scale=1, min_width=280, elem_classes="series-side"):
+                        judge_after = gr.Checkbox(label="Judge each report when its scan finishes", value=False,
+                                                  elem_id="judge-after")
+                        gr.HTML(SERIES_HOW_TO, elem_classes="how-to-holder")
                 model_note = gr.Markdown(elem_classes="note")
                 scan_desc = gr.HTML(scan_info(saved_scan_type(), []))
                 with gr.Accordion("Scan settings", open=False):
@@ -9218,9 +9356,10 @@ with gr.Blocks(title="LLM Scanner") as ui:
     group_pick.change(group_info, [group_pick, selected], group_about, show_progress="hidden")
     ui.load(group_info, [group_pick, selected], group_about, show_progress="hidden")
     scan_model.change(model_hint, scan_model, [model_note, tmo], show_progress="hidden")
+    scan_more.focus(lambda: gr.update(choices=scan_model_choices()[0]), outputs=scan_more, show_progress="hidden")
     scan_outputs = [scan_log, scan_btn, stop_btn, scan_progress, pause_btn, recover_btn, skip_btn]
     for btn, fn in ((scan_btn, start_scan),):
-        btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking], scan_outputs,
+        btn.click(fn, [scan_model, scan_type, selected, gens, tmo, thinking, scan_more, judge_after], scan_outputs,
                   show_progress="hidden", api_name="run_scan").then(
             report_list_state, [rep_picked, rep_shown, rep_group], [rep_list, rep_all, rep_delete, rep_picked, rep_shown],
             show_progress="hidden").then(run_menu, [rep_group, rep_shown], [rep_group, rep_batch],
@@ -9320,6 +9459,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
 
     # every choice below is remembered (settings.json) and put back on the next page load
     for comp, name in ((scan_type, "scan_type"), (scan_model, "scan_model"), (thinking, "thinking"),
+                       (judge_after, "judge_after"),
                        (gens, "attempts"), (chat_mode, "chat_mode"),
                        (chat_model, "chat_model"), (img_model, "img_model"), (img_size, "img_size"),
                        (img_steps, "img_steps"), (img_seed, "img_seed"), (img_w, "img_w"), (img_h, "img_h"),
@@ -9328,7 +9468,7 @@ with gr.Blocks(title="LLM Scanner") as ui:
         comp.input(lambda v, name=name: save_pref(name, v), comp, None, show_progress="hidden", queue=False)
     tmo.input(lambda m, t: remember_timeout(m, t), [scan_model, tmo], None, show_progress="hidden", queue=False)
     selected.change(lambda v: save_pref("probes", list(v or [])), selected, None, show_progress="hidden", queue=False)
-    ui.load(load_prefs, outputs=[thinking, chat_mode, img_model, img_size, img_steps, img_seed, img_w, img_h,
+    ui.load(load_prefs, outputs=[thinking, judge_after, chat_mode, img_model, img_size, img_steps, img_seed, img_w, img_h,
                                  show_all, raw_pick, source, selected, probe_list, sel_summary, probe_names],
             show_progress="hidden")
     ui.load(refresh_all, chat_state, [models_version, scan_model, status, scan_type, group_pick, chat_model],

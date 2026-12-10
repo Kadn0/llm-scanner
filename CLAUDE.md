@@ -112,6 +112,11 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   saved answers and the key check), keeps garak's loop for probes it marks not parallelisable, writes the report in
   attempt order, and paces requests with a gate like `JudgeGate`. The OpenAI client's own retries are off then, so
   every 429 reaches the gate; garak's backoff still retries it.
+- Then scan (a series): every model's run is its own batch, chained by `then` and `series` in the batch file;
+  `_batch_finished` starts the next model's run (once, `followed`) and hands the finished run to `queue_judge`
+  when Judge each report is ticked. Stop ends the series. The judge takes queued reports one at a time
+  (`_judge_then_next`). The Then scan list is deliberately not remembered: a forgotten pick would start paid scans
+  of several Foundry models; the judge checkbox is (`judge_after`).
 - The judge never gives up on a busy or rate-limited service: `JudgeGate` holds every worker for Retry-After or a
   used-up window's reset (`rate_limit_wait`), drops one worker per 429 and adds one back after `JUDGE_RAMP` answers.
   Only Stop, a refused key or a missing model end a run.
