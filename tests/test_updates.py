@@ -104,10 +104,11 @@ class Checking(UpdateState):
         return {"box": box["visible"], "msg": msg, "rows": {k: rows[k]["visible"] for k in keep},
                 "labels": {k: labels[k] for k in keep}, "all": rest[2 * n]["visible"], "dismiss": rest[2 * n + 1]["visible"]}
 
-    def test_checked_once_at_startup_then_on_request(self):
+    def test_checked_at_startup_then_every_few_hours(self):
         src = (APP_DIR / "app.py").read_text()
-        self.assertNotIn("_update_loop", src, "there must be no repeating background check")
-        self.assertIn("threading.Thread(target=check_updates", src.split('if __name__ == "__main__":')[1])
+        self.assertIn("threading.Thread(target=_update_watch", src.split('if __name__ == "__main__":')[1])
+        # (GitHub answers 60 unsigned requests an hour per address: a check every minute ran out of them)
+        self.assertGreaterEqual(app.UPDATE_EVERY, 3600)
         with mock.patch.object(app.requests, "get", side_effect=app.requests.ConnectionError) as get:
             self.assertEqual(app.check_updates(), ["Ollama", "garak", "LLM Scanner"])
         self.assertEqual(get.call_count, 3)  # LLM Scanner on GitHub, Ollama and garak
@@ -189,6 +190,70 @@ class Checking(UpdateState):
         self.assertTrue(b["dismiss"])
         app.dismiss_update_msg()
         self.assertFalse(self.box()["box"])
+
+
+class SecurityUpdates(UpdateState):
+    """A release whose notes start with "Security update" installs itself, once nothing runs; others wait for the
+    Update button."""
+
+    def release(self, notes):
+        rel = {"tag_name": "v99.0.0", "body": notes, "prerelease": False}
+        return lambda url, **kw: FakeResponse(rel) if "/releases/latest" in url else FakeResponse({"info": {"version": "0"}})
+
+    def watch(self, notes, rounds=1, **busy):
+        """Run _update_watch for `rounds` passes; returns (installs, sleeps)."""
+        sleeps = []
+
+        def sleep(n):
+            sleeps.append(n)
+            if len(sleeps) > rounds:
+                raise StopIteration
+        with mock.patch.object(app.requests, "get", side_effect=self.release(notes)), \
+                mock.patch.object(app, "ollama_up", return_value=""), \
+                mock.patch.object(app, "_installed_garak", return_value="0.18.0", create=True), \
+                mock.patch.object(app, "_run_update") as run, \
+                mock.patch.object(app.time, "sleep", side_effect=sleep), \
+                mock.patch.object(app, "_scan_running", return_value=busy.get("scan", False)), \
+                mock.patch.object(app, "_judging", return_value=busy.get("judge", False)), \
+                mock.patch.object(app, "on_preview", return_value=busy.get("preview", False)):
+            with self.assertRaises(StopIteration):
+                app._update_watch()
+        return run, sleeps
+
+    def test_the_notes_mark_a_security_update(self):
+        with mock.patch.object(app.requests, "get", side_effect=self.release("Security update: keys stay private.")):
+            CHECK_UPDATES()
+        self.assertTrue(app._updates["app"]["security"])
+        with mock.patch.object(app.requests, "get", side_effect=self.release("Lists that sort.")):
+            CHECK_UPDATES()
+        self.assertFalse(app._updates["app"]["security"])
+
+    def test_a_security_update_installs_itself_when_nothing_runs(self):
+        run, sleeps = self.watch("Security update: keys stay private.")
+        run.assert_called_once_with("app")
+        self.assertEqual(sleeps, [0, app.UPDATE_EVERY])
+
+    def test_any_other_update_waits_for_the_button(self):
+        run, sleeps = self.watch("Lists that sort.", rounds=2)
+        run.assert_not_called()
+        self.assertEqual(sleeps, [0, app.UPDATE_EVERY, app.UPDATE_EVERY])
+        self.assertEqual(app._updates["app"]["version"], "99.0.0", "still offered in the update box")
+
+    def test_a_security_update_waits_for_a_running_scan_or_judge(self):
+        for busy in ({"scan": True}, {"judge": True}):
+            run, sleeps = self.watch("Security update: x.", **busy)
+            run.assert_not_called()
+            self.assertEqual(sleeps, [0, app.IDLE_RETRY], busy)
+
+    def test_a_security_update_waits_for_a_scan_about_to_resume(self):
+        with mock.patch.dict(app._resume, {"waiting": True}):
+            run, sleeps = self.watch("Security update: x.")
+        run.assert_not_called()
+        self.assertEqual(sleeps, [0, app.IDLE_RETRY])
+
+    def test_a_preview_is_left_alone(self):
+        run, _ = self.watch("Security update: x.", preview=True)
+        run.assert_not_called()
 
 
 class RestartNotice(UpdateState):
@@ -348,6 +413,31 @@ class AppUpdates(TempDataTest):
         self.assertTrue(app._updates["ok"])
         self.assertIsNone(app._updates["busy"])
         self.assertTrue(os.access(self.app_dir / "install.sh", os.X_OK))
+
+    def test_a_security_update_installs_without_a_click(self):
+        """The watch, not a button, runs the same download, check before switching, backup and restart."""
+        app._updates["app"]["security"] = True
+        tarball = release_tarball("9.9.9")
+        real_run = subprocess.run
+        sleeps = []
+
+        def sleep(n):
+            sleeps.append(n)
+            if len(sleeps) > 1:
+                raise StopIteration
+        with mock.patch.object(app.requests, "get", return_value=Download(tarball)), \
+                mock.patch.object(app, "_installed_garak", return_value="0.18.0"), \
+                mock.patch.object(app, "_verify_app_candidate", return_value=(True, "ok")) as verify, \
+                mock.patch.object(app.subprocess, "run",
+                                  lambda cmd, **kw: real_run(cmd, **kw) if cmd[0] == "tar" else mock.Mock(returncode=0)), \
+                mock.patch.object(app, "_restart_soon", side_effect=lambda k: app._updates.update(restarting=True)) as restart, \
+                mock.patch.object(app, "on_preview", return_value=False), \
+                mock.patch.object(app.time, "sleep", side_effect=sleep), self.assertRaises(StopIteration):
+            app._update_watch()
+        verify.assert_called_once()
+        restart.assert_called_once_with("app")
+        self.assertEqual((self.app_dir / "VERSION").read_text().strip(), "9.9.9")
+        self.assertEqual((app.DATA_DIR / "backups" / app.APP_VERSION / "app.py").read_text(), "old app.py")
 
     def test_failed_check_changes_nothing(self):
         runs, restart = self.run_update(verify=(False, "the new version failed to start (SyntaxError)"))

@@ -956,7 +956,8 @@ class CheckUpdates(UpdatesBase):
         self.assertEqual(self.check(self.releases(body="  Fixes things \n")), [])
         self.assertEqual(app._updates["ollama"], ("0.4.0", "0.5.0"))
         self.assertEqual(app._updates["garak"], ("0.17.0", "0.18.0"))
-        self.assertEqual(app._updates["app"], {"version": "1.1.0", "tag": "v1.1.0", "notes": "Fixes things"})
+        self.assertEqual(app._updates["app"], {"version": "1.1.0", "tag": "v1.1.0", "notes": "Fixes things",
+                                               "security": False})
         self.assertGreater(app._updates["checked"], 0)
 
     def test_same_versions_clear_earlier_findings(self):
