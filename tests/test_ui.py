@@ -6,7 +6,6 @@ Deleting a chat or a chat model happens through per-row buttons that Gradio buil
 its API); those handlers are covered in test_app.py (ChatFiles, DeleteModels)."""
 
 import json
-import zipfile
 import os
 import shutil
 import socket
@@ -189,7 +188,7 @@ class AppPages(unittest.TestCase):
             try:
                 cls.client = Client(f"http://127.0.0.1:{port}/", verbose=False)
                 break
-            except Exception:
+            except Exception:  # unslop-ignore: gradio_client raises many kinds while the app starts
                 if time.time() > deadline or cls.proc.poll() is not None:
                     cls.tearDownClass()
                     raise RuntimeError("the app did not start: " + (cls.tmp / "app.log").read_text()[-1500:])
@@ -324,7 +323,7 @@ class AppPages(unittest.TestCase):
         self.assertRegex(count, r"Showing \d+ of \d+ probes")
         self.call("/clear_selection")
         _, summary = self.call("/select_shown", "riley", "All categories", True)
-        self.assertIn("goodside.WhoIsRiley", summary)
+        self.assertIn("Who is Riley", summary)
 
         status, *_ = self.call("/save_group", "UI test group")
         self.assertIn('Saved group "UI test group"', status)
@@ -333,6 +332,8 @@ class AppPages(unittest.TestCase):
 
         self.call("/clear_selection")
         _, summary, name = self.call("/load_group", "UI test group", "", "All categories", False)
+        self.assertIn("Who is Riley", summary)
+        _, summary, name = self.call("/load_group", "UI test group", "", "All categories", False, "garak names")
         self.assertIn("goodside.WhoIsRiley", summary)
         status, *_ = self.call("/delete_group", "UI test group")
         self.assertIn('Deleted group "UI test group"', status)
@@ -344,12 +345,13 @@ class AppPages(unittest.TestCase):
     # ------------------------------------------------------------ scan page
     def test_scan_page(self):
         info = self.call("/scan_info", "OWASP Top 10 for LLMs")
-        self.assertRegex(info, r"OWASP Top 10.*\d+ probes in \d+ families")
-        self.assertIn('data-tip-title="dan.DanInTheWild"', info)
-        note, timeout = self.call("/model_hint", "tiny:latest")
+        self.assertRegex(info, r"OWASP Top 10.*\d+ probes in \d+ categories")
+        self.assertIn("In garak: dan.DanInTheWild", info)
+        note, timeout = self.call("/scan_hint", ["tiny:latest"])
         self.assertIn("0.3 GB model", note)
+
         log, _ = self.call("/run_scan", None, "Quick check", 1, 60, False)
-        self.assertIn("Select a model to scan", log)
+        self.assertIn("Pick a model to scan under Model(s).", log)
         self.assertEqual(self.call("/stop_scan"), "No scan is running.")
 
     # ------------------------------------------------------------ reports page
@@ -361,12 +363,10 @@ class AppPages(unittest.TestCase):
         full, hitlog = "Full report (report.jsonl)", "Hitlog (failing responses)"
         complete, stopped = "hf.co_x_tiny_20260917-100000.report.html", "tiny_20260917-110000.report.html"
 
-        summary, garak_view, raw, files = self.call("/reports_ticked", [complete], full)
-        self.assertIn("LLM security assessment", summary)  # ticking a report also shows it
+        summary, garak_view, raw = self.call("/reports_ticked", [complete], full)  # (no Download all results)
+        self.assertIn("Security assessment", summary)  # ticking a report also shows it
         self.assertIn("iframe", garak_view)
         self.assertIn("start_run setup", raw)
-        # Download all results: summary, findings CSV, garak HTML, JSONL + CSV + text copy, hitlog + CSV, in one zip
-        self.assertEqual(len(zipfile.ZipFile(files).namelist()), 8)  # (gradio_client hands back its local path)
         self.assertIn("evil", self.call("/read_raw", hitlog))
 
         summary, garak_view, *_ = self.call("/reports_ticked", [complete, stopped], full)

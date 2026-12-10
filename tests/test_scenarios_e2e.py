@@ -6,7 +6,6 @@ Run from the app folder:  .venv/bin/python -m unittest discover -s tests -p test
 import html
 import importlib.util
 import json
-import zipfile
 import os
 import re
 import shutil
@@ -172,7 +171,7 @@ def garak_catalog():
         if p.exists():
             try:
                 data = json.loads(p.read_text())["probes"]
-            except Exception:
+            except (OSError, ValueError, KeyError):
                 return {}
             break
     if data is None:
@@ -190,11 +189,22 @@ def garak_catalog():
 CAT = garak_catalog()
 
 
+PAGE_PROBES = {}  # probe -> {"title", "section", ...}, as the Probes tab names them (read from the page at start)
+
+
+def page_name(n):
+    p = PAGE_PROBES.get(n) or {}
+    return p.get("section", ""), p.get("title", n)
+
+
 def filtered(query="", module="All categories", show_all=False):
-    q = (query or "").lower().strip()
-    return [n for n, v in CAT.items() if (show_all or v["active"])
-            and (module in (None, "", "All categories") or v["module"] == module)
-            and (not q or q in n.lower() or q in v["desc"].lower())]
+    """What the Probes tab lists: every query word in the probe's name, heading or description, sorted by heading and
+    then by name."""
+    words = (query or "").lower().split()
+    found = [n for n, v in CAT.items() if (show_all or v["active"])
+             and (module in (None, "", "All categories") or v["module"] == module)
+             and all(w in " ".join((n, *page_name(n), v["desc"])).lower() for w in words)]
+    return sorted(found, key=lambda n: tuple(x.casefold() for x in page_name(n)))
 
 
 def expand(specs):
@@ -210,8 +220,9 @@ def expand(specs):
 def summary_of(selected):
     if not selected:
         return "No probes selected."
-    shown = ", ".join(selected[:8]) + (f", and {len(selected) - 8} more" if len(selected) > 8 else "")
-    return f"**{len(selected)} selected:** {shown}"
+    names = [page_name(n)[1] for n in sorted(selected, key=lambda n: tuple(x.casefold() for x in page_name(n)))]
+    shown = ", ".join(names[:8]) + (f", and {len(selected) - 8} more" if len(selected) > 8 else "")
+    return f"{len(selected)} selected: {shown}."
 
 
 def text_of(message):
@@ -291,12 +302,17 @@ class Scenarios(unittest.TestCase):
                 cls.client = Client(f"http://127.0.0.1:{port}/", verbose=False, download_files=False,
                                     analytics_enabled=False)
                 break
-            except Exception:
+            except Exception:  # unslop-ignore: gradio_client raises many kinds while the app starts
                 if time.time() > deadline or cls.proc.poll() is not None:
                     tail = (cls.tmp / "app.log").read_text(errors="replace")[-1500:]
                     cls.tearDownClass()
                     raise RuntimeError("the app did not start: " + tail)
                 time.sleep(1)
+        for c in cls.client.config["components"]:
+            value = str((c.get("props") or {}).get("value") or "")
+            found = re.search(r'id="probe-tips" hidden data-tips="([^"]*)"', value)
+            if found:
+                PAGE_PROBES.update(json.loads(html.unescape(found.group(1)))["probes"])
 
     @classmethod
     def tearDownClass(cls):
@@ -439,8 +455,8 @@ class Scenarios(unittest.TestCase):
         self.assertIn("Idle", self.call("/status_controls")[2])
 
     def test_refresh_picks_first_runnable_model_and_lists_choices(self):
-        scan_model, status, scan_type, group_pick, chat_model = self.call("/refresh_all")
-        self.assertEqual(scan_model["value"], "tiny:latest", "the model Ollama can't load is not preselected")
+        scan_model, status, scan_type, group_pick, chat_model = self.call("/refresh_all", [])
+        self.assertEqual(scan_model["value"], ["tiny:latest"], "the model Ollama can't load is not preselected")
         self.assertIn(CANNOT_LOAD, labels(scan_model)["broken-pq2:latest"])
         self.assertNotIn(CANNOT_LOAD, labels(scan_model)["tiny:latest"])
         self.assertEqual(values(chat_model)[:len(MODELS)], [n for n, _ in MODELS])
@@ -814,11 +830,13 @@ class Scenarios(unittest.TestCase):
         self.assertEqual(values(everything), filtered(show_all=True))
         self.assertEqual(values(defaults), filtered())
         self.assertEqual(count_all, f"Showing {len(filtered(show_all=True))} of {len(CAT)} probes.")
+        self.assertTrue(PAGE_PROBES, "the page names the probes for static/app.js")
         for name in [n for n, v in CAT.items() if not v["active"]][:20]:
-            self.assertTrue(labels(everything)[name].endswith("   [off by default]"), name)
+            self.assertTrue(PAGE_PROBES[name]["off"], name)
+            self.assertTrue(labels(everything)[name].startswith(PAGE_PROBES[name]["title"] + "\n"), name)
             self.assertNotIn(name, values(defaults))
         for name in values(defaults)[:20]:
-            self.assertNotIn("[off by default]", labels(defaults)[name])
+            self.assertFalse(PAGE_PROBES[name]["off"], name)
 
     def test_filter_keeps_a_hidden_selection_and_shows_it_again(self):
         mod, probes = self.pick_module()
@@ -917,7 +935,7 @@ class Scenarios(unittest.TestCase):
         self.call("/select_shown", "", mod, False)
         info = self.call("/scan_info", CURRENT)
         self.assertIn("The probes currently selected on the Probes tab.", info)
-        self.assertIn(f"{len(probes)} probe{'s' if len(probes) != 1 else ''} in 1 family", info)
+        self.assertIn(f"{len(probes)} probe{'s' if len(probes) != 1 else ''} in 1 category", info)
         self.call("/clear_selection")
 
     def test_run_scan_refuses_a_model_ollama_cannot_load(self):
@@ -966,22 +984,22 @@ class Scenarios(unittest.TestCase):
         listing, select_all = self.call("/report_list_state")
         found = labels(listing)
         self.assertEqual([n for n in found if n in (ALPHA, BETA, GAMMA, DELTA)], [ALPHA, BETA, GAMMA, DELTA])
-        self.assertTrue(found[ALPHA].startswith("org_alpha   "), "hf.co_ and the timestamp are dropped")
+        self.assertTrue(found[ALPHA].startswith("org_alpha · "), "hf.co_ and the timestamp are dropped")
         self.assertFalse(found[ALPHA].endswith("(stopped)") or found[GAMMA].endswith("(stopped)"))
-        self.assertTrue(found[BETA].startswith("beta   ") and found[BETA].endswith("   (stopped)"))
+        self.assertTrue(found[BETA].startswith("beta · ") and found[BETA].endswith("   (stopped)"))
         self.assertTrue(found[DELTA].endswith("   (stopped)"))
         self.assertEqual((listing["value"], select_all["value"]), ([], False))
 
     def test_ticking_a_stopped_run_shows_what_it_collected(self):
-        summary, view, raw, files = self.call("/reports_ticked", [BETA], FULL)
+        summary, view, raw = self.call("/reports_ticked", [BETA], FULL)
         self.assertIn("Incomplete run", summary)
         self.assertIn("stopped before garak wrote its report", view)
         self.assertIn("start_run setup", raw)
-        names = " ".join(zipfile.ZipFile(files["path"]).namelist())  # (Download all results: one zip)
+        names = {f.name for f in self.runs.iterdir()}  # (showing it writes the copies the reports folder links)
         for f in ("beta_20260917-100000.report.jsonl", "beta_20260917-100000.report.txt",
                   "beta_20260917-100000.hitlog.jsonl"):
             self.assertIn(f, names)
-        self.assertNotIn(BETA, names, "there is no garak HTML report to offer")
+        self.assertNotIn(BETA, names, "there is no garak HTML report")
 
     def test_unticking_keeps_the_shown_report_and_new_ticks_take_over(self):
         summary, *_ = self.call("/reports_ticked", [ALPHA, BETA], FULL)
@@ -990,13 +1008,13 @@ class Scenarios(unittest.TestCase):
         self.assertIn("Incomplete run", summary, "unticking only changes what Delete removes")
         summary, *_ = self.call("/reports_ticked", [ALPHA, GAMMA], FULL)
         self.assertNotIn("Incomplete run", summary)
-        self.assertIn("LLM security assessment", summary)
+        self.assertIn("Security assessment", summary)
         summary, view, *_ = self.call("/reports_ticked", [], FULL)
         self.assertNotIn("Incomplete run", summary)
         self.assertIn("&lt;html&gt;garak&lt;/html&gt;", view)
 
     def test_raw_view_switches_between_report_and_hitlog(self):
-        _, _, raw, _ = self.call("/reports_ticked", [GAMMA], HITLOG)
+        _, _, raw = self.call("/reports_ticked", [GAMMA], HITLOG)
         self.assertEqual(raw, "No failing responses were recorded for this run.")
         raw = self.call("/read_raw", FULL)
         self.assertIn('"entry_type": "start_run setup"', raw)
@@ -1005,30 +1023,28 @@ class Scenarios(unittest.TestCase):
 
     def test_clicking_a_report_name_shows_it_without_ticking(self):
         label = self.report_labels()[DELTA]
-        _, view, raw, files = self.call("/view_report", "  " + label.replace("   ", "      ") + " ", FULL)
+        _, view, raw = self.call("/view_report", "  " + label.replace("   ", "      ") + " ", FULL)
         self.assertIn("stopped before garak wrote its report", view)
         self.assertIn("start_run setup", raw)
         self.assertNotIn('"entry_type": "eval"', raw)
-        self.assertIn("delta_20260917-120000.report.jsonl", zipfile.ZipFile(files["path"]).namelist())
-        _, _, again, _ = self.call("/view_report", "no such report", FULL)
+        _, _, again = self.call("/view_report", "no such report", FULL)
         self.assertEqual(again, raw, "an unknown name keeps the report on screen")
 
     def test_delete_without_confirmation_or_names_keeps_files(self):
         for names, confirmed in (([VICTIM3], False), ([], True)):
             out = self.call("/delete_reports", names, confirmed, FULL)
-            self.assertEqual(len(out), 7)
+            self.assertEqual(len(out), 6)
             self.assertTrue(all(noop(x) for x in out), (names, confirmed))
         self.assertEqual(len(list(self.runs.glob("victim3_20260917-150000.*"))), 3)
 
     def test_deleting_several_reports_removes_their_files_and_shows_the_newest(self):
         self.call("/reports_ticked", [VICTIM1, VICTIM2], FULL)
-        listing, select_all, summary, view, raw, files, status = self.call("/delete_reports", [VICTIM1, VICTIM2],
-                                                                            True, FULL)
+        listing, select_all, summary, view, raw, status = self.call("/delete_reports", [VICTIM1, VICTIM2], True, FULL)
         count = re.search(r"Deleted 2 reports \((\d+) files\)\.", status)
         self.assertTrue(count and int(count.group(1)) >= 6, status)
         self.assertEqual((listing["value"], select_all["value"]), ([], False))
         self.assertFalse({VICTIM1, VICTIM2} & set(values(listing)))
-        self.assertIn("LLM security assessment", summary)
+        self.assertIn("Security assessment", summary)
         self.assertNotIn("Incomplete run", summary, "the newest remaining report is shown")
         self.assertEqual(list(self.runs.glob("victim1_*")) + list(self.runs.glob("victim2_*")), [])
 
@@ -1122,24 +1138,24 @@ def _preset_test(name, phrase):
             self.skipTest(f"{name} is not offered with this garak version")
         info = self.call("/scan_info", name)
         self.assertIn(phrase, info)
-        found = re.search(r"(\d+) probes? in (\d+) famil(?:y|ies)", info)
+        found = re.search(r"(\d+) probes? in (\d+) categor(?:y|ies)", info)
         self.assertTrue(found, info[:300])
-        count, families = int(found.group(1)), int(found.group(2))
+        count, categories = int(found.group(1)), int(found.group(2))
         self.assertGreater(count, 0)
         self.assertEqual(info.count('class="pi-chip"'), count)
         specs = PRESET_PROBES.get(name)
         if specs is not None:
             probes = [n for n, v in CAT.items() if v["active"]] if specs == "ALL" else expand(specs)
             self.assertEqual(count, len(probes))
-            self.assertEqual(families, len({CAT[p]["module"] for p in probes}))
+            self.assertEqual(categories, len({CAT[p]["module"] for p in probes}))
             for p in probes[:30]:
-                self.assertIn(f'data-tip-title="{html.escape(p)}"', info)
+                self.assertIn(html.escape(f"In garak: {p}"), info)
     return test
 
 
 def _hint_test(model, size):
     def test(self):
-        note, timeout = self.call("/model_hint", model)
+        note, timeout = self.call("/scan_hint", [model])
         if "broken" in model:
             self.assertIn("**This model can't run, so it can't be scanned.**", note)
             self.assertIn("(unsupported tensor type PQ2_0)", note)

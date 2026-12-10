@@ -445,7 +445,7 @@ class Previews(TempDataTest):
             note, install = app.check_preview()
         self.assertIn("Couldn&#x27;t reach GitHub", note)
         app._preview["found"] = None
-        self.assertIn("Check for a preview first", app.install_preview()[0])
+        self.assertIn("Click Check first", app.install_preview()[0])
 
     def test_a_preview_installs_that_commit_and_update_goes_back_to_the_release(self):
         sha = "c" * 40

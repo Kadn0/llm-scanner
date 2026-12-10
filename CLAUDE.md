@@ -49,7 +49,8 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   (unslop-ui's top tells), no glow.
 - Severity keeps its own colors (Radix step 11 as text, step 9 as fills), never the accent, so risk still reads as
   risk. Add a model's sources wear their own, softened colors (Hugging Face `#ecd37a`, Ollama white, External
-  `#655aa8` with the Azure AI Foundry mark), the user's choice.
+  `#655aa8` with the Azure AI Foundry mark), the user's choice. The source switch is styled by each radio's value
+  (`--src-fill`, the glider's color), never by position, and lists Foundry, Hugging Face, Ollama in that order.
 - Light and dark: every color in `static/style.css` is a variable with a dark value (`:root`) and a light one
   (`body:not(.dark)`). `static/app.js` sets `.dark` on the body. Add a color as a variable, never as a literal,
   and check it in both modes. A `body:not(.dark) X` override also needs a `body:not(.dark) .gradio-container
@@ -62,7 +63,8 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   update box opens under the arrow, and on page open slides in from the right, stays three seconds and slides out
   to the right; the
   scan's and the judge's progress pin to the top while they run (one holder, `top_progress_html`, stacked when
-  both run); the stat cards come next. Pages: Models (robot icon; the Models
+  both run); the stat cards come next (each opens its page: Newest scan the Scan page, Judge model the judge's
+  settings on Reports). Ollama's Stop and Restart ask first. Pages: Models (robot icon; the Models
   stat card has the brain), Probes, Scan, Reports, Red team tools, Settings. There is no home page. Images are a mode of the chat panel, not a page. Icons are Lucide
   (`static/LUCIDE-LICENSE.txt`), set by page name through the `data-page` attribute app.js adds. Gradio moves tabs that don't fit the tab list's width into a menu, so the list keeps a wide,
   transparent, click-through box and only its buttons are sidebar-wide; the sidebar's background is the brand
@@ -82,19 +84,58 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
   (updates keep `data/`), `load_prefs` puts them back on page load. Write settings through `update_settings` or
   `save_pref` (one lock), never a bare read-modify-write. New installs start on Baseline assessment, which is the
   user's 38-probe "Assessment" list; the other presets are Quick check, Full scan, OWASP Top 10 and the NIST ones
-  only, and a user's own groups are never touched.
+  only, and a user's own groups are never touched. One exception, the user's choice: Add a model's source is not
+  saved and opens on Foundry on every page load and whenever the Models page is shown again.
 - Foundry models work everywhere a model does: scan, judge (typed-in details or a saved model) and chat
   (`remote_chat_stream`, streamed, no max_tokens). Multi add takes each name's route on its own (Claude at
-  `/anthropic`, the rest at `/openai/v1`) and reports a reason per name; an empty Model tries the names it can find.
-- A report's files download as one zip (Download all results, `results_zip`, rebuilt only when a file changed);
-  a probe-by-probe run adds a CSV per probe, and its results table download is a zip of them (`probe_csvs_zip`).
-  Download all results and Open folder are icons beside the Reports card's gear. The list's top row is Select all
-  (app.js, driving the hidden `rep_all`), and an open probe-by-probe run lists its probes under its row, from the
+  `/anthropic`, the rest at `/openai/v1`) and reports a reason per name. Test and add reads the service's model lists
+  (`discover_models`: `/models` OpenAI-style, `/v1/models` Anthropic) with or without a Model, adds what answers
+  and offers a long list in Multi add; on Foundry the catalog and Claude's default names are only guesses.
+- Download all results left the page in 1.2.8 (the reports folder holds every file; `results_zip` stays for tests and
+  callers); `show_report` still writes the CSV and text copies. A probe-by-probe run adds a CSV per probe, and its
+  results table download is a zip of them (`probe_csvs_zip`). Open folder and the gavel (the judge's settings) are
+  icons on the Reports card. Open folder opens `data/reports`, `<model>/<kind>/<probe>/` plus the run's own files
+  beside the probe folders as "Whole report ..." (`organized_report_paths`), hard links to garak's runs folder
+  (`sync_reports_folder`; the real files never move, since garak and the app expect one flat folder), and only what
+  its `.links.json` lists is ever removed. The list's top row is Select all
+  (app.js, driving the hidden `rep_all`). A run is named "model · scan type · date" (`_run_label`; status cards
+  name a report through `_report_title`, never as `run:<id>`), and the words "probe by probe" are gone from the UI.
+  Each run's row has an arrow (app.js `placeArrows`, `.rl-arrow`) that opens or folds its probes, folded by default;
+  an open run lists its probes under its row, from the
   hidden `rep_batch` block's data (`batch_overview`); a probe's row sends the report name through `rep_view_label`.
+- Lists follow ServiceNow, the user's reference. The Models list's headings sort (natural order, reversed, off) by the
+  hidden `.mt-meta` data of each row, through CSS `order` (never by moving rows Gradio owns); Filter picks sources and
+  a size band, shown as removable conditions above the list; ticked rows go in one Delete selected (`delete_models`),
+  hidden (`none-ticked`, visibility only) until a row is ticked.
+  The Probes list names probes in words (`probe_title`: rules, and `PROBE_TITLES` where they read wrong; a test keeps
+  every name unique) under a heading per garak module (`MODULE_TITLES`: a new module needs one, a test says so).
+  app.js puts each heading inside its category's first row, and a click on it folds the category instead of ticking.
+  garak's own names stay in the hover text, reports and saved groups. The Names switch beside the count (`probe_names`,
+  saved as a pref) shows garak's names instead, in the list, its headings, the category menu, the selection and the
+  Scan page's and Groups' probe overviews; handlers take it as their last input. Both lists remember their state in the browser.
+- The Scan and chat model menus show each model's source as an icon and filter by it. The browser tells sources apart
+  by name (`hf.co/` is Hugging Face, a colon Ollama, anything else Foundry), so an added model's name never has a colon.
+- Scans of an external service send up to `SCAN_PARALLEL` requests at once (`LLM_SCANNER_PARALLEL`): garak_runner.py
+  replaces garak's `_execute_all` with threads (garak's own `--parallel_attempts` uses processes, which would copy the
+  saved answers and the key check), keeps garak's loop for probes it marks not parallelisable, writes the report in
+  attempt order, and paces requests with a gate like `JudgeGate`. The OpenAI client's own retries are off then, so
+  every 429 reaches the gate; garak's backoff still retries it.
+- Model(s) on the Scan page is one multiselect, numbered in pick order (app.js `markRunOrder`); several picks are a
+  series: every model's run is its own batch, chained by `then` and `series` in the batch file; `_batch_finished`
+  starts the next model's run (once, `followed`) and, whenever a judge is set, hands the finished run to `queue_judge`
+  (no checkbox: every report is judged). Stop ends the series. The judge takes queued reports one at a time
+  (`_judge_then_next`); an auto run fills the top bar's last 20% (`SCAN_SHARE`) and shows Finished for
+  `FINISHED_SHOWN` seconds. Only the first pick is remembered: a forgotten list would start paid scans of several
+  Foundry models. The Reports list's In progress section and badges come from `report_states` (hidden `rep_states`).
+- The judge settles what it can: `_second_look` asks each unclear answer again alone (`judge.SECOND_LOOK`, kept with
+  `second`, so once). What stays unclear or unjudged is the Needs review list (`review_html`); a person's decision
+  goes to `<prefix>.reviewed.json` (`decide_review`, through the hidden `review_pick` / `review_btn`) and overrides the
+  judge's answer in every review file (`_with_decisions`, rewritten from the saved answers without a judge call). The
+  security summary reads `<prefix>.judged-summary.csv` (`analyst_report.read_judged`) and is rebuilt when it changes.
 - The judge never gives up on a busy or rate-limited service: `JudgeGate` holds every worker for Retry-After or a
   used-up window's reset (`rate_limit_wait`), drops one worker per 429 and adds one back after `JUDGE_RAMP` answers.
   Only Stop, a refused key or a missing model end a run.
-- Previews: Settings > Preview installs the newest open pull request whose branch is in `UPDATE_REPO` itself (never
+- Previews: Settings > Developer preview (a small closed accordion at the bottom, the maintainer's tool) installs the newest open pull request whose branch is in `UPDATE_REPO` itself (never
   a fork's), at its exact commit, through `_update_app(preview=...)`. `data/preview.json` marks a preview (install.sh
   writes it from a checkout of a branch other than main); while it is there the update box offers the newest release
   whatever its number, and installing a release removes it.
@@ -106,11 +147,20 @@ A new top-level file must be added to `APP_FILES` in `app.py` and to the copy lo
 
 ## Gotchas
 
+- `static/app.js` is one function of independent parts: every top-level setup function is wrapped in `safely(name, fn)`
+  (a test fails on a bare `const X = () => {`), pages are named (`data-page`, which the sidebar icons need) before
+  anything else runs, and localStorage is reached only through `store`, since a browser that refuses site storage
+  throws on every access. One failing part logs "LLM Scanner: <name> failed" in the console and the rest still run;
+  a sidebar tab without `data-page` hides its icon rather than showing a plain box.
+
 - `static/style.css` is read once at startup: restart the app after editing it.
 - Gradio silently drops `@container` rules and `container-type` from custom CSS; use flex-wrap instead.
+- A CheckboxGroup's `.wrap` is `flex-wrap:wrap`: laid out as a column with a max height it needs `flex-wrap:nowrap`,
+  or the rows past that height move into columns off the right edge.
 - Gradio keeps top-level custom CSS rules as written, but inside `@media` only a copy prefixed with
   `.gradio-container ... .contain`: there, style only elements inside `.contain` (not `body` or `.gradio-container`)
-  and take light/dark colors from variables.
+  and take light/dark colors from variables. Write the rule bare (`.split-row`): Gradio adds the prefix, and a
+  rule written with it gets it twice and matches nothing.
 - Gradio pads HTML blocks 12px more than form controls; `.html-container` padding is zeroed so cards share one
   left edge.
 - Real garak can't scan the tests' fake Ollama (it streams `/api/chat`; garak wants one JSON reply). For an end to

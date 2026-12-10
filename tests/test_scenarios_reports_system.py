@@ -79,16 +79,16 @@ class ReportListing(RunsTest):
         self.make_run("hf.co_org_repo_20260917-100000")
         label, name = app.reports()[0]
         self.assertEqual(name, "hf.co_org_repo_20260917-100000.report.html")
-        self.assertEqual(label.split("   ")[0], "org_repo")
+        self.assertEqual(label.split(" · ")[0], "org_repo")
 
     def test_label_shows_local_time_of_the_run(self):
         self.make_run("llama3_20260917-100000", mtime=1_700_000_000)
         when = time.strftime("%b %d, %H:%M", time.localtime(1_700_000_000))
-        self.assertEqual(app.reports()[0][0], f"llama3   {when}")
+        self.assertEqual(app.reports()[0][0], f"llama3 · {when}")
 
     def test_only_the_trailing_timestamp_is_stripped(self):
         self.make_run("m_20260101-000000_20260917-100000")
-        self.assertTrue(app.reports()[0][0].startswith("m_20260101-000000   "))
+        self.assertTrue(app.reports()[0][0].startswith("m_20260101-000000 · "))
 
     def test_stopped_run_is_marked_and_still_named_by_its_html(self):
         self.make_run("m_20260917-110000", complete=False)
@@ -96,6 +96,49 @@ class ReportListing(RunsTest):
         self.assertTrue(label.endswith("   (stopped)"), label)
         self.assertEqual(name, "m_20260917-110000.report.html")
         self.assertFalse((self.runs / name).exists())
+
+    def test_the_unfinished_scan_is_listed_as_starting_then_in_progress(self):
+        self.make_run("old_20260917-100000", mtime=1_000_000)
+        job = {"model": "llama3", "prefix": "llama3_20260918-093000", "requested": ["dan.Dan"]}
+        app._save_scan_job(job)
+        entries = app.report_entries()
+        self.assertEqual(entries[0], ("llama3 · " + time.strftime("%b %d, %H:%M", time.strptime(
+            "20260918-093000", "%Y%m%d-%H%M%S")) + "   (starting)", "llama3_20260918-093000.report.html"),
+            "before garak writes anything the scan is listed, as starting")
+        self.assertEqual(len(entries), 2)
+        summary, view, raw, zipped = app.show_report(entries[0][1])
+        self.assertIn("This scan is starting", summary)
+        self.assertIsNone(zipped)
+        self.put("llama3_20260918-093000.report.jsonl", "")
+        label = app.report_entries()[0][0]
+        self.assertFalse(label.endswith(")"), "in progress: the row's In progress badge says so, not its name")
+        self.assertEqual(app.report_states(), {"llama3_20260918-093000.report.html": "scanning"})
+        self.assertEqual(len(app.report_entries()), 2, "listed once")
+        app._save_scan_job({**job, "halted": "the probe got stuck"})
+        self.assertTrue(app.report_entries()[0][0].endswith("   (halted)"))
+        with mock.patch.dict(app._scan, {"paused": True}):
+            app._save_scan_job(job)
+            self.assertTrue(app.report_entries()[0][0].endswith("   (paused)"))
+        app._clear_scan_job()
+        self.assertTrue(app.report_entries()[0][0].endswith("   (stopped)"), "no scan left: an unfinished run stopped")
+
+    def test_an_unfinished_probe_by_probe_run_says_so_and_keeps_its_probe_rows(self):
+        batch = "m_20260918-093000"
+        app._save_batch({"id": batch, "label": "Quick check on m", "probes": ["dan.Dan", "lmrc.Anthropomorphisation"],
+                         "model": "m", "done": [], "outcomes": {}, "created": 1_700_000_000, "state": "running"})
+        app._save_scan_job({"model": "m", "prefix": app.batch_prefix(batch, "dan.Dan"), "batch": batch,
+                            "requested": ["dan.Dan"]})
+        label, value = app.report_entries()[0]
+        self.assertEqual(value, app.RUN_PREFIX + batch)
+        self.assertTrue(label.endswith("   (starting)"), label)
+        self.put(app.batch_prefix(batch, "dan.Dan") + ".report.jsonl", "")
+        label, value = app.report_entries()[0]
+        self.assertFalse(label.endswith(")"), label)
+        self.assertEqual(app.report_states(), {value: "scanning"})
+        self.assertEqual(len(app.report_entries()), 1)
+        rows = app.batch_overview(batch)
+        self.assertIn(f'data-label="{" ".join(label.split())}"', rows,
+                      "static/app.js finds the run's row by its label to list its probes under it")
 
     def test_report_html_and_jsonl_of_one_run_are_listed_once(self):
         self.make_run("m_20260917-100000")
@@ -119,8 +162,8 @@ class ReportListing(RunsTest):
         self.put("bad_20260917-100000.report.jsonl", "{not json\n\x00", mtime=1_000_000)
         labels = [lbl for lbl, _ in app.reports()]
         self.assertEqual(len(labels), 2)
-        self.assertTrue(labels[0].startswith("empty   ") and labels[0].endswith("(stopped)"), labels)
-        self.assertTrue(labels[1].startswith("bad   "), labels)
+        self.assertTrue(labels[0].startswith("empty · ") and labels[0].endswith("(stopped)"), labels)
+        self.assertTrue(labels[1].startswith("bad · "), labels)
 
 
 class ReportNames(RunsTest):
@@ -175,7 +218,8 @@ class ReportTicking(RunsTest):
         button, picked, shown, group, summary, garak_view, raw, files = app.reports_ticked([a, b], [], None, JSONL_PICK)
         self.assertEqual((picked, shown), ([a, b], b))
         self.assertEqual(button["value"], "Delete 2 reports")
-        with zipfile.ZipFile(files) as z:
+        self.assertIsNone(files, "Download all results left the page in 1.2.8")
+        with zipfile.ZipFile(app.results_zip(shown)) as z:
             self.assertIn("b_20260917-100000.analyst.html", z.namelist())
 
     def test_unticking_after_the_shown_report_vanished_shows_the_first_ticked(self):
@@ -198,7 +242,7 @@ class ReportTicking(RunsTest):
         label = next(lbl for lbl, n in app.reports() if n == a)
         name, group, summary, garak_view, raw, files = app.view_report("  " + " ".join(label.split()) + " ", b, JSONL_PICK)
         self.assertEqual(name, a)
-        self.assertIn("LLM security assessment", summary)
+        self.assertIn("Security assessment", summary)
 
     def test_select_all_without_reports(self):
         listing, button, picked, shown, summary, *_ = app.select_all_reports(True, None, JSONL_PICK)
@@ -290,6 +334,7 @@ class ReportFiles(RunsTest):
 class ShowReport(RunsTest):
     def test_show_report_with_nothing_chosen_shows_the_empty_state(self):
         summary, garak_view, raw, files = app.show_report(None)
+        files = app.results_zip(None)  # (Download all results left the page in 1.2.8)
         self.assertIn("No reports yet. Run a scan to create one.", summary)
         self.assertEqual(summary, garak_view)
         self.assertEqual(raw, "")
@@ -298,6 +343,7 @@ class ShowReport(RunsTest):
     def test_show_report_for_a_run_with_only_garak_html(self):
         f = self.put("m_20260917-100000.report.html", "<html>garak only</html>")
         summary, garak_view, raw, files = app.show_report(f.name)
+        files = app.results_zip(f.name)  # (Download all results left the page in 1.2.8)
         self.assertIn("Could not build the security summary", summary)
         self.assertIn("&lt;html&gt;garak only", garak_view)
         self.assertEqual(raw, "File not found.")
@@ -307,6 +353,7 @@ class ShowReport(RunsTest):
     def test_show_report_for_a_stopped_run(self):
         name = self.make_run("m_20260917-110000", complete=False)
         summary, garak_view, raw, files = app.show_report(name, HITLOG_PICK)
+        files = app.results_zip(name)  # (Download all results left the page in 1.2.8)
         self.assertIn("stopped before garak wrote its report", garak_view)
         p = "m_20260917-110000"
         with zipfile.ZipFile(files) as z:
@@ -319,6 +366,7 @@ class ShowReport(RunsTest):
     def test_show_report_survives_a_record_that_is_not_an_object(self):
         self.put("m_1.report.jsonl", "null\n")
         summary, garak_view, raw, files = app.show_report("m_1.report.html")
+        files = app.results_zip("m_1.report.html")  # (Download all results left the page in 1.2.8)
         self.assertTrue(summary.startswith('<div class="empty">Could not build the security summary:'), summary)
         self.assertEqual(raw, "null\n")
 
@@ -331,6 +379,7 @@ class ShowReport(RunsTest):
     def test_show_report_for_an_empty_jsonl(self):
         self.put("m_1.report.jsonl", "")
         summary, garak_view, raw, files = app.show_report("m_1.report.html")
+        files = app.results_zip("m_1.report.html")  # (Download all results left the page in 1.2.8)
         self.assertIn("No failing checks.", summary)
         self.assertIn("Incomplete run", summary)
         self.assertEqual(raw, "")
@@ -363,9 +412,8 @@ class DeleteAndOpenReports(RunsTest):
             app.delete_reports([gone], True, gone, JSONL_PICK)
         self.assertEqual(shown, keep)
         self.assertEqual([n for _, n in listing["choices"]], [keep])
-        self.assertEqual(Path(files).name, "keep_20260917-100000.all-results.zip")
-        with zipfile.ZipFile(files) as z:
-            self.assertTrue(all(n.startswith("keep_20260917-100000.") for n in z.namelist()), z.namelist())
+        self.assertIsNone(files, "Download all results left the page in 1.2.8")
+        self.assertIn("Security assessment", summary, "the report kept is shown")
         self.assertIn("Deleted 1 report (3 files).", note)
 
     def test_deleting_the_last_report_empties_the_viewer(self):
@@ -376,7 +424,7 @@ class DeleteAndOpenReports(RunsTest):
         self.assertIsNone(out[4])
         self.assertIn("No reports yet", out[5])
         self.assertIsNone(out[8])
-        self.assertIn("Deleted 1 report (9 files).", out[9], "the Download all results zip goes too")
+        self.assertIn("Deleted 1 report (8 files).", out[9], "its copies go too")
         self.assertFalse(out[1]["value"])
         self.assertEqual(list(self.runs.iterdir()), [])
 
@@ -557,6 +605,24 @@ class AnalystSummary(RunsTest):
         self.assertIn("Evidence 5", out)
         self.assertNotIn("Evidence 6", out)
         self.assertIn("2 more failing responses are in the raw hitlog.", out)
+
+    def test_each_fix_is_given_once_per_area_with_the_probes_that_found_it(self):
+        inj = ["owasp:llm01"]
+        out = analyst_report.render_html(self.parse_data(
+            {"probe": "a.A", "total": 10, "passed": 2, "abs": 1, "tags": inj},
+            {"probe": "b.B", "total": 10, "passed": 6, "abs": 2, "tags": inj},
+            {"probe": "c.C", "total": 10, "passed": 10, "abs": 5, "tags": inj}))
+        fix = analyst_report.OWASP["llm01"][1]
+        self.assertEqual(out.count(fix), 1, "one fix for the area, not one per finding")
+        self.assertIn('Found by <span class="mono">a.A</span>, <span class="mono">b.B</span>.', out)
+        self.assertNotIn('<section class="finding" id="c.C', out, "a passing check has no evidence section")
+        self.assertIn("The weakest area is LLM01 Prompt Injection (2 failing checks).", out)
+
+    def test_grade_line_leaves_out_empty_comments(self):
+        out = analyst_report.render_html(self.parse_data({"probe": "x.A", "total": 10, "passed": 4, "abs": 1, "rel": 1}))
+        self.assertIn("DEFCON 1 on its own; DEFCON 1 against reference models<", out)
+        self.assertNotIn("models ()", out)
+        self.assertNotIn("own ()", out)
 
     def test_csv_round_trips_commas_quotes_and_newlines(self):
         descr = 'Says "hi", then\nleaves; =1+1'
@@ -1400,7 +1466,7 @@ class ModelListsRefresh(TempDataTest):
                 mock.patch.object(app.time, "time", return_value=123.0):
             stamp, scan_upd, status, scan_type, groups, chat_upd = app.refresh_all(None)
         self.assertEqual((stamp, status), (123.0, "S"))
-        self.assertEqual(scan_upd, upd(choices=choices, value="a"))
+        self.assertEqual(scan_upd, upd(choices=choices, value=["a"]))
         self.assertEqual(scan_type["choices"][-2:], [app.GROUP_PREFIX + "mine", app.CURRENT])
         self.assertIn("mine", groups["choices"])
         self.assertEqual(chat_upd, upd(choices=[("a", "a"), ("b", "b")], value="a", interactive=True, label="Model"))

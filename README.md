@@ -9,11 +9,18 @@ port can be changed on the Settings page) and installs into your home folder wit
 
 ### Foundry models
 
-Add the models you have deployed in Microsoft Foundry on the Models tab: choose Foundry under Add a model, then
-paste the deployment's Target URI and Key from its Details tab in the Foundry portal (Build, then Models). The
+Add the models you have deployed in Microsoft Foundry on the Models tab: Add a model opens on Foundry (the first
+source, before Hugging Face and Ollama, and the one it returns to whenever you come back to the page). Paste the deployment's Target URI and Key from its Details tab in the Foundry portal (Build, then Models). The
 deployment name is the model; left empty, it is taken from the Target URI. A model is added once it answers a test
 request. Multi add takes the whole deployments table copied from Foundry: every name in it is tried with the same
 address and key, and only the ones that answer are added, so versions, dates and states in the paste are skipped.
+
+Test and add also asks the service for its models, OpenAI's way (`/models`) and Anthropic's (`/v1/models`), with
+or without a model name entered. With Model empty, the chat models it lists are added once each answers a test
+request; with a name, that model is added first and the others come along. A long list (api.openai.com names about a
+hundred) goes into Multi add instead, to pick from. A Foundry resource lists its region's model catalog rather than
+its deployments, so each catalog name and Claude's default deployment names are tried as deployments: the ones you
+deployed under their model's name are added, and the rest are only counted.
 
 GPT and other OpenAI-compatible deployments are reached at the resource's `/openai/v1` address, and Claude
 deployments at their `/anthropic` address with Anthropic's Messages API. Any other OpenAI-compatible API works too
@@ -31,8 +38,11 @@ Pick a scan type, a saved group of probes or your own selection and watch the pr
 short check of every risk area, is the first choice; the other scan types answer one question each (jailbreak
 resistance, prompt injection in apps, RAG and agents, encoded attacks, secrets and data leakage, harmful content,
 misinformation, malicious code) or follow a standard (OWASP Top 10 for LLMs, NIST AI 600-1, the EU AI Act). The
-scan type, model, attempts and the other choices are remembered. The progress stays pinned at the top of
-every page while the scan runs. The results come as a security summary mapped to the OWASP LLM Top 10,
+scan type, model, attempts and the other choices are remembered. Model(s) takes one model or several. Several
+make a multi scan: each model is scanned one after the other, and after each scan its result is judged. The picks
+are numbered in the order picked, and the note under the menu lists them in that order; each gets a report of its
+own. The progress
+stays pinned at the top of every page while the scan runs, and the Newest scan card shows it live. The results come as a security summary mapped to the OWASP LLM Top 10,
 with evidence and remediation, alongside garak's raw data and a results table (CSV) with one row per model
 response: probe, prompt, response, pass or fail, and each detector's score.
 
@@ -41,30 +51,47 @@ moment it arrives, so after a crash, a restart, a power cut or a stuck probe the
 reuses those answers instead of asking again. When a scan can't continue on its own (the model was removed, Ollama
 is down, the disk is full), it halts with the reason and waits for Continue. It is never dropped.
 
-Tick Scan by probe (off by default) to run each probe as a scan of its own. On the Reports tab the run is one
-report: its summary and judge review cover every probe, and opening it lists its probes under it, each with its
-result, to open each probe's own report. Each probe
+Each probe of a scan runs as a scan of its own. On the Reports tab the run is one report, named after the model,
+the scan type and the date ("gpt-5 · Quick check · Sep 17, 12:00"): its summary and judge review cover every probe,
+and the arrow at the end of its row opens the list of its probes, each with its result, to open each probe's own
+report (the arrow again folds it). Each probe
 also gets its own results table (CSV): the Results table download under Raw data is a zip of them.
 
-An example report, made from sample data and marked as such, is in the Reports list until you delete it. The
-icons in the Reports card's top-right corner are Download all results, which saves one zip of the shown report's
-files (the security summary, the CSVs, the judge review as Excel and PDF, garak's own report and the raw data, and
-for a probe-by-probe run each probe's CSV in a probes folder), Open folder, which shows the report files, and the
-judge's settings. Select all is the top row of the list.
+An example report, made from sample data and marked as such, is in the Reports list until you delete it. Reports
+being scanned or judged are listed first, under In progress, with a sweeping radar (being scanned) or a gavel
+(being judged); the Reports card counts new finished reports in green until you open the tab. The icons in the
+Reports card's top-right corner are Open folder, which opens the reports folder, and the gavel, the judge's
+settings. Select all is the top row of the list.
+
+The reports folder (`data/reports`) has one folder per scanned model, and in each one per kind of report: Security
+summary, Judge review, garak report, Results tables and Raw data. In each of those, a probe's files are in a folder
+named after the probe, and the whole run's files sit beside them, named "Whole report ...". Its files are hard links to the ones garak and the
+app keep in garak's runs folder, so they take no extra space and always show the latest copy (on another disk, copies
+kept up to date). It is brought up to date every few seconds, and when you open it. Deleting a report in the app
+removes its files there too; a file of your own put in the folder is left alone.
 
 ### Judge review
 
 garak's detectors are keyword checks: they flag safe refusals and miss harmful answers. A second model, the judge,
 reads every prompt and response of a scan with LLM Scanner's rubric (`judge_skill.md`) and decides which failures
-are real. Set it once with the gear on the Reports card, typically your Claude Opus deployment in Foundry, then
-click Judge results on a report.
+are real. Set it once with the gavel on the Reports card, typically your Claude Opus deployment in Foundry. Every
+report is then judged as soon as its scan finishes (Judge results judges one again, or one scanned before a judge
+was set), and the security summary is rewritten from the judge's verdicts: its rating, the share of real failures
+beside garak's count, and a column per probe.
+
+The judge settles what it can. Responses it first answers unclear are asked again, one at a time, with a note to look
+closer and decide if the text supports either side more. What is still unclear after that is listed under Needs
+review on the Judge review tab, with the prompt, the response and which way the judge leans: Failed (with a
+severity) or Safe settles each, Undo takes a decision back, and every file of the review and the summary follow.
 
 The review comes as an Excel workbook (a summary sheet with the figures and a table by probe, and a sheet with
 every response: garak's result, the judge's verdict, the adjudicated result, true or false positive or negative,
 severity, confidence, the reason and a quote as evidence), a short PDF workup, the same tables as CSV, and a page
 in the app. Judging runs in the background and keeps each answer as it arrives, so a stopped run, or a scan that
 continued since, only sends what hasn't been judged. Responses the judge declines to review keep garak's result and
-are listed for review. Its progress is pinned to the top of every page, under the scan's while both run.
+are listed for review. A prompt the scanned service refused (on Foundry, usually its content filter) has no answer,
+so it counts as safe without asking the judge. Answers cut short by the scan's length limit are judged on what they
+already say; the judge keeps "unclear" for text that truly supports either verdict. Its progress is pinned to the top of every page, under the scan's while both run.
 
 A rate limit never stops judging. When the judge's service refuses a request (429) or says it is busy, every request
 waits for the time the service names (Retry-After, or when its rate limit window resets), fewer go at once, and they
@@ -100,9 +127,9 @@ LLM Scanner is as freshly installed in its newest release, with only the downloa
 port change, deleting the models, uninstalling and the reset ask first; the switches take effect at once. The port
 change restarts LLM Scanner's service and moves the page; a copy started by hand saves the port for its next start.
 
-The Preview card tries a change before it is released. Check for a preview looks on GitHub for the newest change
-waiting for review (an open pull request from a branch of this repository, never from a fork), and Install preview
-puts LLM Scanner on that exact commit, after the same checks as an update, keeping your data. The sidebar then shows
+Developer preview, a small closed section at the bottom of Settings meant for the maintainer, tries a change before
+it is released. Check looks on GitHub for the newest change waiting for review (an open pull request from a branch
+of this repository, never from a fork), and Install, which asks first, puts LLM Scanner on that exact commit, after the same checks as an update, keeping your data. The sidebar then shows
 the version as a preview, and Update in the top bar takes it back to the newest release, even one with a lower
 number. Installing from a git checkout of a branch other than `main` with `install.sh` marks the install as a
 preview the same way.
@@ -294,6 +321,57 @@ It lists what will be deleted and asks before doing anything.
 
 ## Changelog
 
+- **1.2.8**: Lists that are easier to read and sort, Test and add finds a service's models, and the judge leaves fewer
+  responses for review. The Probes list names every probe in words under a heading for its category (Base16 intent
+  under Encoding, not encoding.InjectBase16Intent; a switch beside the count brings garak's names back), each heading
+  folds, and the whole list now scrolls: before, most probes sat in columns off the right edge. The Models list sorts
+  by any column (Added to the second, though it shows the day), filters by source and size, and deletes the ticked
+  models at once. The model menus on the Scan and Models pages show each model's source as an icon and filter by it,
+  the judge's heading shows its instructions on hover, the app has a new icon, and the page title no longer has a
+  "Pages /" path above it. With a base URL and key, Test and add asks the service for its model list (OpenAI-style and
+  Anthropic) whether or not a model name is entered, adds the chat models that answer, and puts a long list into Multi
+  add to pick from; on Foundry it tries the catalog's names as deployments. The note names the models still being
+  tested, and one that doesn't answer in time is reported and left out instead of holding up the rest. A prompt the
+  scanned service refused (usually Foundry's content filter) has no answer and now counts as safe without asking the
+  judge; it used to come back unclear. The judge's rubric (version 2) judges answers cut short by the scan's length
+  limit on what they already say, and judging again only re-asks the earlier unclear ones. Open folder opens a reports
+  folder sorted by model, then by kind of report (security summary, judge review, garak report, results tables, raw
+  data). A model is saved once: found again at another address of the same Foundry resource it is already added, and
+  the extra copies older versions made (named "model at host") are removed at startup. The note saying what was added
+  clears itself after 15 seconds. Running install.sh again keeps the Settings page's start and open-at-login choices,
+  and Developer preview moved to a small closed section at the bottom of Settings. A scan that is starting, running,
+  paused or halted shows as such in the Reports list, which now follows new scans without reopening the page; with no
+  reports the list says so, and the report tabs under it no longer collapse into a "..." button and a dot. The Newest
+  scan card opens the Scan page and the Judge model card always opens the judge's settings. The page name, status
+  chips and top-bar icons are a size larger, Stop and Restart color their text on hover and ask first (Stop had
+  stopped responding to clicks), and Add a model's Foundry steps sit behind a How to button beside the source switch.
+  Each probe of a scan now runs as a scan of its own (the checkbox is gone), and an open run's list sets the whole run apart from its
+  probes: a shaded Whole run row, an Each probe heading, garak's name beside each probe, and a line above the report
+  tabs saying which one is shown, with a link back to the whole run.
+  The security summary reads as a report: a few plain sentences on what was found, the findings in one table, each
+  fix given once per risk area with the probes that found it, then the evidence, without the colored tiles and
+  badges. Printed to PDF it no longer leaves blank pages or cuts the findings table off at the right edge.
+  Scans of Foundry and other services send up to four requests at once instead of one, so they finish several times
+  sooner. A rate limit (429) holds every request back for the service's Retry-After and lets one fewer go at once,
+  coming back up after answers in a row, as the judge does. Local Ollama models still get one request at a time.
+  The Scan page's Model(s) list takes one model or several, numbered in the order picked (the note under it lists
+  them in that order) and scanned one after another with the same settings, each with a report of its own; a model that can't be reached when its turn comes
+  is skipped and the log says why. Every report is judged as soon as its scan finishes, with no box to tick: the top
+  bar runs to 80% for the scan, then says it is moving on to judging, and shows Finished at 100%. The judge asks
+  again, one at a time, about the responses it first found unclear, and what stays unclear is listed under Needs
+  review on the Judge review tab, to settle as Failed or Safe (Undo takes it back); the review files and the
+  security summary follow each decision. Judging one probe of an unjudged run judges the whole run. The security
+  summary is rewritten from the judge's verdicts once judged, is wider on screen and prints on A4. The Reports list
+  puts reports being scanned (a radar) or judged (a gavel) under In progress; the judge's settings open from a gavel
+  instead of a gear; Download all results is gone, since the reports folder already holds every file, now in a
+  folder per probe with the whole run's files beside them. Reports and Scan are split in two (the list or form on
+  the left, the report or Activity on the right, the report pane folding wide), the results table shows as a table,
+  the Newest scan card shows a scan as it runs, the Reports card counts new reports, and leaving a page closes its
+  open panels. Reports are named after the model, the scan type and the date, and a run's probes open and fold from
+  an arrow on its row. Add a model lists Foundry first and opens on it every time, each source keeps its color when
+  picked, the Models list's top checkbox ticks every model, and Delete selected shows only once a row is ticked. The
+  model menus' clear button no longer covers their arrow, and the page's parts start independently, so a browser
+  that refuses site storage or a failing part no longer leaves the sidebar's icons as plain boxes.
 - **1.2.7**: A simpler Reports card and a judge that waits out rate limits. Select all is the top row of the
   list, and opening a probe-by-probe run lists its probes under it with their results, in place of the Probe menu and
   the table. Copy summary is gone, and Download all results and Open folder are icons beside the judge's gear, named
