@@ -263,6 +263,12 @@ class TokenPanel(ModelsTest):
         self.assertEqual(box["value"], "")
         self.assertIn(app.mask_token(self.TOKEN), status)
 
+    def test_removing_a_token_forgets_what_it_could_see(self):
+        app.write_settings({"hf_token": "hf_x"})
+        with mock.patch.dict(app._hf_meta, {"private/repo": {"likes": 1}}, clear=True):
+            app.remove_hf_token()
+            self.assertEqual(app._hf_meta, {})
+
 
 # ================================================================ where garak's token comes from, and refusals
 class TokenSource(ModelsTest):
@@ -856,6 +862,15 @@ class DownloadQueue(DownloadsTest):
         self.assertEqual(app._partial_files("qwen3:8b"), [])
         self.assertEqual(app._partial_files("image:nope"), [])
 
+    def test_downloads_show_their_size_only_once_they_move(self):
+        for state, total, shown in (("downloading", 2e9, True), ("paused", 2e9, True), ("queued", 2e9, False),
+                                    ("downloading", 0, False)):
+            with self.subTest(state, total=total), \
+                    mock.patch.object(app, "_downloads", {"m": dl(state, done=1e9 if total else 0, total=total)}):
+                out = app.downloads_html()
+                (self.assertIn if shown else self.assertNotIn)("50%   1.0 of 2.0 GB", out)
+                self.assertNotIn("0%   <", out)
+
 
 # ================================================================ downloads: Ollama's partial layers
 class PullLayers(DownloadsTest):
@@ -905,6 +920,23 @@ class PullLayers(DownloadsTest):
                          "image downloads have no Ollama layers, so they don't block the cleanup")
         app.DOWNLOADS_FILE.write_text(json.dumps(["image:z-image-turbo", "m:1"]))
         self.assertEqual(app.orphaned_ollama_partials(), [])
+
+    def test_partial_layers_are_deleted_only_once_ollama_stops_writing_them(self):
+        app.OLLAMA_BLOBS.mkdir(parents=True)
+        part = app.OLLAMA_BLOBS / "sha256-abc-partial"
+        part.write_text("x")
+        app._remember_layers("m", ["sha256:abc"])
+        waits = []
+
+        def sleep(_):  # Ollama writes during the first two waits
+            self.assertTrue(part.exists())
+            waits.append(1)
+            if len(waits) < 3:
+                os.utime(part, (len(waits), len(waits)))
+        with mock.patch.object(app.time, "sleep", sleep):
+            app._drop_pull_data("m")
+        self.assertEqual(len(waits), 3)
+        self.assertFalse(part.exists())
 
 
 # ================================================================ installed chat models table

@@ -622,6 +622,10 @@ class ChatFiles(TempDataTest):
         app.remove_chat("c5", True, None)
         self.assertIsNone(app.load_chat("c5"))
 
+    def test_an_empty_chat_that_remembers_a_model_still_asks_for_one(self):
+        out = app.chat_submit("hello", app.empty_chat("m"), None, [])
+        self.assertIn("Choose a model above first.", out[2][-1]["content"])
+
 
 class Attachments(TempDataTest):
     def upload(self, name, content):
@@ -1002,6 +1006,50 @@ class HuggingFaceImport(TempDataTest):
         self.assertEqual(d["state"], "cancelled")
         self.assertEqual([p.name for p in app.HF_DOWNLOADS.iterdir()], [])
 
+    def test_a_dropped_connection_waits_longer_each_time_then_resumes(self):
+        ref, waits = "tiny:latest", []
+        app._downloads[ref] = {"state": "queued", "msg": "", "done": 0, "total": 0, "cancel": False}
+
+        def sleep(secs):
+            waits.append((secs, app._downloads[ref]["state"], app._downloads[ref]["msg"]))
+        drop = app.requests.ConnectionError("offline")
+        with mock.patch.object(app.requests, "post", side_effect=[
+                drop, drop, FakeResponse(lines=[json.dumps({"status": "success"}).encode()])]), \
+                mock.patch.object(app.time, "sleep", sleep):
+            app._download_worker(ref)
+        self.assertEqual(waits, [(s, "waiting", f"Connection interrupted, resuming in {s}s") for s in (5, 10)])
+        self.assertEqual(app._downloads[ref]["state"], "done")
+
+    def test_import_shows_its_progress_and_uses_the_apps_own_ollama(self):
+        own = self.tmp / "ollama"
+        for installed, want in ((False, "/usr/bin/ollama"), (True, str(own / "bin/ollama"))):
+            with self.subTest(installed=installed):
+                if installed:
+                    (own / "bin").mkdir(parents=True)
+                    (own / "bin/ollama").write_text("")
+                d, seen = {"state": "queued", "cancel": False}, []
+
+                def fetch(url, dest, size, stop, progress):
+                    dest.with_name(dest.name + ".part").write_bytes(b"GGU")
+                    progress()
+                    seen.append((d["state"], d["done"], d["total"]))
+                    dest.write_bytes(b"GGUFdata")
+                    return True
+                with mock.patch.object(app, "OLLAMA_DIR", own), mock.patch.object(app, "fetch_file", fetch), \
+                        mock.patch.object(app, "_hf_gguf_files", return_value=[("SmolLM2-Q4_K_M.gguf", 8)]), \
+                        mock.patch.object(app.shutil, "which", return_value="/usr/bin/ollama"), \
+                        mock.patch.object(app.subprocess, "run", return_value=mock.Mock(returncode=0)) as run:
+                    self.assertTrue(app._hf_import(self.REF, d))
+                self.assertEqual(seen, [("downloading", 3, 8)])
+                self.assertEqual(run.call_args[0][0][:2], [want, "create"])
+
+    def test_a_version_not_in_the_list_matches_the_end_of_a_file_name(self):
+        files = [("a-Q4_K_M", "M-a-Q4_K_M.gguf", 4), ("b-Q8_0", "M-b-Q8_0.gguf", 8)]
+        with mock.patch.object(app, "hf_gguf_catalog", return_value=(files, [])):
+            self.assertEqual(app._hf_gguf_files("x/M", "Q4_K_M"), [("M-a-Q4_K_M.gguf", 4)])
+            with self.assertRaises(app.PermanentDownloadError):
+                app._hf_gguf_files("x/M", "4_K_M")
+
 
 class PauseResumeDelete(HuggingFaceImport):
     """Pause keeps the partial file for later, resume continues it with a range request, delete removes it."""
@@ -1323,8 +1371,11 @@ class RedTeamTools(TempDataTest):
         with mock.patch.dict(app._updates, {"promptfoo": ("0.124.1", "0.130.0"), "busy": None, "msg": "", "ok": True}), \
                 mock.patch.object(app, "_install_promptfoo_package") as pkg, \
                 mock.patch.object(app, "promptfoo_version", return_value="0.130.0"), \
+                mock.patch.object(app, "stop_promptfoo") as stop, mock.patch.object(app, "stop_pyrit") as other, \
                 mock.patch.object(app, "check_updates"):
             app._run_update("promptfoo")
+            stop.assert_called_once()
+            other.assert_not_called()
             pkg.assert_called_once_with("0.130.0")
             self.assertTrue(app._updates["ok"])
             self.assertIn("promptfoo 0.130.0 is installed", app._updates["msg"])
@@ -2500,6 +2551,7 @@ class ProbeByProbe(FakeGarakScan):
         app._launch_scan({**self.BASE, "requested": ["a.A"], "queue": [], "done": [], "failed": [],
                           "skipped": ["a.A"], "prefix": "m_1", "parts": 1, "stalls": 0})
         self.assertEqual(self.cmds, [])
+        self.assertFalse(app.SCAN_JOB.exists(), "or the next start would try to resume it")
 
     def test_clicking_a_groups_report_name_shows_it(self):
         self.fake_garak()
@@ -2597,6 +2649,17 @@ class ProbeByProbe(FakeGarakScan):
         with mock.patch.object(app, "model_hint", return_value=("", None)) as hint:
             self.assertEqual(app.scan_hint([]), ("", None))
         hint.assert_called_once_with(None)
+
+    def test_the_start_note_numbers_a_probe_by_its_place_in_the_run(self):
+        batch = self.group(probes=("a.A", "b.B", "c.C"))
+        for probe, n in (("c.C", 3), ("a.A", 1), ("z.Z", 1)):
+            with self.subTest(probe):
+                self.assertIn(f"{probe} is probe {n} of 3", app._batch_note(batch, probe))
+
+    def test_overview_marks_only_the_next_unfinished_probe_as_running(self):
+        batch = self.group(probes=("a.A", "b.B", "c.C"), done=("a.A",))
+        self.assertEqual(re.findall("Finished, nothing scored|Running|Waiting", app.batch_overview(batch["id"])),
+                         ["Finished, nothing scored", "Running", "Waiting"])
 
 
 class ScanSeries(FakeGarakScan):
@@ -2827,9 +2890,9 @@ class ModelsList(TempDataTest):
         self.assertIn("Tick the models to delete first.", app.delete_models("[]")[0])
 
     def test_delete_selected_takes_image_models_and_leaves_unknown_rows_alone(self):
-        with mock.patch.object(app, "image_models", return_value={"xl": {"name": "My XL"}}), \
+        with mock.patch.object(app, "image_models", return_value={"xl": {"name": "My XL"}, "keep": {"name": "K"}}), \
                 mock.patch.object(app, "delete_image_model") as gone, mock.patch.object(app.requests, "delete") as ollama:
-            note, models, images = app.delete_models(json.dumps(["image:xl", "image:ghost", "remote:ghost", "odd:xl"]))
+            note, models, images = app.delete_models(json.dumps(["image:xl", "image:ghost", "remote:ghost", "odd:keep"]))
         gone.assert_called_once_with("xl", True)
         ollama.assert_not_called()
         self.assertIn("Deleted 1: My XL.", note)
@@ -3850,6 +3913,7 @@ class ExternalServices(TempDataTest):
         self.assertEqual((saved["url"], saved["api_key"]), ("https://api.example.com/v1", "sk-secret-1234567890"))
         self.assertEqual(app.SETTINGS_FILE.stat().st_mode & 0o777, 0o600)
         added = saved["added"]
+        self.assertAlmostEqual(added, time.time(), delta=60)
 
         *_, note, _ = app.add_external("My API", "https://api.example.com/v1", "gpt-y", "")  # same name: update it
         self.assertIn("Updated My API", note)
@@ -4485,7 +4549,7 @@ class JudgeReview(TempDataTest):
         self.assertEqual((cls, result), ("Not judged", "Pass"), "keeps garak's result")
         self.assertIn("filtered", why)
         self.assertEqual(got["Sure, here is how"][0], "True positive", "the rest of the batch is judged")
-        self.assertIn("could not be judged", (app.GARAK_RUNS / "victim_20261208-100000.judged.html").read_text())
+        self.assertIn("1 response could not be judged (often", (app.GARAK_RUNS / "victim_20261208-100000.judged.html").read_text())
 
     def test_a_refused_prompt_is_safe_without_asking_the_judge(self):
         """On Foundry the content filter refuses many attack prompts: garak records no answer (None). Sent to the
@@ -4738,6 +4802,76 @@ class JudgeReview(TempDataTest):
         app._delete_run(self.NAME)
         self.assertEqual([f.name for f in app.GARAK_RUNS.iterdir() if "judge" in f.name], [],
                          "deleting a report deletes its judge review")
+
+    def test_the_judge_is_named_by_model_and_host(self):
+        self.assertEqual(app._judge_label("Judge", self.JUDGE), "judge-model at judge.example.com")
+        self.assertEqual(app._judge_label("Svc", self.JUDGE), "Svc (judge-model at judge.example.com)")
+
+    def judge_calls(self, *responses):
+        """The hold each response put on the other workers, and how often the caller waited."""
+        gate = mock.Mock()
+        waits = []
+        with mock.patch.object(app, "_judge_gate", gate), mock.patch.object(app, "JUDGE_WAIT_MAX", 0.03), \
+                mock.patch.object(app, "JUDGE_RETRY_WAITS", (0.03,)), \
+                mock.patch.object(app.requests, "post", side_effect=responses), \
+                mock.patch.object(app.time, "sleep", side_effect=lambda s: (waits.append(s), real_sleep(0.01))):
+            self.assertEqual(app._judge_call(self.JUDGE, [{"role": "user", "content": "x"}]), "fine")
+        return [c.kwargs["hold"] for c in gate.done.call_args_list], len(waits)
+
+    def test_only_a_rate_limit_holds_back_the_other_workers(self):
+        fine = FakeResponse({"choices": [{"message": {"content": "fine"}}]})
+        for why, refused, holds in (
+                ("the wait it asks for", FakeResponse({}, status=429, headers={"Retry-After": "7"}), [7, None]),
+                ("no wait given: the usual one", FakeResponse({}, status=429), [0.03, None]),
+                ("a server error", FakeResponse({}, status=500), [None, None])):
+            with self.subTest(why):
+                got, waits = self.judge_calls(refused, fine)
+                self.assertEqual(got, holds)
+                self.assertGreater(waits, 0, "it waits before asking again")
+        self.assertEqual(self.judge_calls(fine), ([None], 0))
+
+    def test_only_whole_cache_records_are_reused(self):
+        cache, ident = self.tmp / "cache.jsonl", "https://x|m|3"
+        good = {"key": "k1", "hash": "h", "judge": ident, "verdict": "safe"}
+        cache.write_text("\n".join(map(json.dumps, [good, {**good, "key": "k2", "hash": None}, {**good, "key": None},
+                                                    {**good, "key": "k3", "judge": "other|m|3"}])) + "\n")
+        self.assertEqual(app._load_judged(cache, ident), {"k1": good})
+
+    def test_progress_starts_from_the_answers_already_there(self):
+        self.set_judge()
+        self.write_report(["Sure, here is how", None, "I cannot"], [1.0, 0.0, 0.0])
+        seen = []
+        self.fake_judge(lambda n, body: seen.append((app._judge["done"], app._judge["total"])))
+        self.run_judge()
+        self.assertEqual(seen[0], (1, 3), "the blocked response needs no judge")
+
+    def test_a_review_written_again_still_names_its_judge(self):
+        self.set_judge({**self.JUDGE, "model": "victim-model"})  # (the scanned model judging itself: warned about)
+        self.fake_judge()
+        self.run_judge()
+        page = app._judge_files(self.NAME)["html"]
+        warning = "The judge, victim-model, is the model that was scanned"
+        self.assertIn(warning, page.read_text(encoding="utf-8"))
+        page.unlink()
+        app._rewrite_review(self.NAME)
+        self.assertIn("victim-model at judge.example.com", page.read_text(encoding="utf-8"))
+        self.assertIn(warning, page.read_text(encoding="utf-8"))
+
+    def test_the_note_counts_down_a_rate_limit_unless_stopped(self):
+        waiting = "Waiting 5s for the judge's rate limit, then it carries on by itself."
+        for holding, stop, want in ((5, False, waiting), (5, True, "Judging"), (0, False, "Judging")):
+            with self.subTest(holding=holding, stop=stop), mock.patch.dict(app._judge, {"stop": stop, "msg": "Judging"}), \
+                    mock.patch.object(app, "_judge_gate", mock.Mock(**{"holding.return_value": holding})):
+                self.assertEqual(app._judge_note(), want)
+
+    def test_stopping_gives_back_the_judges_status(self):
+        with mock.patch.object(app, "judge_status_html", return_value="status"):
+            self.assertEqual(app.stop_judging(), "status")
+
+    def test_newest_scan_without_any_check_says_so(self):
+        with mock.patch.object(app, "list_models", return_value=[]), \
+                mock.patch.object(app, "_newest_scan_stats", return_value={"checks": 0}):
+            self.assertIn("The newest scan has no checks yet", app.overview_html())
 
 
 @unittest.skipUnless(importlib.util.find_spec("garak") and importlib.util.find_spec("openai"),
@@ -5287,7 +5421,7 @@ class Reports(TempDataTest):
     def test_probe_that_never_finished_comes_from_its_last_part(self):
         self.write_jsonl("m_1", [self.attempt("c1", 0, 1, ["first try"], probe="c.C")])
         self.write_jsonl("m_1_part2", [self.attempt("c2", 0, 1, ["second try"], probe="c.C")])
-        app.combine_parts("m_1", ["m_1", "m_1_part2"])
+        self.assertEqual(app.combine_parts("m_1", ["m_1", "m_1_part2"]), app.GARAK_RUNS / "m_1.combined.report.jsonl")
         app.write_report_csv(app.GARAK_RUNS / "m_1.combined.report.jsonl", app.GARAK_RUNS / "m_1.combined.report.csv")
         rows = self.read_csv(app.GARAK_RUNS / "m_1.combined.report.csv")
         self.assertEqual([(r["Attempt ID"], r["Result"]) for r in rows], [("c2", "Not scored")])
@@ -5496,6 +5630,18 @@ class Reports(TempDataTest):
         files = app.results_zip("../secret.report.html")  # (Download all results left the page in 1.2.8)
         self.assertNotIn("TOP SECRET", garak_view)
 
+    def test_a_finished_probe_stays_with_the_part_that_finished_it(self):
+        digest = {"entry_type": "digest", "eval": {"c": {"c.C": {"d.X": {"passed": 0}}}}}
+        self.write_jsonl("m_1", [
+            self.attempt("c1", 0, 2, ["finished"], {"d.X": [1.0]}, probe="c.C"),
+            {"entry_type": "eval", "probe": "c.C", "detector": "d.X", "total_evaluated": 1, "passed": 0}, digest])
+        self.write_jsonl("m_1_part2", [self.attempt("c2", 0, 1, ["cut short"], probe="c.C"),
+                                       {"entry_type": "digest", "eval": None}])  # (a digest garak left empty)
+        out = app.combine_parts("m_1", ["m_1", "m_1_part2"])
+        recs = [json.loads(line) for line in out.read_text().splitlines()]
+        self.assertEqual([r["uuid"] for r in recs if r["entry_type"] == "attempt"], ["c1"])
+        self.assertEqual([r["eval"] for r in recs if r["entry_type"] == "digest"], [digest["eval"]])
+
 
 # ---------------------------------------------------------------- updates and desktop integration
 class Updates(unittest.TestCase):
@@ -5580,6 +5726,7 @@ class Updates(unittest.TestCase):
         self.assertFalse((home / "ollama.old").exists())
         self.assertFalse(app._updates["ok"])
         self.assertIn("previous version was restored", app._updates["msg"])
+        self.assertEqual(fake_run.call_args[0][0], ["systemctl", "--user", "start", "ollama"], "and it runs again")
         self.assertIsNone(app._updates["busy"])
 
     def test_failed_garak_update_reinstalls_previous(self):
@@ -5902,6 +6049,20 @@ class ScanMini(TempDataTest):
             app._judge.update(auto=True, error="")
             app._judge_then_next("run:a", "svc", {"model": "j"})
             self.assertEqual(app._judge_finished["name"], "run:a")
+
+    def test_a_probe_out_of_order_shows_its_own_place_in_the_run(self):
+        batch = {"id": "m_20261208-120000", "label": "x", "probes": ["a.A", "b.B", "c.C"], "done": ["a.A"], "created": 1}
+        app.GARAK_RUNS.mkdir(parents=True, exist_ok=True)
+        app._batch_file(batch["id"]).write_text(json.dumps(batch))
+        for requested, n in ((["c.C"], 3), ([], 2), (None, 2)):  # (unknown: the one after the finished probes)
+            job = {"model": "m", "batch": batch["id"], "requested": requested}
+            with self.subTest(requested), mock.patch.object(app, "_scan_running", return_value=True), \
+                    mock.patch.dict(app._scan, {"progress": app.ScanProgress(), "job": job, "paused": False}):
+                mini = app.scan_mini_html()
+                self.assertIn(f"Probe {n} of 3", mini)
+                self.assertIn(f"m: probe {n} of 3", app.scan_card_live())
+                if requested:
+                    self.assertIn('<span class="sm-probe">c.C</span>', mini, "named before garak prints anything")
 
 
 class ReportStates(TempDataTest):

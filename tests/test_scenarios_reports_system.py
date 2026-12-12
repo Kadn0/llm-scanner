@@ -7,6 +7,7 @@ temporary directory (TempDataTest), HTTP calls, subprocesses, process groups and
 global that a test changes is restored afterwards."""
 
 import csv
+import html
 import json
 import os
 import re
@@ -211,6 +212,15 @@ class ReportNames(RunsTest):
         self.assertEqual(button, upd(value="Delete 2 reports", interactive=True))
         self.assertEqual(shown, a)
 
+    def test_a_run_is_named_by_model_scan_type_and_time(self):
+        when = time.strftime("%b %d, %H:%M", time.localtime(1765000000))
+        for batch, want in (({"model": "hf.co/a/m", "label": "Quick check on hf.co/a/m"}, "a/m · Quick check"),
+                            ({"model": "m", "remote": "Svc", "label": "x on m", "scan_label": "My probes"},
+                             "Svc · My probes"),
+                            ({"model": "m"}, "m")):
+            with self.subTest(want):
+                self.assertEqual(app._run_label({**batch, "id": "r", "created": 1765000000}, None), f"{want} · {when}")
+
 
 class ReportTicking(RunsTest):
     def test_ticking_several_at_once_shows_the_last_one_added(self):
@@ -393,6 +403,16 @@ class ShowReport(RunsTest):
         self.assertIn("Incomplete run", summary)
         self.assertEqual(raw, "")
 
+    def test_a_scan_in_one_part_is_not_called_interrupted(self):
+        _, garak_view, *_ = app.show_report(self.make_run("m_20260917-100000"))
+        self.assertNotIn("This scan was interrupted", str(garak_view))
+
+    def test_result_files_finds_the_runs_files_itself(self):
+        name = self.make_run("m_20260917-100000")
+        files = app.result_files(name)
+        self.assertIn("m_20260917-100000.report.jsonl", [f.name for f in files])
+        self.assertEqual(files, app.result_files(name, app.run_files(name)))
+
 
 class DeleteAndOpenReports(RunsTest):
     def test_delete_run_counts_its_files_and_spares_a_longer_prefix(self):
@@ -475,6 +495,18 @@ class DeleteAndOpenReports(RunsTest):
                 mock.patch.object(app.webbrowser, "open"), mock.patch.object(app.threading, "Thread") as thread:
             app.open_report(name)
         self.assertEqual(thread.call_args.kwargs["args"], ((self.runs / name).as_uri(),))
+
+    def test_reports_folder_opens_with_whichever_opener_there_is(self):
+        for have in ("xdg-open", "open", None):
+            with self.subTest(have), mock.patch.object(app, "sync_reports_folder"), \
+                    mock.patch.object(app.shutil, "which", side_effect=lambda c: f"/bin/{c}" if c == have else None), \
+                    mock.patch.object(app.subprocess, "Popen") as popen:
+                note = app.open_reports_folder()
+                if have:
+                    self.assertEqual(popen.call_args[0][0], [f"/bin/{have}", str(app.REPORTS_DIR)])
+                else:
+                    popen.assert_not_called()
+                    self.assertIn("The reports are in", note)
 
 
 # ---------------------------------------------------------------- security summary (analyst_report.py)
@@ -948,6 +980,15 @@ class OllamaControls(StatusBase):
             self.assertEqual(app.restart_ollama(), "ctl")
         service.assert_called_once_with("restart", True)
 
+    def test_start_with_the_computer_says_why_it_could_not_change(self):
+        for answer, want in ((None, "services aren't installed"),
+                             (mock.Mock(returncode=1, stdout="", stderr="Access denied"), "systemctl said: Access denied")):
+            with self.subTest(want), mock.patch.object(app, "_systemctl", return_value=answer), \
+                    mock.patch.object(app, "runs_at_startup", return_value=False):
+                note, switch = app.set_run_at_startup(True)
+                self.assertIn(want, html.unescape(note))
+                self.assertFalse(switch["value"])
+
 
 # ---------------------------------------------------------------- update checks
 class VersionTuple(unittest.TestCase):
@@ -1173,6 +1214,28 @@ class UpdateBox(UpdatesBase):
         thread.assert_not_called()
         self.assertFalse(app._updates["ok"])
         self.assertEqual(app._updates["msg"], "Wait for the image to finish generating before updating.")
+
+    def test_an_update_that_cannot_start_gives_the_box_back(self):
+        busy = {"p": running_proc()}
+        for why, state, kind, msg in (("updating", (app._updates, {"busy": "garak"}), "app", ""),
+                                      ("restarting", (app._updates, {"restarting": True}), "app", ""),
+                                      ("scanning", (app._proc, busy), "ollama", "running scan"),
+                                      ("drawing", (app._image_proc, busy), "app", "image to finish")):
+            with self.subTest(why), mock.patch.dict(app._updates, {"msg": ""}), mock.patch.dict(*state), \
+                    mock.patch.object(app, "update_controls", return_value="box"), \
+                    mock.patch.object(app.threading, "Thread") as thread:
+                self.assertEqual(app.start_update(kind), "box")
+                thread.assert_not_called()
+                self.assertIn(msg, app._updates["msg"])
+
+    def test_an_update_starts_on_its_own_thread_and_shows_at_once(self):
+        for kind, target, args in (("ollama", app._run_update, ("ollama",)), ("all", app._run_all_updates, ())):
+            with self.subTest(kind), mock.patch.dict(app._updates), \
+                    mock.patch.object(app, "update_controls", return_value="box"), \
+                    mock.patch.object(app.threading, "Thread") as thread:
+                self.assertEqual(app.start_update(kind), "box")
+                self.assertEqual((thread.call_args.kwargs["target"], thread.call_args.kwargs["args"]), (target, args))
+                thread.return_value.start.assert_called_once()
 
 
 # ---------------------------------------------------------------- Red team tools
@@ -1407,6 +1470,17 @@ class Pyrit(RedTeamBase):
         self.assertEqual((home / "pyrit/setup.py").read_text(), "mine")
         self.assertEqual((home / ".pyrit/.pyrit_conf").read_text(), f"conf: {home}\n")
 
+    def test_a_pyrit_that_already_runs_is_not_started_twice(self):
+        backend = self.tmp / "pyrit_backend"
+        backend.write_text("")
+        for ours, answers in ((True, False), (False, True)):
+            with self.subTest(ours=ours), mock.patch.object(app, "PYRIT_BACKEND", backend), \
+                    mock.patch.object(app, "_pyrit_ours", return_value=ours), \
+                    mock.patch.object(app, "_pyrit_answers", return_value=answers), \
+                    mock.patch.object(app, "pyrit_view", return_value="view"), \
+                    mock.patch.object(app.subprocess, "Popen", side_effect=AssertionError("started again")):
+                self.assertEqual(list(app.start_pyrit()), ["view"])
+
 
 # ---------------------------------------------------------------- startup housekeeping
 class LeftoverKinds(TempDataTest):
@@ -1527,6 +1601,17 @@ class ModelListsRefresh(TempDataTest):
         self.assertEqual(scan_type["choices"][-2:], [app.GROUP_PREFIX + "mine", app.CURRENT])
         self.assertIn("mine", groups["choices"])
         self.assertEqual(chat_upd, upd(choices=[("a", "a"), ("b", "b")], value="a", interactive=True, label="Model"))
+
+    def test_the_preview_this_install_is_on(self):
+        for saved, want in (('{"branch": "fix", "sha": "abcdef123"}', True), ('{"sha": "abcdef123"}', False),
+                            ("[1]", False), ("{broken", False), (None, False)):
+            with self.subTest(saved):
+                app.PREVIEW_FILE.unlink(missing_ok=True)
+                if saved:
+                    app.PREVIEW_FILE.write_text(saved)
+                self.assertEqual(app.on_preview(), json.loads(saved) if want else None)
+                self.assertIn("This install is on the " + ("preview fix" if want else f"release {app.APP_VERSION}."),
+                              app.preview_status_html())
 
 
 if __name__ == "__main__":

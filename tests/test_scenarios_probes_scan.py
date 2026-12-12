@@ -204,6 +204,9 @@ class ProbeNames(unittest.TestCase):
         self.assertIn("encoding.InjectBase16Intent", app.filtered_probes("base16 intent", None, False))
         self.assertIn("encoding.InjectBase16Intent", app.filtered_probes("encoding base16", None, False))
 
+    def test_a_probe_called_just_full_keeps_its_name(self):
+        self.assertEqual(app.probe_title("nosuch.Full"), "Full")
+
 
 class GarakNamesSwitch(TempDataTest):
     """The Probes tab's Names switch shows garak's own names everywhere the page names a probe."""
@@ -1032,6 +1035,13 @@ class ScanJobFile(ScanStateTest):
             with self.subTest(part):
                 self.assertEqual(app._part_name({"prefix": "m_1"}, part), want)
 
+    def test_thinking_is_on_only_when_asked_for_and_never_for_a_service(self):
+        service = {"url": "https://x.example/v1", "model": "gpt-x", "api_key": "k"}
+        for asked, target, want in ((False, None, False), (None, None, False), (True, None, True), (True, service, False)):
+            with self.subTest(asked=asked, service=bool(target)):
+                job = app._new_scan_job("m", "Svc" if target else None, target, "Quick check", ["a.A"], 1, 60, asked)
+                self.assertIs(job["thinking"], want)
+
 class UnloadablePlugins(ScanStateTest):
     def test_unloadable_missing_or_corrupt_file_is_empty(self):
         self.assertEqual(app._unloadable(), {})
@@ -1174,6 +1184,33 @@ class StuckProbes(ScanStateTest):
         self.assertRegex(notes[0], r"^No progress for 2m 1\ds\. If the probe is stuck it restarts automatically\.$")
         app._scan["last_progress"] = time.time() - 60
         self.assertEqual(app._scan_notes(), [])
+
+    def recover(self, ollama, **job):
+        job = scan_job(stuck_on="b.B", **job)
+        app._save_scan_job(job)
+        app._scan.update(job=job, why="the model hung", action="restart")
+        self.ollama_up.return_value = ollama
+        with mock.patch.object(app, "_end_process"), mock.patch.object(app, "_disk_problem", return_value=""), \
+                mock.patch.object(app, "_revive_ollama") as revive, mock.patch.object(app, "_launch_scan") as launch:
+            app._recover_scan(job, False)
+        return job, revive, launch
+
+    def test_recovery_frees_ollama_and_carries_on(self):
+        job, revive, launch = self.recover("0.9.0")
+        revive.assert_called_once()
+        launch.assert_called_once()
+        self.assertNotIn("halted", job)
+
+    def test_recovery_halts_when_ollama_stays_down(self):
+        job, _, launch = self.recover(None)
+        launch.assert_not_called()
+        self.assertEqual(app._load_scan_job()["halted"], "the model hung; Ollama could not be restarted")
+
+    def test_recovery_of_a_foundry_scan_does_not_need_ollama(self):
+        job, revive, launch = self.recover(None, remote="Svc")
+        revive.assert_not_called()
+        launch.assert_called_once()
+        self.assertNotIn("halted", job)
 
 
 class ScanControlsWhenIdle(ScanStateTest):
