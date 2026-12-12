@@ -2826,6 +2826,16 @@ class ModelsList(TempDataTest):
         self.assertEqual(models, app.gr.update())
         self.assertIn("Tick the models to delete first.", app.delete_models("[]")[0])
 
+    def test_delete_selected_takes_image_models_and_leaves_unknown_rows_alone(self):
+        with mock.patch.object(app, "image_models", return_value={"xl": {"name": "My XL"}}), \
+                mock.patch.object(app, "delete_image_model") as gone, mock.patch.object(app.requests, "delete") as ollama:
+            note, models, images = app.delete_models(json.dumps(["image:xl", "image:ghost", "remote:ghost", "odd:xl"]))
+        gone.assert_called_once_with("xl", True)
+        ollama.assert_not_called()
+        self.assertIn("Deleted 1: My XL.", note)
+        self.assertEqual(models, app.gr.update(), "the chat models didn't change")
+        self.assertIsInstance(images, float)
+
     def test_disk_total_adds_chat_and_image_models_and_counts_shared_files_once(self):
         keys = list(app.image_models())[:2]
         shared = app.SHARED_DIR / "shared.bin"

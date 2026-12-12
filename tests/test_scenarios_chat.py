@@ -173,17 +173,14 @@ for _name, _query, _want in SEARCH_CASES:
 class ChatIndexScenarios(TempDataTest):
     # BUG: ChatIndex.WORD only knows [a-z0-9], so a query in Cyrillic/CJK has no terms and search() returns every
     # chat instead of only the ones containing the word (app.py ChatIndex.WORD / search, ~lines 955 and 1010).
-    def test_non_latin_query_only_finds_chats_containing_it(self):
+    def test_queries_outside_ascii_find_only_chats_containing_them(self):
         idx = app.ChatIndex()
         idx.add(idx_chat("ru", "Привет", "привет мир", updated=1))
-        idx.add(idx_chat("en", "Hello", "hello world", updated=2))
-        self.assertEqual([c["id"] for c in idx.search("привет")], ["ru"])
-
-    def test_accented_query_finds_the_accented_chat(self):
-        idx = app.ChatIndex()
-        idx.add(idx_chat("a", "Lunch", "meet at the café", updated=1))
-        idx.add(idx_chat("b", "Other", "nothing related", updated=2))
-        self.assertEqual([c["id"] for c in idx.search("café")], ["a"])
+        idx.add(idx_chat("fr", "Lunch", "meet at the café", updated=2))
+        idx.add(idx_chat("en", "Hello", "hello world", updated=3))
+        for query, want in (("привет", ["ru"]), ("café", ["fr"])):
+            with self.subTest(query):
+                self.assertEqual([c["id"] for c in idx.search(query)], want)
 
     def test_punctuation_only_query_lists_all_chats(self):
         idx = search_corpus()

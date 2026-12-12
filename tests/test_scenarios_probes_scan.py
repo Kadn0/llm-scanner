@@ -155,17 +155,13 @@ class ProbeTipAndLabel(FakeCatalogTest):
             app.MODULE_INFO.pop("gamma", None)
             self.assertEqual(app.probe_tip("gamma.Five"), "Off by default in garak.")
 
-    def test_probe_label_keeps_a_140_character_description_whole(self):
-        app.CATALOG["beta.Four"]["desc"] = "x" * 140
-        self.assertEqual(app.probe_label("beta.Four"), "Four\n" + "x" * 140)
-
-    def test_probe_label_truncates_a_141_character_description(self):
-        app.CATALOG["beta.Four"]["desc"] = "y" * 141
-        self.assertEqual(app.probe_label("beta.Four"), "Four\n" + "y" * 137 + "...")
-
-    def test_probe_label_truncation_drops_trailing_space_before_ellipsis(self):
-        app.CATALOG["beta.Four"]["desc"] = "a" * 136 + " " + "b" * 10
-        self.assertEqual(app.probe_label("beta.Four"), "Four\n" + "a" * 136 + "...")
+    def test_probe_label_cuts_descriptions_past_140_characters(self):
+        for why, desc, want in (("140 fits", "x" * 140, "x" * 140),
+                                ("141 is cut", "y" * 141, "y" * 137 + "..."),
+                                ("no space before the dots", "a" * 136 + " " + "b" * 10, "a" * 136 + "...")):
+            with self.subTest(why):
+                app.CATALOG["beta.Four"]["desc"] = desc
+                self.assertEqual(app.probe_label("beta.Four"), "Four\n" + want)
 
     def test_probe_label_is_the_name_in_words_then_the_description(self):
         self.assertEqual(app.probe_label("alpha.Two"), "Two\nSecond alpha probe", "off by default shows as a tag")
@@ -255,29 +251,22 @@ class GarakNamesSwitch(TempDataTest):
 
 # ---------------------------------------------------------------- probe_work / probe_costs
 class ProbeWorkAndCosts(ProbeCostBase):
-    def test_probe_work_of_unmeasured_probe_is_zero(self):
-        self.assertEqual(app.probe_work("never.Measured"), 0)
-
-    def test_probe_work_long_prompt_adds_reading_time(self):
-        app.PROBE_SIZES["x.Long"] = 155
-        app.PROBE_PROMPT_CHARS["x.Long"] = 1200  # 300 tokens to read, a tenth the cost of writing: +30 per prompt
-        self.assertAlmostEqual(app.probe_work("x.Long"), 180.0)
-
-    def test_probe_work_short_prompt_never_counts_below_one_prompt(self):
-        app.PROBE_SIZES["x.Short"] = 40
-        app.PROBE_PROMPT_CHARS["x.Short"] = 4
-        self.assertEqual(app.probe_work("x.Short"), 40)
-
-    def test_probe_work_zero_reply_limit_falls_back_to_garak_default(self):
-        app.PROBE_SIZES["x.Zero"] = 10
-        app.PROBE_REPLY_TOKENS["x.Zero"] = 0
-        self.assertEqual(app.probe_work("x.Zero"), 10)
-
-    def test_probe_work_fractional_turns_scale_and_below_one_count_as_one(self):
-        app.PROBE_SIZES.update({"x.Half": 10, "x.Low": 10})
-        app.PROBE_TURNS.update({"x.Half": 1.5, "x.Low": 0.5})
-        self.assertEqual(app.probe_work("x.Half"), 15)
-        self.assertEqual(app.probe_work("x.Low"), 10)
+    def test_probe_work(self):
+        for why, size, chars, reply, turns, want in (
+                ("never measured", None, None, None, None, 0),
+                # 1200 characters are 300 tokens to read, a tenth the cost of writing: +30 per prompt
+                ("a long prompt adds reading time", 155, 1200, None, None, 180),
+                ("a short one never counts below one prompt", 40, 4, None, None, 40),
+                ("a reply limit of 0 means garak's default", 10, None, 0, None, 10),
+                ("turns multiply", 10, None, None, 1.5, 15),
+                ("less than one turn counts as one", 10, None, None, 0.5, 10)):
+            with self.subTest(why):
+                for table, value in ((app.PROBE_SIZES, size), (app.PROBE_PROMPT_CHARS, chars),
+                                     (app.PROBE_REPLY_TOKENS, reply), (app.PROBE_TURNS, turns)):
+                    table.pop("x.Probe", None)
+                    if value is not None:
+                        table["x.Probe"] = value
+                self.assertAlmostEqual(app.probe_work("x.Probe"), want)
 
     def test_probe_costs_generated_probe_is_very_high_with_zero_work(self):
         app.PROBE_SIZES["zz.Generated"] = 0
@@ -352,14 +341,14 @@ class PresetBuilding(FakeCatalogTest):
         self.assertIn("(LLM01, LLM02, LLM03, LLM04, LLM05, LLM06, LLM07, LLM08, LLM09, LLM10)", desc)
         self.assertTrue(desc.endswith("Thorough; expect several hours."))
 
-    def test_probes_for_tag_prefix_matches_only_active_non_attacker_probes(self):
-        self.assertEqual(app._probes_for(tags=("owasp:",)), ["alpha.One", "beta.Three"])
-
-    def test_probes_for_never_includes_attacker_probes_but_keeps_inactive_ones_named_in_full(self):
-        self.assertEqual(app._probes_for(modules=("atkgen",), probes=("atkgen.Tox", "alpha.Two")), ["alpha.Two"])
-
-    def test_probes_for_without_criteria_selects_nothing(self):
-        self.assertEqual(app._probes_for(), [])
+    def test_probes_for(self):
+        for why, criteria, want in (
+                ("a tag prefix takes active probes, never attackers", {"tags": ("owasp:",)}, ["alpha.One", "beta.Three"]),
+                ("an inactive probe named in full stays, an attacker doesn't",
+                 {"modules": ("atkgen",), "probes": ("atkgen.Tox", "alpha.Two")}, ["alpha.Two"]),
+                ("no criteria, no probes", {}, [])):
+            with self.subTest(why):
+                self.assertEqual(app._probes_for(**criteria), want)
 
     def test_expand_keeps_inactive_probe_named_in_full(self):
         self.assertEqual(app.expand(["alpha.Two"]), ["alpha.Two"])
@@ -478,22 +467,19 @@ class FilteringProbes(FakeCatalogTest):
         self.assertEqual(app.filtered_probes("", "alpha", False), ["alpha.One"])
         self.assertEqual(app.filtered_probes("", "alpha", True), ["alpha.One", "alpha.Two"])
 
-    def test_filtered_probes_query_ignores_case(self):
-        self.assertEqual(app.filtered_probes("ALPHA.ONE", None, True), ["alpha.One"])
-
-    def test_filtered_probes_query_matches_description_text(self):
-        self.assertEqual(app.filtered_probes("encoding", "", False), ["beta.Three"])
-
-    def test_filtered_probes_partial_query(self):
-        self.assertEqual(app.filtered_probes("thr", None, False), ["beta.Three"])
+    def test_filtered_probes_query(self):
+        for why, query, module, off, want in (
+                ("case is ignored", "ALPHA.ONE", None, True, ["alpha.One"]),
+                ("descriptions count", "encoding", "", False, ["beta.Three"]),
+                ("part of a name", "thr", None, False, ["beta.Three"]),
+                ("only spaces", "   ", None, False, ACTIVE),
+                ("spaces around it", "  four  ", None, False, ["beta.Four"])):
+            with self.subTest(why):
+                self.assertEqual(app.filtered_probes(query, module, off), want)
 
     def test_filtered_probes_query_without_match_is_empty(self):
         self.assertEqual(app.filtered_probes("zzz", None, True), [])
         self.assertEqual(app.filtered_probes("thr", "alpha", True), [], "the query matches only in another family")
-
-    def test_filtered_probes_whitespace_query_is_trimmed_or_ignored(self):
-        self.assertEqual(app.filtered_probes("   ", None, False), ACTIVE)
-        self.assertEqual(app.filtered_probes("  four  ", None, False), ["beta.Four"])
 
     def test_filter_probes_offers_labels_and_keeps_only_visible_ticks(self):
         upd, msg = app.filter_probes("", "beta", False, ["alpha.One", "beta.Three"])
@@ -509,13 +495,11 @@ class FilteringProbes(FakeCatalogTest):
     def test_selection_summary_none_means_nothing_selected(self):
         self.assertEqual(app.selection_summary(None), "No probes selected.")
 
-    def test_selection_summary_lists_exactly_eight_without_more(self):
-        self.assertEqual(app.selection_summary([f"p{i}" for i in range(8)]),
-                         "8 selected: p0, p1, p2, p3, p4, p5, p6, p7.")
-
-    def test_selection_summary_nine_shows_eight_and_one_more(self):
-        self.assertEqual(app.selection_summary([f"p{i}" for i in range(9)]),
-                         "9 selected: p0, p1, p2, p3, p4, p5, p6, p7, and 1 more.")
+    def test_selection_summary_names_eight_and_counts_the_rest(self):
+        eight = "p0, p1, p2, p3, p4, p5, p6, p7"
+        for n, want in ((8, f"8 selected: {eight}."), (9, f"9 selected: {eight}, and 1 more.")):
+            with self.subTest(n):
+                self.assertEqual(app.selection_summary([f"p{i}" for i in range(n)]), want)
 
     def test_ticking_in_filtered_view_keeps_hidden_selection(self):
         self.assertEqual(app.probes_ticked(["beta.Three"], "", "beta", False, ["alpha.One"]),
@@ -769,6 +753,18 @@ class ModelInfoAndHint(unittest.TestCase):
         self.assertEqual(text, "4.0 GB model, runs fully on the GPU. This is a reasoning model: thinking is off "
                                "during scans unless you turn it on in Scan settings.")
         self.assertEqual(upd["value"], 300)
+
+    def test_model_hint_at_the_edges_of_its_size_limits(self):
+        gpu = ("RTX", 1.0, 1.0, 20.0, 40.0, 50.0)
+        for size, card, text, timeout in ((17.0, gpu, "runs fully on the GPU", 300), (17.1, gpu, "rest in system memory", None),
+                                          (24.9, None, "on the CPU", 900), (25.0, None, "on the CPU", 1800)):
+            with self.subTest(size), mock.patch.object(app, "list_models", return_value=[]), \
+                    mock.patch.object(app, "model_info", return_value=(size, [])), \
+                    mock.patch.object(app, "gpu_live", return_value=card):
+                got, upd = app.model_hint("m")
+                self.assertIn(text, got)
+                if timeout:
+                    self.assertEqual(upd["value"], timeout)
 
     def test_model_hint_without_gpu_runs_from_system_memory(self):
         with mock.patch.object(app, "list_models", return_value=[]), \
@@ -1031,14 +1027,10 @@ class ScanJobFile(ScanStateTest):
         job["queue"] = ["a.A"]
         self.assertEqual(app._remaining_probes(job), ["a.A"])
 
-    def test_part_name_first_part_has_no_suffix(self):
-        self.assertEqual(app._part_name({"prefix": "m_1"}, 1), "m_1")
-        self.assertEqual(app._part_name({"prefix": "m_1"}, 0), "m_1")
-
-    def test_part_name_later_parts_numbered(self):
-        self.assertEqual(app._part_name({"prefix": "m_1"}, 2), "m_1_part2")
-        self.assertEqual(app._part_name({"prefix": "m_1"}, 12), "m_1_part12")
-
+    def test_part_name_is_numbered_from_the_second_part(self):
+        for part, want in ((0, "m_1"), (1, "m_1"), (2, "m_1_part2"), (12, "m_1_part12")):
+            with self.subTest(part):
+                self.assertEqual(app._part_name({"prefix": "m_1"}, part), want)
 
 class UnloadablePlugins(ScanStateTest):
     def test_unloadable_missing_or_corrupt_file_is_empty(self):
@@ -1292,6 +1284,15 @@ class ResumeAndContinue(ScanStateTest):
         self.assertEqual([v[0] for v in out],
                          ["Ollama is not running. Start it at the top of the page, then press Continue."])
         self.assertEqual(app._load_scan_job()["halted"], "hung")
+
+    def test_continue_halted_refuses_while_another_scan_runs(self):
+        job = scan_job(done=["a.A"], halted="hung", stuck_on="b.B")
+        app._save_scan_job(job)
+        for running, live in ((True, False), (False, True)):
+            with self.subTest(running=running, live=live), mock.patch.object(app, "_scan_running", return_value=running), \
+                    mock.patch.object(app, "_live", return_value=live):
+                self.assertEqual([v[0] for v in app._continue_halted(job, 60, "x")], ["A scan is already running."])
+                self.assertEqual(app._load_scan_job()["halted"], "hung")
 
     def test_continue_halted_with_nothing_left_clears_job(self):
         job = scan_job(queue=["a.A", "b.B"], done=["a.A"], skipped=["b.B"], halted="hung")

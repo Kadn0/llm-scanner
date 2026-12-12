@@ -356,30 +356,24 @@ class HfSearch(ModelsTest):
                          "   2.0 GB   (modified: abliterated / uncensored)")
         self.assertEqual(app.hf_repo_marks({"id": "o/Model-UNCENSORED"}), "   (modified: abliterated / uncensored)")
 
-    def test_catalog_single_file_without_quantization_keeps_its_name(self):
-        self.assertEqual(self.catalog([{"path": "model.gguf", "size": 5}]), ([("model", "model.gguf", 5)], []))
-
-    def test_catalog_drops_the_shared_name_prefix_at_a_separator(self):
-        tree = [{"path": "Llama-3.2-1B-Instruct-Q4_K_M.gguf", "size": 1},
-                {"path": "Llama-3.2-1B-Instruct-Q8_0.gguf", "size": 2}]
-        catalog, _ = self.catalog(tree)
-        self.assertEqual(catalog, [("Q4_K_M", "Llama-3.2-1B-Instruct-Q4_K_M.gguf", 1),
-                                   ("Q8_0", "Llama-3.2-1B-Instruct-Q8_0.gguf", 2)])
-
-    def test_catalog_reads_uppercase_gguf_extensions(self):
-        catalog, _ = self.catalog([{"path": "sub/Model-Q4_K_M.GGUF", "size": 1},
-                                   {"path": "sub/Model-Q8_0.GGUF", "size": 2}])
-        self.assertEqual(catalog, [("Q4_K_M", "sub/Model-Q4_K_M.GGUF", 1), ("Q8_0", "sub/Model-Q8_0.GGUF", 2)])
-
-    def test_catalog_unrelated_file_names_fall_back_to_the_quantization(self):
-        catalog, _ = self.catalog([{"path": "alpha-Q4_K_M.gguf", "size": 1}, {"path": "beta-Q8_0.gguf"}])
-        self.assertEqual(catalog, [("Q4_K_M", "alpha-Q4_K_M.gguf", 1), ("Q8_0", "beta-Q8_0.gguf", 0)])
-
-    def test_catalog_lists_projectors_apart_and_ignores_other_files(self):
-        tree = [{"path": "README.md", "size": 1}, {"path": "model.safetensors", "size": 9},
-                {"path": "M-Q4_K_M.gguf", "size": 4}, {"path": "mmproj-M-f16.gguf", "size": 1},
-                {"path": "M.imatrix.gguf", "size": 2}]
-        self.assertEqual(self.catalog(tree), ([("Q4_K_M", "M-Q4_K_M.gguf", 4)], [("mmproj-M-f16.gguf", 1)]))
+    def test_catalog_names_each_version(self):
+        llama = "Llama-3.2-1B-Instruct-"
+        for why, files, want, projectors in (
+                ("one file without a quantization keeps its name", {"model.gguf": 5}, [("model", "model.gguf", 5)], []),
+                ("unrelated names fall back to the quantization, a missing size is 0",
+                 {"alpha-Q4_K_M.gguf": 1, "beta-Q8_0.gguf": None},
+                 [("Q4_K_M", "alpha-Q4_K_M.gguf", 1), ("Q8_0", "beta-Q8_0.gguf", 0)], []),
+                ("projectors are apart, other files left out",
+                 {"README.md": 1, "model.safetensors": 9, "M-Q4_K_M.gguf": 4, "mmproj-M-f16.gguf": 1, "M.imatrix.gguf": 2},
+                 [("Q4_K_M", "M-Q4_K_M.gguf", 4)], [("mmproj-M-f16.gguf", 1)]),
+                ("the shared start of the name is dropped at a separator",
+                 {llama + "Q4_K_M.gguf": 1, llama + "Q8_0.gguf": 2},
+                 [("Q4_K_M", llama + "Q4_K_M.gguf", 1), ("Q8_0", llama + "Q8_0.gguf", 2)], []),
+                ("an uppercase extension", {"sub/Model-Q4_K_M.GGUF": 1, "sub/Model-Q8_0.GGUF": 2},
+                 [("Q4_K_M", "sub/Model-Q4_K_M.GGUF", 1), ("Q8_0", "sub/Model-Q8_0.GGUF", 2)], [])):
+            with self.subTest(why):
+                tree = [{"path": p} if size is None else {"path": p, "size": size} for p, size in files.items()]
+                self.assertEqual(self.catalog(tree), (want, projectors))
 
     def test_catalog_missing_repository_is_a_permanent_error(self):
         with mock.patch.object(app.requests, "get",
@@ -467,14 +461,12 @@ class OllamaSearch(ModelsTest):
         with mock.patch.object(app.requests, "get", return_value=self.page(body)):
             self.assertEqual(app.ollama_versions("qwen3"), [(5.2, "qwen3:8b")])
 
-    def test_best_version_exactly_at_the_budget_fits(self):
-        with mock.patch.object(app, "VRAM_BUDGET_GB", 5.0):
-            self.assertEqual(app.best_version([(4.0, "a"), (5.0, "b"), (6.0, "c")]), "b")
-
-    def test_best_version_tie_prefers_the_shorter_tag(self):
-        with mock.patch.object(app, "VRAM_BUDGET_GB", 7.5):
-            self.assertEqual(app.best_version([(4.0, "m:q4_K_M"), (4.0, "m:q4")]), "m:q4")
-
+    def test_best_version(self):
+        for why, budget, versions, want in (
+                ("exactly the budget fits", 5.0, [(4.0, "a"), (5.0, "b"), (6.0, "c")], "b"),
+                ("a tie goes to the shorter tag", 7.5, [(4.0, "m:q4_K_M"), (4.0, "m:q4")], "m:q4")):
+            with self.subTest(why), mock.patch.object(app, "VRAM_BUDGET_GB", budget):
+                self.assertEqual(app.best_version(versions), want)
 
 # ================================================================ search and version pickers (generators)
 class SearchFlow(ModelsTest):
@@ -655,18 +647,15 @@ class DownloadErrors(ModelsTest):
         app.DOWNLOADS_FILE.write_text("null")
         self.assertEqual(app._pending(), [])
 
-    def test_response_error_uses_the_message_field(self):
-        r = FakeResponse({"message": "rate limited"}, status=429)
-        self.assertEqual(app.response_error(r, "Op"), "Op failed (HTTP 429): rate limited")
-
-    def test_response_error_for_non_object_bodies(self):
-        self.assertEqual(app.response_error(FakeResponse(["a", "b"], status=500), "Op"),
-                         "Op failed (HTTP 500): ['a', 'b']")
-        self.assertEqual(app.response_error(FakeResponse(None, status=502), "Op"), "Op failed (HTTP 502)")
-
-    def test_response_error_collapses_whitespace_and_truncates(self):
-        r = FakeResponse({"error": "x\n\n  y " + "z" * 600}, status=400)
-        self.assertEqual(app.response_error(r, "Op"), "Op failed (HTTP 400): x y " + "z" * 496)
+    def test_response_error(self):
+        for why, body, status, want in (
+                ("the message field", {"message": "rate limited"}, 429, "Op failed (HTTP 429): rate limited"),
+                ("a list", ["a", "b"], 500, "Op failed (HTTP 500): ['a', 'b']"),
+                ("no body", None, 502, "Op failed (HTTP 502)"),
+                ("spaces collapse and long text is cut", {"error": "x\n\n  y " + "z" * 600}, 400,
+                 "Op failed (HTTP 400): x y " + "z" * 496)):
+            with self.subTest(why):
+                self.assertEqual(app.response_error(FakeResponse(body, status=status), "Op"), want)
 
     def test_refusal_with_an_environment_token_blames_the_account(self):
         with mock.patch.dict(os.environ, {"HF_TOKEN": "hf_env_token"}):

@@ -188,19 +188,12 @@ for _role in ("diffusion-model", "llm", "vae"):
 
 # ---------------------------------------------------------------- slugs and families
 class SlugAndFamily(unittest.TestCase):
-    def test_slug_lowercases_and_joins_with_dashes(self):
-        self.assertEqual(app._slug("City96/FLUX.1-schnell-gguf"), "city96-flux-1-schnell-gguf")
-
-    def test_slug_drops_unicode_and_edge_dashes(self):
-        self.assertEqual(app._slug("  Ünïcode Modèl!  "), "n-code-mod-l")
-        self.assertEqual(app._slug("---"), "")
-        self.assertEqual(app._slug(""), "")
-
-    def test_slug_is_cut_to_80_without_trailing_dash(self):
-        self.assertEqual(app._slug("a" * 200), "a" * 80)
-        cut = app._slug("a" * 79 + "-bbbb")  # the 80th character is the dash
-        self.assertEqual(cut, "a" * 79)
-
+    def test_slug(self):
+        for name, want in (("City96/FLUX.1-schnell-gguf", "city96-flux-1-schnell-gguf"),
+                           ("  Ünïcode Modèl!  ", "n-code-mod-l"), ("---", ""), ("", ""),
+                           ("a" * 200, "a" * 80), ("a" * 79 + "-bbbb", "a" * 79)):  # (the 80th character is the dash)
+            with self.subTest(name):
+                self.assertEqual(app._slug(name), want)
 
 FAMILY_CASES = [
     ("tongyi_z_image_turbo", "Tongyi-MAI/Z-Image-Turbo", "z-image", ""),
@@ -307,16 +300,13 @@ class Search(ImagesBase):
         return outs, get, sleep
 
     def test_empty_query_asks_for_a_name(self):
-        outs, get, _ = self.search("")
-        self.assertEqual(len(outs), 1)
-        self.assertIn("Enter a model name to search.", outs[0][2])
-        self.assertFalse(outs[0][3]["interactive"])
-        get.assert_not_called()
-
-    def test_whitespace_query_asks_for_a_name(self):
-        outs, get, _ = self.search("   \t ")
-        self.assertIn("Enter a model name", outs[-1][2])
-        get.assert_not_called()
+        for query in ("", "   \t "):
+            with self.subTest(query):
+                outs, get, _ = self.search(query)
+                self.assertEqual(len(outs), 1)
+                self.assertIn("Enter a model name to search.", outs[0][2])
+                self.assertFalse(outs[0][3]["interactive"])
+                get.assert_not_called()
 
     def test_link_with_tree_path_skips_the_api(self):
         outs, get, _ = self.search(f"https://huggingface.co/{FLUX_REPO}/tree/main")
@@ -911,14 +901,12 @@ class Generate(ImagesBase):
         self.unload.assert_not_called()
 
     def test_empty_prompt_is_refused(self):
-        outs = self.run_gen(prompt="")
-        self.assertIn("Describe the image you want.", outs[-1][1])
-        self.assertFalse(self.log.exists())
-
-    def test_none_prompt_is_refused(self):
-        outs = self.run_gen(prompt=None)
-        self.assertIn("Describe the image you want.", outs[-1][1])
-        self.assertEqual(len(outs), 1)
+        for prompt in ("", None):
+            with self.subTest(prompt):
+                outs = self.run_gen(prompt=prompt)
+                self.assertEqual(len(outs), 1)
+                self.assertIn("Describe the image you want.", outs[0][1])
+                self.assertFalse(self.log.exists())
 
     def test_unicode_prompt_reaches_engine_and_settings(self):
         prompt = "un chat 🐱 sous la pluie — 雨の夜"
@@ -1115,16 +1103,12 @@ for _label, (_w, _h) in app.IMAGE_SIZES.items():
 
 
 class StopAndDelete(ImagesBase):
-    def test_stop_without_generation_sends_nothing(self):
-        with mock.patch.object(app.os, "killpg") as kill:
-            app.stop_image()
-        kill.assert_not_called()
-
-    def test_stop_after_generation_finished_sends_nothing(self):
-        app._image_proc["p"] = mock.Mock(pid=4242, **{"poll.return_value": 0})
-        with mock.patch.object(app.os, "killpg") as kill:
-            app.stop_image()
-        kill.assert_not_called()
+    def test_stop_with_nothing_running_sends_nothing(self):
+        for why, proc in (("never started", None), ("finished", mock.Mock(pid=4242, **{"poll.return_value": 0}))):
+            with self.subTest(why), mock.patch.object(app.os, "killpg") as kill:
+                app._image_proc["p"] = proc
+                app.stop_image()
+                kill.assert_not_called()
 
     def gallery_with(self, *names):
         app.IMAGES_DIR.mkdir(parents=True, exist_ok=True)
@@ -1132,10 +1116,12 @@ class StopAndDelete(ImagesBase):
             (app.IMAGES_DIR / n).write_bytes(PNG)
             (app.IMAGES_DIR / n).with_suffix(".json").write_text("{}")
 
-    def test_unknown_name_changes_nothing(self):
+    def test_unknown_or_empty_name_changes_nothing(self):
         self.gallery_with("keep.png")
-        self.assertEqual(app.delete_gallery_image("nope.png"), (app.gr.update(), app.gr.update(), ""))
-        self.assertTrue((app.IMAGES_DIR / "keep.png").exists())
+        for name in ("nope.png", None, "", "."):
+            with self.subTest(name):
+                self.assertEqual(app.delete_gallery_image(name), (app.gr.update(), app.gr.update(), ""))
+                self.assertTrue((app.IMAGES_DIR / "keep.png").exists())
 
     def test_nested_traversal_only_touches_gallery_copy(self):
         self.gallery_with("x.png")
@@ -1159,13 +1145,6 @@ class StopAndDelete(ImagesBase):
         self.gallery_with("a.png")
         app.delete_gallery_image("a.json")
         self.assertTrue((app.IMAGES_DIR / "a.json").exists())
-        self.assertTrue((app.IMAGES_DIR / "a.png").exists())
-
-    def test_empty_or_missing_name_is_ignored(self):
-        self.gallery_with("a.png")
-        for name in (None, "", "."):
-            self.assertEqual(app.delete_gallery_image(name), (app.gr.update(), app.gr.update(), ""), name)
-        self.assertTrue(app.IMAGES_DIR.is_dir())
         self.assertTrue((app.IMAGES_DIR / "a.png").exists())
 
     def test_image_without_settings_file_is_deleted(self):

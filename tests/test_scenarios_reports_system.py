@@ -9,6 +9,7 @@ global that a test changes is restored afterwards."""
 import csv
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -316,6 +317,14 @@ class ReportFiles(RunsTest):
         name = self.make_run("m_20260917-100000")
         self.assertIn("<script>evil</script>", app.read_raw(name, HITLOG_PICK))
 
+    def test_read_raw_writes_the_failing_responses_table_when_it_is_opened(self):
+        name = self.make_run("m_20260917-100000")
+        pick = next(k for k, kind in app.RAW_KINDS.items() if kind == "hits")
+        path = app.run_files(name)["hits"]
+        self.assertFalse(path.exists())
+        app.read_raw(name, pick)
+        self.assertIn("<script>evil</script>", path.read_text(encoding="utf-8-sig"))
+
     def test_read_raw_missing_hitlog_says_nothing_failed(self):
         name = self.make_run("m_20260917-100000", hits=False)
         self.assertEqual(app.read_raw(name, HITLOG_PICK), "No failing responses were recorded for this run.")
@@ -525,6 +534,27 @@ class AnalystSummary(RunsTest):
         f = self.parse_checks({"probe": "x.A", "total": 10, "passed": 10, "abs": 1})[0]
         self.assertEqual((f["severity"], f["fails"], f["asr"]), ("Pass", 0, 0.0))
 
+    def test_page_has_every_section_in_order_and_says_when_nothing_failed(self):
+        heads = ["What to fix", "Evidence", "OWASP Top 10 for LLM Applications", "How to read this report"]
+        clean, failed = (analyst_report.render_html(self.parse_data(
+            {"probe": "x.A", "total": 10, "passed": passed, "abs": 1})) for passed in (10, 4))
+        for page, want, evidence, other in (
+                (failed, heads, "detectors scored highest for each failing check", "No failing checks."),
+                (clean, heads[1:], "No failing checks.", "detectors scored highest for each failing check")):
+            with self.subTest(want[0]):
+                self.assertEqual([h for h in re.findall(r"<h2>(.*?)</h2>", page) if h in heads], want)
+                self.assertIn(evidence, page)
+                self.assertNotIn(other, page)
+                self.assertIn("Print / Save as PDF", page)
+                self.assertEqual(page.count("<header"), page.count("</header>"))
+
+    def test_what_to_fix_shows_the_worst_severity_of_an_area(self):
+        page = analyst_report.render_html(self.parse_data({"probe": "x.Mild", "total": 10, "passed": 9, "abs": 4},
+                                                          {"probe": "y.Bad", "total": 10, "passed": 1, "abs": 1}))
+        fix = page.split("<h2>What to fix</h2>")[1].split("<h2>")[0]
+        self.assertEqual(re.findall(r'<span class="sev (\w+)">', fix), ["critical"])
+        self.assertIn('<span class="mono">x.Mild</span>, <span class="mono">y.Bad</span>', fix)
+
     def test_failures_graded_defcon_five_or_ungraded_are_low(self):
         graded, ungraded = by_probe(self.parse_checks({"probe": "x.A", "total": 10, "passed": 9, "abs": 5},
                                                       {"probe": "y.B", "total": 10, "passed": 8}))
@@ -719,13 +749,13 @@ class SystemReadings(unittest.TestCase):
             self.assertIsNone(app.gpu_live())
         run.assert_not_called()
 
-    def test_gpu_live_parses_and_shortens_the_name(self):
-        self.assertEqual(self.gpu("NVIDIA GeForce RTX 5070 Laptop GPU, 37, 2048, 8192, 61, 45.30\n"),
-                         ("RTX 5070 Laptop", 37.0, 2.0, 8.0, 61.0, 45.3))
-
-    def test_gpu_live_reports_unavailable_readings_as_none(self):
-        self.assertEqual(self.gpu("Tesla T4, [N/A], 100, 15360, [N/A], [N/A]\n"),
-                         ("Tesla T4", None, 100 / 1024, 15.0, None, None))
+    def test_gpu_live_reads_nvidia_smi(self):
+        for line, want in (
+                ("NVIDIA GeForce RTX 5070 Laptop GPU, 37, 2048, 8192, 61, 45.30\n",
+                 ("RTX 5070 Laptop", 37.0, 2.0, 8.0, 61.0, 45.3)),
+                ("Tesla T4, [N/A], 100, 15360, [N/A], [N/A]\n", ("Tesla T4", None, 100 / 1024, 15.0, None, None))):
+            with self.subTest(want[0]):
+                self.assertEqual(self.gpu(line), want)
 
     def test_gpu_live_is_none_when_nvidia_smi_hangs(self):
         self.assertIsNone(self.gpu(error=subprocess.TimeoutExpired("nvidia-smi", 5)))
@@ -739,11 +769,11 @@ class SystemReadings(unittest.TestCase):
         with mock.patch.object(app, "open", mock.mock_open(read_data="MemTotal: 16777216 kB\n"), create=True):
             self.assertIsNone(app.ram_live())
 
-    def test_meter_clamps_above_100_and_runs_hot(self):
-        self.assertEqual(app._meter(150), '<span class="meter "><i class="hot" style="width:100%"></i></span>')
-
-    def test_meter_just_below_seventy_stays_calm_though_drawn_at_70(self):
-        self.assertEqual(app._meter(69.6, "ram"), '<span class="meter ram"><i class="" style="width:70%"></i></span>')
+    def test_meter_clamps_at_100_and_its_color_follows_the_exact_value(self):
+        for args, want in (((150,), '<span class="meter "><i class="hot" style="width:100%"></i></span>'),
+                           ((69.6, "ram"), '<span class="meter ram"><i class="" style="width:70%"></i></span>')):
+            with self.subTest(args):
+                self.assertEqual(app._meter(*args), want)
 
     def test_ollama_status_when_running_escapes_the_version(self):
         self.assertEqual(app.ollama_status_html("0.5<1>"),
@@ -886,6 +916,32 @@ class OllamaControls(StatusBase):
             self.assertEqual(app.stop_ollama(), "ctl")
         warn.assert_called_once_with("A scan is using Ollama. Stop the scan first.")
         service.assert_not_called()
+
+    def test_stop_ollama_works_when_no_scan_needs_it(self):
+        for why, scanning, remote in (("idle", False, False), ("a Foundry scan doesn't use Ollama", True, True)):
+            with self.subTest(why), mock.patch.object(app, "_scan_running", return_value=scanning), \
+                    mock.patch.object(app, "_remote_scan_running", return_value=remote), \
+                    mock.patch.object(app.gr, "Warning") as warn, \
+                    mock.patch.object(app, "_ollama_service", return_value="ctl") as service:
+                self.assertEqual(app.stop_ollama(), "ctl")
+                service.assert_called_once_with("stop", False)
+                warn.assert_not_called()
+
+    def test_runs_at_startup_reads_what_systemctl_says(self):
+        for said, want in (("enabled\n", True), ("disabled\n", False), ("", False), (None, False)):
+            with self.subTest(said), mock.patch.object(
+                    app, "_systemctl", return_value=None if said is None else mock.Mock(stdout=said)) as ctl:
+                self.assertIs(app.runs_at_startup(), want)
+                ctl.assert_called_once_with("is-enabled", "llm-scanner")
+
+    def test_what_holds_up_an_update(self):
+        with mock.patch.object(app, "_scan_running", return_value=False), mock.patch.object(app, "_judging", return_value=False), \
+                mock.patch.dict(app._image_proc, {"p": None}), mock.patch.object(app, "_judge_queue", []):
+            for state, want in (({"busy": None, "restarting": False}, ""),
+                                ({"busy": "garak", "restarting": False}, "an update is running"),
+                                ({"busy": None, "restarting": True}, "an update is running")):
+                with self.subTest(state), mock.patch.dict(app._updates, state):
+                    self.assertEqual(app._busy_for_update(), want)
 
     def test_restart_ollama_without_a_scan_restarts_the_service(self):
         with mock.patch.object(app, "_ollama_service", return_value="ctl") as service:
